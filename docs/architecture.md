@@ -57,7 +57,10 @@ match in the caller's own workspace, the Brain abstains.
 
 Exports are per workspace and carry the workspace id. A restore refuses a
 backup that belongs to a different workspace rather than silently re-homing it
-into the caller's.
+into the caller's. Moving a Brain is an explicit transfer instead: an owner or
+admin of a new, empty workspace confirms the source workspace id, every row is
+re-keyed with its citations, evidence and revisions intact, and grants, keys,
+members, sessions and audit actor ids stay behind.
 
 ## Current components
 
@@ -131,7 +134,7 @@ optional and offline by default (`BRAIN_MAB_BRIDGE_URL` empty means 503).
 12. Every source, proposal and approved item belongs to exactly one workspace.
 13. No read crosses a workspace boundary; another workspace's record is reported as not found, never as forbidden.
 14. Grounded answers and canonical search never fall back to another workspace: they abstain instead.
-15. A backup carries its workspace and cannot be restored into a different one.
+15. A backup carries its workspace and cannot be restored into a different one. Moving it to another workspace is a separate, admin-confirmed transfer into an empty workspace that re-keys every row and carries no credential.
 16. Adding a workspace column never drops or rewrites existing provenance-bearing data.
 17. No read returns a row above the caller's sensitivity ceiling. A record inside the caller's own workspace that they may not read is reported as not found, for the same reason as 13.
 18. Every collection query is narrowed by a `ReadScope` carrying the caller's role, not by a bare `workspace_id` string.

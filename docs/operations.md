@@ -31,6 +31,18 @@ Restore never merges into or overwrites an existing workspace.
 
 The automated suite verifies that a schema-v2 backup restores the same canonical IDs and wording.
 
+## Transfer to a new workspace
+
+Restore refuses a backup from another workspace. To move a Brain into a new
+workspace (on this deployment or another), use transfer:
+
+1. Create the new workspace and sign in to it as an owner or admin.
+2. Call `POST /api/v1/transfer/preview` with `{"backup": ...}` (add `"passphrase"` for an encrypted `.oib`).
+3. Inspect the blockers, counts, `source_workspace_id`, and `dropped` (everything that will not travel: grants, API keys, members, sessions, audit actor ids).
+4. Call `POST /api/v1/transfer` with the same backup, `"confirm_empty_workspace": true` and `"confirm_source_workspace": "<source_workspace_id>"`.
+
+Every row gets a new id; source excerpts, proposal evidence, and knowledge revision history keep their links. No credential is carried: mint new tokens for the new workspace.
+
 ## Deletion safety
 
 `GET /api/v1/sources/{source_id}/deletion-preview` reports versions, spans, proposals, canonical dependencies, and audit records. It does not delete anything. A source with canonical dependents is marked blocked.

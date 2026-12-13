@@ -419,6 +419,18 @@ class RestorePreview(BaseModel):
     blockers: list[str]
 
 
+class TransferRequest(RestoreRequest):
+    # The admin types the source workspace id back, so a transfer cannot be
+    # triggered by replaying a restore request.
+    confirm_source_workspace: str | None = None
+
+
+class TransferPreview(RestorePreview):
+    source_workspace_id: str | None = None
+    dropped: list[str] = Field(default_factory=list)
+    remapped_ids: int = 0
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=3, max_length=2_000)
 
