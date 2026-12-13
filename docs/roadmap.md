@@ -58,7 +58,7 @@ proposal→approve→canon model (never their auto-memory-write product):
 - [x] **Bit 5 — Bi-Temporal MCP Tools & Time-Travel UI (`v2.1.0`)**: `as_of` and `include_superseded` support in `search_brain` plus `list_pending_reviews` across stdio and HTTP MCP transports; interactive Time-Travel picker in `BrainView`.
 - [x] **Bit 6 — Policy-Based Auto-Approval Engine (`v2.2.0`)**: Deterministic `WorkspacePolicy` evaluation (`evaluate_auto_approval`), `GET/PUT /api/v1/workspaces/{slug}/policy`, and `GovernanceSettingsPanel` in the console.
 - [x] **Bit 7 — Bi-Temporal Graph Lineage & On-Demand Reindexing (`v2.3.0`)**: Directed `updates` supersession edges in `GET /api/v1/graph?include_superseded=true`, interactive graph toggle, and `POST /api/v1/knowledge/reindex`.
-- [x] **Bit 8 — Passphrase-Encrypted Backups, Developer Connectors & CLI (`v2.4.0`)**: Schema v4 AES-256 Fernet + PBKDF2 encrypted backups (`.oib`), `ExportRestoreDialog` modal, GitHub and Slack connectors (`connectors.py`), reviewed source deletion (`DELETE /api/v1/sources/{id}`), and the official `openbrain` developer CLI (`sdks/python/openbrain/cli.py`).
+- [x] **Bit 8 — Passphrase-Encrypted Backups, Developer Connectors & CLI (`v2.4.0`)**: Schema v4 Fernet + PBKDF2 encrypted backups (`.oib`), `ExportRestoreDialog` modal, GitHub and Slack connectors (`connectors.py`), reviewed source deletion (`DELETE /api/v1/sources/{id}`), and the official `openbrain` developer CLI (`sdks/python/openbrain/cli.py`).
 
 ## M1 — trusted thin slice (implemented)
 
@@ -85,7 +85,7 @@ proposal→approve→canon model (never their auto-memory-write product):
 - [x] Search-index versioning (`SEARCH_INDEX_VERSION` persisted in `search_index_state`, stale/absent versions rebuilt at boot).
 - [x] Restart release gate on both dialects (`test_restart_gate.py`): create → approve → close → restart → search → grounded → citation survives.
 - [x] Local embeddings and a fused full-text + vector candidate path (`hybrid_search` + `POST /api/v1/knowledge/reindex`).
-- [x] Encrypted backup packaging (Schema v4 AES-256 Fernet + PBKDF2) and reviewed deletion execution (`DELETE /api/v1/sources/{id}`).
+- [x] Encrypted backup packaging (Schema v4 Fernet + PBKDF2) and reviewed deletion execution (`DELETE /api/v1/sources/{id}`).
 
 Exit: a changed source cannot silently rewrite approved knowledge, and a fresh restore produces the same canonical results.
 

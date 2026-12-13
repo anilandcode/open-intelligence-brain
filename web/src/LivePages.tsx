@@ -2268,7 +2268,7 @@ export function ExportRestoreDialog({
       link.download = filename;
       link.click();
       URL.revokeObjectURL(url);
-      onNotice(`Export downloaded (${filename})${passphrase ? " with AES-256 Fernet encryption." : "."}`);
+      onNotice(`Export downloaded (${filename})${passphrase ? " with Fernet encryption." : "."}`);
       onClose();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Export failed.");
@@ -2380,7 +2380,7 @@ export function ExportRestoreDialog({
               placeholder="Leave empty for plaintext JSON"
             />
             <span className="field-help">
-              When provided, data is encrypted with AES-256 Fernet + PBKDF2 (SHA-256, 100k rounds) before leaving the server.
+              When provided, data is encrypted with Fernet (AES-128-CBC + HMAC-SHA256), using a key derived with PBKDF2-HMAC-SHA256 (100,000 iterations).
             </span>
           </div>
 
