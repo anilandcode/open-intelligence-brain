@@ -1,0 +1,69 @@
+name: Oracle release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version from deploy/oracle-vm/releases.tsv
+        required: true
+        type: string
+        default: v2.4.0
+      dry_run:
+        description: Validate the release locally without contacting Oracle
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Reject a live request from outside main
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Live Oracle releases must be dispatched from main."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash deploy/oracle-vm/release.sh "$VERSION" --dry-run
+
+  deploy:
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: oracle-production
+    concurrency:
+      group: oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build, deploy and verify on Oracle
+        env:
+          VERSION: ${{ inputs.version }}
+          ORACLE_SSH_TARGET: ${{ secrets.ORACLE_SSH_TARGET }}
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.ORACLE_GOOGLE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          : "${ORACLE_SSH_PRIVATE_KEY:?required}" "${ORACLE_SSH_KNOWN_HOSTS:?required}"
+          : "${VITE_GOOGLE_CLIENT_ID:?required for console sign-in}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$ORACLE_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset ORACLE_SSH_PRIVATE_KEY ORACLE_SSH_KNOWN_HOSTS
+          export ORACLE_SSH_KEY_FILE="$ssh_dir/key"
+          export ORACLE_SSH_KNOWN_HOSTS_FILE="$ssh_dir/known_hosts"
+          bash deploy/oracle-vm/release.sh "$VERSION" --apply
