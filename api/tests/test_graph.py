@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 from brain.graph import calculate_semantic_similarity, cosine_similarity
 
 
@@ -68,7 +70,11 @@ class TestPortedSimilarity:
 
 
 class TestGraphSupersessionAndReindex:
-    def test_updates_edges_for_superseded_knowledge(self, client, headers):
+    def test_updates_edges_for_superseded_knowledge(self, client, headers, monkeypatch):
+        embedder = Mock(model="test")
+        embedder.embed.return_value = [1.0, 0.0]
+        monkeypatch.setattr("brain.services.get_embedder", lambda: embedder)
+
         # 1. Capture and approve initial fact
         client.post(
             "/api/v1/sources",
@@ -102,12 +108,15 @@ class TestGraphSupersessionAndReindex:
             for p in client.get("/api/v1/proposals", headers=headers).json()
             if p["status"] == "proposed"
         ]
+        assert proposals2[0]["relation"] == "update"
+        assert proposals2[0]["target_knowledge_id"] == item1["id"]
         item2 = client.post(
             f"/api/v1/proposals/{proposals2[0]['id']}/approve",
             headers=headers,
             json={"supersedes_knowledge_id": item1["id"]},
         ).json()
         assert item2["id"]
+        assert item2["id"] != item1["id"]
 
         # Active graph (without superseded) should only contain active items
         active_graph = client.get("/api/v1/graph", headers=headers).json()
