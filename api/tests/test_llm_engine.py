@@ -307,3 +307,211 @@ class TestStrictLocalPrecedence:
         engine = get_engine()
         assert isinstance(engine, DeterministicEngine)
         assert "strict local" in engine_module._registry.reason
+
+
+class TestChatModelGating:
+    """Proves no source text leaves the machine without an explicit key or local opt-in."""
+
+    def test_default_env_config_makes_no_outbound_call_on_capture(
+        self, client, headers, monkeypatch
+    ):
+        import brain.llm as llm_module
+
+        settings = Settings(
+            llm_base_url="https://api.openai.com/v1",
+            llm_api_key="",
+            llm_extraction_enabled=False,
+        )
+        llm_module.reset_chat_model()
+        monkeypatch.setattr(llm_module, "get_settings", lambda: settings)
+
+        calls: list[str] = []
+
+        def fail_if_called(url, *args, **kwargs):
+            calls.append(str(url))
+            raise AssertionError(f"Unexpected outbound HTTP call to {url}")
+
+        monkeypatch.setattr(httpx, "post", fail_if_called)
+
+        assert llm_module.get_chat_model() is None
+
+        resp = client.post(
+            "/api/v1/sources",
+            headers=headers,
+            json={
+                "title": "Internal Policy",
+                "kind": "note",
+                "sensitivity": "internal",
+                "content": (
+                    "We decided that all production databases must run encrypted backups every night."
+                ),
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert calls == []
+        proposals = client.get("/api/v1/proposals", headers=headers).json()
+        assert len(proposals) >= 1
+
+    def test_remote_url_without_key_makes_no_call_even_when_extraction_enabled(
+        self, client, headers, monkeypatch
+    ):
+        import brain.llm as llm_module
+
+        settings = Settings(
+            llm_base_url="https://api.openai.com/v1",
+            llm_api_key="",
+            llm_extraction_enabled=True,
+        )
+        llm_module.reset_chat_model()
+        monkeypatch.setattr(llm_module, "get_settings", lambda: settings)
+
+        calls: list[str] = []
+        monkeypatch.setattr(httpx, "post", lambda url, *a, **kw: calls.append(str(url)))
+
+        assert llm_module.get_chat_model() is None
+
+        resp = client.post(
+            "/api/v1/sources",
+            headers=headers,
+            json={
+                "title": "Remote Keyless Check",
+                "kind": "note",
+                "sensitivity": "internal",
+                "content": (
+                    "All quarterly security audits are owned by the infrastructure engineering team."
+                ),
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert calls == []
+
+    def test_api_key_set_calls_chat_model_on_capture(self, client, headers, monkeypatch):
+        import brain.llm as llm_module
+
+        settings = Settings(
+            llm_base_url="https://api.openai.com/v1",
+            llm_api_key="sk-test-live",
+            llm_extraction_enabled=False,
+        )
+        llm_module.reset_chat_model()
+        monkeypatch.setattr(llm_module, "get_settings", lambda: settings)
+
+        quote = "All enterprise customers move to annual billing starting in April."
+        captured_requests: list[tuple[str, dict]] = []
+
+        def fake_post(url, *, headers=None, json=None, timeout=None):
+            captured_requests.append((str(url), dict(headers or {})))
+            payload = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"claims": [{"statement": '
+                            '"Enterprise customers move to annual billing in April.", '
+                            '"type": "decision", '
+                            f'"quote": "{quote}", '
+                            '"confidence": 0.9}]}'
+                        }
+                    }
+                ]
+            }
+            return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(httpx, "post", fake_post)
+
+        model = llm_module.get_chat_model()
+        assert isinstance(model, llm_module.OpenAICompatibleChat)
+
+        resp = client.post(
+            "/api/v1/sources",
+            headers=headers,
+            json={
+                "title": "Billing Decision",
+                "kind": "note",
+                "sensitivity": "internal",
+                "content": quote,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert len(captured_requests) == 1
+        url, req_headers = captured_requests[0]
+        assert url == "https://api.openai.com/v1/chat/completions"
+        assert req_headers.get("Authorization") == "Bearer sk-test-live"
+
+        proposals = client.get("/api/v1/proposals", headers=headers).json()
+        assert any(
+            p["statement"] == "Enterprise customers move to annual billing in April."
+            for p in proposals
+        )
+
+    def test_loopback_keyless_requires_extraction_enabled(self, monkeypatch):
+        import brain.llm as llm_module
+
+        llm_module.reset_chat_model()
+
+        disabled = Settings(
+            llm_base_url="http://127.0.0.1:6799/v1",
+            llm_api_key="",
+            llm_extraction_enabled=False,
+        )
+        monkeypatch.setattr(llm_module, "get_settings", lambda: disabled)
+        assert llm_module.get_chat_model() is None
+
+        enabled = Settings(
+            llm_base_url="http://127.0.0.1:6799/v1",
+            llm_api_key="",
+            llm_extraction_enabled=True,
+        )
+        monkeypatch.setattr(llm_module, "get_settings", lambda: enabled)
+        assert isinstance(llm_module.get_chat_model(), llm_module.OpenAICompatibleChat)
+
+        spoofed = Settings(
+            llm_base_url="https://localhost.evil.com/v1",
+            llm_api_key="",
+            llm_extraction_enabled=True,
+        )
+        monkeypatch.setattr(llm_module, "get_settings", lambda: spoofed)
+        assert llm_module.get_chat_model() is None
+
+    def test_strict_local_blocks_chat_model_even_with_api_key(self, client, headers, monkeypatch):
+        import brain.llm as llm_module
+
+        settings = Settings(
+            strict_local=True,
+            llm_base_url="https://api.openai.com/v1",
+            llm_api_key="sk-test-live",
+            llm_extraction_enabled=True,
+        )
+        llm_module.reset_chat_model()
+        monkeypatch.setattr(llm_module, "get_settings", lambda: settings)
+
+        calls: list[str] = []
+        monkeypatch.setattr(httpx, "post", lambda url, *a, **kw: calls.append(str(url)))
+
+        assert llm_module.get_chat_model() is None
+
+        resp = client.post(
+            "/api/v1/sources",
+            headers=headers,
+            json={
+                "title": "Strict Local Note",
+                "kind": "note",
+                "sensitivity": "internal",
+                "content": (
+                    "Strict local deployments must never send source text to any external model."
+                ),
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert calls == []
+
+    def test_empty_base_url_returns_none_even_with_api_key(self, monkeypatch):
+        import brain.llm as llm_module
+
+        settings = Settings(
+            llm_base_url="",
+            llm_api_key="sk-test-live",
+            llm_extraction_enabled=True,
+        )
+        llm_module.reset_chat_model()
+        monkeypatch.setattr(llm_module, "get_settings", lambda: settings)
+        assert llm_module.get_chat_model() is None

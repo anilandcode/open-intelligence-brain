@@ -1,9 +1,10 @@
 """Optional chat model for claim extraction — any OpenAI-compatible endpoint.
 
-Off unless `BRAIN_LLM_BASE_URL` is set. On the Oracle VM that can be the LLM
-proxy sidecar on loopback (`http://127.0.0.1:6799/v1`), which already holds
-the provider key. With no model configured every caller keeps the
-deterministic path, so a fresh clone and the test suite never dial out.
+Off by default so a fresh clone and the test suite never dial out. Enabled when
+`BRAIN_LLM_BASE_URL` is configured with `BRAIN_LLM_API_KEY`, or when
+`BRAIN_LLM_EXTRACTION_ENABLED=true` points at a loopback endpoint such as the
+Oracle VM's LLM proxy sidecar (`http://127.0.0.1:6799/v1`) or local Ollama.
+Disabled unconditionally when `BRAIN_STRICT_LOCAL=true`.
 
 A model here only ever *proposes*. Its output lands in the review queue like
 any other candidate and cannot reach canonical knowledge without a person.
@@ -15,6 +16,7 @@ import json
 import logging
 import re
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
@@ -101,12 +103,21 @@ def reset_chat_model() -> None:
     _override = _UNSET
 
 
+def _is_loopback_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
 def get_chat_model() -> ChatModel | None:
     if _override is not _UNSET:
         return _override  # type: ignore[return-value]
     settings = get_settings()
-    if not settings.llm_base_url:
+    if settings.strict_local:
         return None
-    return OpenAICompatibleChat(
-        settings.llm_base_url, settings.llm_api_key, settings.llm_model, settings.llm_timeout
-    )
+    base_url = settings.llm_base_url.strip()
+    if not base_url:
+        return None
+    api_key = settings.llm_api_key.strip()
+    if not api_key and not (settings.llm_extraction_enabled and _is_loopback_url(base_url)):
+        return None
+    return OpenAICompatibleChat(base_url, api_key, settings.llm_model, settings.llm_timeout)
