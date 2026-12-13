@@ -926,7 +926,8 @@ def approve_proposal(
     creating a new one: a new revision carrying this proposal's wording and
     its evidence (source, version and span), so the history can say what
     changed and which source changed it. The caller resolves the target
-    through the approver's own scope.
+    through the approver's own scope. Explicit supersession takes precedence
+    over an in-place revision.
     """
     if proposal.status != "proposed":
         raise ValueError("Only proposed knowledge can be approved")
@@ -940,7 +941,7 @@ def approve_proposal(
     version = db.get(SourceVersion, evidence.source_version_id)
     if version is None:
         raise ValueError("Proposal evidence points at a source version that is gone")
-    if update_target is not None:
+    if update_target is not None and supersedes_knowledge_id is None:
         return _approve_as_update(
             db,
             proposal,

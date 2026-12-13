@@ -22,9 +22,7 @@ truth, so the governed model is untouched.
   projects and topics, see ``entities.py``). Entities are listed under a
   separate ``entities`` key so memory-graph clients that only know
   documents keep working.
-- ``updates``   : reserved for cross-node supersession links (Open Brain keeps
-  version history in ``KnowledgeRevision``, carried on the node's ``version``,
-  so it is not emitted as a cross-node edge today).
+- ``updates``   : superseded knowledge → its replacement when both are in the graph.
 """
 
 from __future__ import annotations
@@ -110,10 +108,6 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
         for left, right in zip(ordered, ordered[1:], strict=False):
             relations[left.id][right.id] = "extends"
 
-        # updates: supersession links
-        if item.superseded_by:
-            relations[item.id][item.superseded_by] = "updates"
-
     # derives: semantic similarity (pairwise, capped). Only when both embedded.
     embedded = [item for item in items if embeddings[item.id]]
     if 1 < len(embedded) <= MAX_NODES:
@@ -123,6 +117,10 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
                 if sim >= DERIVES_THRESHOLD:
                     relations[a.id][b.id] = "derives"
                     relations[b.id][a.id] = "derives"
+
+    for item in items:
+        if item.superseded_by in relations:
+            relations[item.id][item.superseded_by] = "updates"
 
     return relations
 
@@ -211,10 +209,6 @@ def build_graph(
                 if pair in seen:
                     continue
                 seen.add(pair)
-            else:
-                if (item.id, target) in seen:
-                    continue
-                seen.add((item.id, target))
             edges.append({"source": item.id, "target": target, "edgeType": relation})
 
     # entity→memory edges. Only entities visible to the caller are listed.
