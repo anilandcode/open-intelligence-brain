@@ -15,6 +15,7 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - Source versions and source spans are immutable and SHA-256 addressed.
 - Knowledge revisions are append-only; supersession is an explicit owner action.
 - Restore refuses to overwrite a non-empty workspace, and both restore endpoints require an owner or admin.
+- Transfer (import of another workspace's backup) requires an owner or admin, an empty target, and the source workspace id typed back. It never carries or creates grants, API keys, members, sessions or audit actor ids.
 - Source deletion is preview-only and reports blocking canonical dependencies.
 - The SPA static fallback containment-checks every resolved path inside `web/dist`; encoded traversal (`%2f`) cannot reach files outside it.
 - The sensitivity ceiling applies to every read path, including export and usage analytics: a member's export and usage counts exclude private material exactly like the list endpoints.

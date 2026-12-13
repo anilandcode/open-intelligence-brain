@@ -154,6 +154,8 @@ from .schemas import (
     TokenCreate,
     TokenListRead,
     TokenRead,
+    TransferPreview,
+    TransferRequest,
     TriageRead,
     TurnDetail,
     TurnRead,
@@ -202,6 +204,8 @@ from .services import (
     set_timeframe,
     supersede_knowledge,
     sync_derived_proposals,
+    transfer_preview,
+    transfer_workspace,
     update_workspace_policy,
 )
 from .studio_api import router as studio_router
@@ -1822,6 +1826,56 @@ def restore(
     backup_dict = _resolve_backup_payload(payload)
     try:
         return restore_workspace(db, backup_dict, access.workspace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/transfer/preview", response_model=TransferPreview)
+def preview_transfer(
+    payload: TransferRequest,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    if not access.can_administer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an owner or admin can preview a transfer",
+        )
+    backup_dict = _resolve_backup_payload(payload)
+    return transfer_preview(db, backup_dict, access.workspace_id)
+
+
+@app.post("/api/v1/transfer", response_model=TransferPreview)
+def transfer(
+    payload: TransferRequest,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Import another workspace's backup into this empty workspace.
+
+    Restore keeps refusing a backup from another workspace; this is the one
+    path that accepts one, and only after an owner or admin confirms both the
+    empty target and the source workspace id shown by the preview.
+    """
+    if not access.can_administer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an owner or admin can transfer a backup into a workspace",
+        )
+    if not payload.confirm_empty_workspace:
+        raise HTTPException(
+            status_code=400,
+            detail="Set confirm_empty_workspace=true after reviewing the transfer preview",
+        )
+    backup_dict = _resolve_backup_payload(payload)
+    source_workspace = (backup_dict.get("workspace") or {}).get("id")
+    if not payload.confirm_source_workspace or payload.confirm_source_workspace != source_workspace:
+        raise HTTPException(
+            status_code=400,
+            detail="Set confirm_source_workspace to the source workspace id shown by the preview",
+        )
+    try:
+        return transfer_workspace(db, backup_dict, access.workspace_id, actor=access)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

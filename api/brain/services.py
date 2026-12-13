@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import DateTime, func, or_, select
 from sqlalchemy.orm import Session
 
 from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, actor_ref, workspace_counts
@@ -2409,6 +2409,346 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
         )
     db.commit()
     return preview
+
+
+# Transfer: an admin-confirmed import of another workspace's backup into a new,
+# empty workspace. Unlike restore, every row gets a fresh id so the source
+# workspace can live on the same deployment, and every reference is rewritten
+# so citations, evidence and revision history stay linked. Only the
+# collections below travel; anything else in the archive (grants, API keys,
+# members, sessions, connections) is dropped, and no credential is created.
+_TRANSFER_COLLECTIONS = (
+    "sources",
+    "source_versions",
+    "source_spans",
+    "proposals",
+    "proposal_evidence",
+    "knowledge",
+    "knowledge_revisions",
+    "entities",
+    "knowledge_entities",
+    "eval_questions",
+    "audit_events",
+)
+# Row fields that name the source deployment's principals or services. They
+# mean nothing (or too much) in the receiving workspace.
+_TRANSFER_DROPPED_FIELDS = frozenset({"workspace_id", "actor_kind", "actor_id", "engine_memory_id"})
+_CREDENTIAL_MARKERS = ("token", "secret", "password", "credential", "api_key", "grant", "session")
+# (collection, field, target collection, required)
+_TRANSFER_REFERENCES = (
+    ("source_versions", "source_id", "sources", True),
+    ("source_spans", "source_version_id", "source_versions", True),
+    ("proposals", "source_id", "sources", True),
+    ("proposals", "conflict_with_id", "knowledge", False),
+    ("proposals", "target_knowledge_id", "knowledge", False),
+    ("proposal_evidence", "proposal_id", "proposals", True),
+    ("proposal_evidence", "source_version_id", "source_versions", True),
+    ("proposal_evidence", "source_span_id", "source_spans", False),
+    ("knowledge", "proposal_id", "proposals", True),
+    ("knowledge", "source_id", "sources", True),
+    ("knowledge", "superseded_by", "knowledge", False),
+    ("knowledge_revisions", "knowledge_id", "knowledge", True),
+    ("knowledge_revisions", "source_id", "sources", True),
+    ("knowledge_revisions", "source_version_id", "source_versions", True),
+    ("knowledge_revisions", "source_span_id", "source_spans", False),
+    ("knowledge_entities", "knowledge_id", "knowledge", True),
+    ("knowledge_entities", "entity_id", "entities", True),
+)
+_TRANSFER_MODELS = {
+    "sources": Source,
+    "source_versions": SourceVersion,
+    "source_spans": SourceSpan,
+    "proposals": Proposal,
+    "proposal_evidence": ProposalEvidence,
+    "knowledge": Knowledge,
+    "knowledge_revisions": KnowledgeRevision,
+    "entities": Entity,
+    "knowledge_entities": KnowledgeEntity,
+    "eval_questions": EvalQuestion,
+    "audit_events": AuditEvent,
+}
+
+
+def _looks_like_credential(name: str) -> bool:
+    lowered = name.lower()
+    return any(marker in lowered for marker in _CREDENTIAL_MARKERS)
+
+
+def _transfer_dropped(backup: dict) -> list[str]:
+    """Name everything in the archive that a transfer will not carry."""
+    dropped = [
+        key
+        for key, value in backup.items()
+        if key not in _TRANSFER_COLLECTIONS
+        and isinstance(value, list | dict)
+        and key != "workspace"
+    ]
+    fields: set[str] = set()
+    for name in _TRANSFER_COLLECTIONS:
+        columns = _TRANSFER_MODELS[name].__table__.columns
+        for row in backup.get(name) or []:
+            if isinstance(row, dict):
+                fields.update(
+                    f"{name}.{key}"
+                    for key in row
+                    if key != "workspace_id"
+                    and (
+                        key in _TRANSFER_DROPPED_FIELDS
+                        or key not in columns
+                        or _looks_like_credential(key)
+                    )
+                )
+    return sorted(dropped) + sorted(fields)
+
+
+def _row_ids(backup: dict, name: str) -> set[str]:
+    return {row["id"] for row in backup.get(name) or [] if isinstance(row, dict) and row.get("id")}
+
+
+def transfer_preview(db: Session, backup: dict, workspace_id: str) -> dict:
+    required = {
+        "sources",
+        "source_versions",
+        "source_spans",
+        "proposals",
+        "proposal_evidence",
+        "knowledge",
+        "knowledge_revisions",
+        "audit_events",
+    }
+    schema_version = backup.get("schema_version", 0)
+    blockers = []
+    if schema_version not in (3, 4):
+        blockers.append("Only schema version 3 or 4 backups can be transferred")
+    missing = sorted(required - backup.keys())
+    if missing:
+        blockers.append(f"Missing collections: {', '.join(missing)}")
+    source_workspace = (backup.get("workspace") or {}).get("id")
+    if not source_workspace:
+        blockers.append("This backup does not name the workspace it came from")
+    elif source_workspace == workspace_id:
+        blockers.append("This backup belongs to this workspace; use restore instead")
+    foreign = {
+        name: sum(
+            1
+            for row in backup.get(name) or []
+            if row.get("workspace_id", source_workspace) != source_workspace
+        )
+        for name in ("sources", "proposals", "knowledge", "entities", "eval_questions")
+    }
+    leaked = {name: count for name, count in foreign.items() if count}
+    if leaked:
+        blockers.append(
+            "Backup rows belong to a third workspace: "
+            + ", ".join(f"{name}={count}" for name, count in sorted(leaked.items()))
+        )
+    if not missing:
+        dangling = Counter()
+        for name, field, target, needed in _TRANSFER_REFERENCES:
+            known = _row_ids(backup, target)
+            for row in backup.get(name) or []:
+                value = row.get(field)
+                if (value is None and needed) or (
+                    value is not None and needed and value not in known
+                ):
+                    dangling[f"{name}.{field}"] += 1
+        if dangling:
+            blockers.append(
+                "Backup references rows it does not contain: "
+                + ", ".join(f"{key}={count}" for key, count in sorted(dangling.items()))
+            )
+    empty_workspace = all(
+        (db.scalar(select(func.count(model.id)).where(model.workspace_id == workspace_id)) or 0)
+        == 0
+        for model in (Source, Proposal, Knowledge, Entity, EvalQuestion, AuditEvent)
+    )
+    if not empty_workspace:
+        blockers.append("Transfer requires an empty workspace; existing data is never overwritten")
+    counts = {
+        key: len(backup.get(key, []))
+        for key in _TRANSFER_COLLECTIONS
+        if isinstance(backup.get(key, []), list)
+    }
+    return {
+        "schema_version": schema_version,
+        "valid": not blockers,
+        "empty_workspace": empty_workspace,
+        "counts": counts,
+        "blockers": blockers,
+        "source_workspace_id": source_workspace,
+        "dropped": _transfer_dropped(backup),
+    }
+
+
+def _transfer_row(model, row: dict, **overrides):
+    columns = model.__table__.columns
+    data = {}
+    for key, value in row.items():
+        if key not in columns or key in _TRANSFER_DROPPED_FIELDS or _looks_like_credential(key):
+            continue
+        if isinstance(value, str) and isinstance(columns[key].type, DateTime):
+            value = _parse_timestamp(value)
+        data[key] = value
+    data.update(overrides)
+    return model(**data)
+
+
+def transfer_workspace(
+    db: Session,
+    backup: dict,
+    workspace_id: str,
+    actor: WorkspaceAccess | None = None,
+) -> dict:
+    """Import another workspace's backup into this empty one under fresh ids."""
+    preview = transfer_preview(db, backup, workspace_id)
+    if not preview["valid"]:
+        raise ValueError("; ".join(preview["blockers"]))
+
+    id_map: dict[str, str] = {}
+    for name in _TRANSFER_COLLECTIONS:
+        for old in sorted(_row_ids(backup, name)):
+            prefix = old.split("_", 1)[0] if "_" in old else "id"
+            id_map[old] = new_id(prefix[:12])
+
+    def ref(value: str | None) -> str | None:
+        return id_map.get(value) if value is not None else None
+
+    def rows(name: str) -> list[dict]:
+        return [row for row in backup.get(name) or [] if isinstance(row, dict)]
+
+    owned = {"workspace_id": workspace_id}
+    for row in rows("sources"):
+        db.add(_transfer_row(Source, row, id=id_map[row["id"]], **owned))
+    db.flush()
+    for row in rows("source_versions"):
+        db.add(
+            _transfer_row(
+                SourceVersion, row, id=id_map[row["id"]], source_id=id_map[row["source_id"]]
+            )
+        )
+    db.flush()
+    for row in rows("source_spans"):
+        db.add(
+            _transfer_row(
+                SourceSpan,
+                row,
+                id=id_map[row["id"]],
+                source_version_id=id_map[row["source_version_id"]],
+            )
+        )
+    db.flush()
+    # Links between proposals and knowledge point both ways, so they are set
+    # once both sides exist.
+    for row in rows("proposals"):
+        db.add(
+            _transfer_row(
+                Proposal,
+                row,
+                id=id_map[row["id"]],
+                source_id=id_map[row["source_id"]],
+                conflict_with_id=None,
+                target_knowledge_id=None,
+                **owned,
+            )
+        )
+    db.flush()
+    for row in rows("proposal_evidence"):
+        db.add(
+            _transfer_row(
+                ProposalEvidence,
+                row,
+                proposal_id=id_map[row["proposal_id"]],
+                source_version_id=id_map[row["source_version_id"]],
+                source_span_id=ref(row.get("source_span_id")),
+            )
+        )
+    db.flush()
+    imported: list[Knowledge] = []
+    for row in rows("knowledge"):
+        item = _transfer_row(
+            Knowledge,
+            row,
+            id=id_map[row["id"]],
+            proposal_id=id_map[row["proposal_id"]],
+            source_id=id_map[row["source_id"]],
+            superseded_by=None,
+            **owned,
+        )
+        db.add(item)
+        imported.append(item)
+    db.flush()
+    for row in rows("proposals"):
+        proposal = db.get(Proposal, id_map[row["id"]])
+        proposal.conflict_with_id = ref(row.get("conflict_with_id"))
+        proposal.target_knowledge_id = ref(row.get("target_knowledge_id"))
+    for row in rows("knowledge"):
+        db.get(Knowledge, id_map[row["id"]]).superseded_by = ref(row.get("superseded_by"))
+    db.flush()
+    for row in rows("knowledge_revisions"):
+        db.add(
+            _transfer_row(
+                KnowledgeRevision,
+                row,
+                id=id_map[row["id"]],
+                knowledge_id=id_map[row["knowledge_id"]],
+                source_id=id_map[row["source_id"]],
+                source_version_id=id_map[row["source_version_id"]],
+                source_span_id=ref(row.get("source_span_id")),
+            )
+        )
+    db.flush()
+    for row in rows("entities"):
+        db.add(_transfer_row(Entity, row, id=id_map[row["id"]], **owned))
+    db.flush()
+    for row in rows("knowledge_entities"):
+        db.add(
+            KnowledgeEntity(
+                knowledge_id=id_map[row["knowledge_id"]], entity_id=id_map[row["entity_id"]]
+            )
+        )
+    db.flush()
+    for row in rows("eval_questions"):
+        try:
+            expected = json.loads(row.get("expected_ids") or "[]")
+        except (TypeError, ValueError):
+            expected = []
+        db.add(
+            _transfer_row(
+                EvalQuestion,
+                row,
+                id=id_map[row["id"]],
+                expected_ids=json.dumps([id_map[k] for k in expected if k in id_map]),
+                **owned,
+            )
+        )
+    db.flush()
+    for row in rows("audit_events"):
+        resource_id = row.get("resource_id")
+        db.add(
+            _transfer_row(
+                AuditEvent,
+                row,
+                id=id_map[row["id"]],
+                resource_id=id_map.get(resource_id, resource_id),
+                **owned,
+            )
+        )
+    audit(
+        db,
+        workspace_id,
+        "workspace.transferred",
+        "workspace",
+        workspace_id,
+        f"Imported a backup of workspace {preview['source_workspace_id']}",
+        actor=actor,
+    )
+    db.commit()
+    with SessionLocal() as fts_db:
+        for item in imported:
+            if item.status == "canonical":
+                sync_fts_insert(fts_db, item)
+        fts_db.commit()
+    return {**preview, "remapped_ids": len(id_map)}
 
 
 def reindex_knowledge_embeddings(
