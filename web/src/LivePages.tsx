@@ -647,18 +647,17 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
 
   return (
     <section className="brain-workspace panel-card">
-      <div className="time-travel-bar" style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.5rem 1rem", background: asOfDate ? "var(--accent-soft, #eff6ff)" : "var(--bg-subtle, #f8fafc)", borderBottom: "1px solid var(--border)", fontSize: "12px", flexWrap: "wrap" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 600 }}>
+      <div className={asOfDate ? "time-travel-bar is-active" : "time-travel-bar"}>
+        <span className="time-travel-bar__label">
           <Clock3 size={14} aria-hidden="true" /> Time-Travel (as of):
         </span>
         <input
           type="datetime-local"
           value={asOfDate}
           onChange={(e) => setAsOfDate(e.target.value)}
-          style={{ fontSize: "12px", padding: "2px 6px", borderRadius: "4px", border: "1px solid var(--border)", background: "var(--bg)" }}
           title="View Brain knowledge as it existed at a past date and time"
         />
-        <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer", userSelect: "none" }}>
+        <label className="time-travel-bar__toggle">
           <input
             type="checkbox"
             checked={includeSuperseded}
@@ -676,7 +675,7 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
             Reset to live
           </Button>
         )}
-        {loadingTimeTravel && <span style={{ color: "var(--muted)", fontStyle: "italic" }}>Retrieving temporal state…</span>}
+        {loadingTimeTravel && <span className="time-travel-bar__status">Retrieving temporal state…</span>}
       </div>
       <div className="brain-toolbar">
         <search><form action="/" method="get" onSubmit={(event) => event.preventDefault()}><label className="sr-only" htmlFor="brain-search">Search approved knowledge</label><div className="search-field"><Search size={18} aria-hidden="true" /><input id="brain-search" name="q" type="search" placeholder="Search claims, decisions, stories, language…" value={query} onChange={(event) => setQuery(event.target.value)} /></div></form></search>

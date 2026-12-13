@@ -24,3 +24,32 @@ describe("brain dates", () => {
     expect(onNotice).toHaveBeenCalledWith("Marked as still true. Next review in 90 days.");
   });
 });
+
+const stylesheets = import.meta.glob("./*.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+describe("time-travel bar theming", () => {
+  it("styles the bar from theme tokens instead of inline light colours", () => {
+    const { container } = render(
+      <BrainClientContext.Provider value={createDemoClient()}>
+        <BrainView recordId={undefined} onSelect={vi.fn()} initial={[fine]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()} />
+      </BrainClientContext.Provider>,
+    );
+    const bar = container.querySelector<HTMLElement>(".time-travel-bar");
+    expect(bar).toBeTruthy();
+    for (const el of [bar!, ...bar!.querySelectorAll<HTMLElement>("*")]) {
+      expect(el.style.background, el.outerHTML).toBe("");
+      expect(el.style.backgroundColor, el.outerHTML).toBe("");
+      expect(el.style.color, el.outerHTML).toBe("");
+    }
+  });
+
+  it("only references custom properties that the themes define", () => {
+    const css = Object.values(stylesheets).join("\n");
+    const defined = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+    const rules = [...css.matchAll(/([^{}]*\.time-travel-bar[^{}]*)\{([^{}]*)\}/g)];
+    expect(rules.length).toBeGreaterThan(0);
+    const used = rules.flatMap(([, , body]) => [...body.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1]));
+    expect(used).toContain("--surface-soft");
+    expect(used.filter((name) => !defined.has(name))).toEqual([]);
+  });
+});
