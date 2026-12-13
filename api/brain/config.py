@@ -12,15 +12,28 @@ class Settings(BaseSettings):
     )
     cors_origin_regex: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 
-    # Native LLM extraction engine (Bit 2). Provider-agnostic OpenAI-compatible
-    # endpoint (/v1/chat/completions) supporting OpenAI, Anthropic (via proxy),
-    # Gemini, Groq, Ollama, vLLM, and llama.cpp.
+    # Optional chat model / native LLM extraction engine (Bit 2). Provider-agnostic
+    # OpenAI-compatible endpoint (/v1/chat/completions) supporting OpenAI,
+    # Anthropic (via proxy), Gemini, Groq, Ollama, vLLM, and llama.cpp.
+    # Hosted calls stay off until `BRAIN_LLM_API_KEY` is set, or
+    # `BRAIN_LLM_EXTRACTION_ENABLED=true` against a loopback endpoint such as
+    # the VM's LLM proxy (`http://127.0.0.1:6799/v1`).
     llm_extraction_enabled: bool = False
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
     llm_timeout: float = 30.0
+    # Model extraction reads the source in windows of this many characters,
+    # at most `llm_max_windows` per version, and proposes at most
+    # `llm_max_claims_per_version` claims.
+    llm_window_chars: int = 4000
+    llm_max_windows: int = 8
+    llm_max_claims_per_version: int = 25
+    # With a model configured, `/api/v1/chat` and `ask_brain` answer in the
+    # model's words, every sentence cited and checked against its items.
+    # False keeps answers as quotes of the approved statements.
+    llm_write_answers: bool = True
 
     # Memory engine. Hosted by default because the engine is what turns capture
     # into a proposal worth reviewing; unset falls back to local extraction
@@ -100,24 +113,6 @@ class Settings(BaseSettings):
     # With embeddings configured, an approved item this close to the question
     # (cosine, 0..1) counts as answering it even when the wording differs.
     answer_min_similarity: float = 0.55
-
-    # Optional chat model (any OpenAI-compatible `/chat/completions`) used to
-    # extract self-contained claims at capture. Unset keeps the deterministic
-    # extractor. On the VM this can be the LLM proxy: http://127.0.0.1:6799/v1
-    llm_base_url: str = ""
-    llm_api_key: str = ""
-    llm_model: str = "gpt-4o-mini"
-    llm_timeout: float = 45.0
-    # Model extraction reads the source in windows of this many characters,
-    # at most `llm_max_windows` per version, and proposes at most
-    # `llm_max_claims_per_version` claims.
-    llm_window_chars: int = 4000
-    llm_max_windows: int = 8
-    llm_max_claims_per_version: int = 25
-    # With a model configured, `/api/v1/chat` and `ask_brain` answer in the
-    # model's words, every sentence cited and checked against its items.
-    # False keeps answers as quotes of the approved statements.
-    llm_write_answers: bool = True
 
     # Keeping knowledge current. A time-sensitive claim (price, owner, plan)
     # gets a review-by date this many days after approval. The gardening
