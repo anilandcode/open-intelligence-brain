@@ -2475,7 +2475,7 @@ def _derive_fernet_key(passphrase: str, salt: bytes) -> bytes:
 
 
 def encrypt_backup_data(backup_data: dict, passphrase: str) -> bytes:
-    """Encrypt backup JSON dict with AES-256 (Fernet) derived from passphrase."""
+    """Encrypt backup JSON using Fernet with a passphrase-derived key."""
     from cryptography.fernet import Fernet
 
     raw_json = json.dumps(backup_data, ensure_ascii=False).encode("utf-8")

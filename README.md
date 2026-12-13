@@ -25,7 +25,9 @@ The AI agent memory space is crowded with tools like **Mem0**, **Supermemory**, 
 | **Contradiction Detection** | None | None | None | Graph edge | None | **Conflict Radar at ingestion** |
 | **Auto-Governance Gate** | None | Unchecked auto-add | None | None | None | **Deterministic `WorkspacePolicy`** |
 | **Ecosystem Connectors** | Custom | Drive/Notion/OneDrive | None | Custom | None | **GitHub, Slack, Drive, Notion, OneDrive** |
-| **Disaster Recovery** | Unencrypted export | Cloud-locked | File dump | DB dump | Plaintext MD | **Schema v4 AES-256 PBKDF2 Backups** |
+| **Disaster Recovery** | Unencrypted export | Cloud-locked | File dump | DB dump | Plaintext MD | **[Schema v4 Fernet + PBKDF2 backups](docs/export-format.md)** |
+
+Read the [open export format](docs/export-format.md) or use the [standalone offline reader](scripts/oib_reader.py) to inspect or decrypt a passphrase-protected `.oib` backup without Open Brain running.
 | **Drop-in Compatibility** | N/A | N/A | N/A | N/A | N/A | **Mem0 API Shim (`/v1/memories`)** |
 | **SDKs** | Python/TS | Python/TS | Python | Python/TS | CLI | **Python (`openbrain`) & TS (`@openbrain/sdk`)** |
 | **MCP Integration** | OpenMemory | Hosted | Hosted | Custom | Yes | **stdio + Hosted Streamable HTTP MCP** |

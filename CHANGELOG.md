@@ -3,7 +3,7 @@
 ## 2.4.0 — Schema v4 Encrypted Backups & Ecosystem Ingestion (GitHub + Slack)
 
 - **Schema Version 4 Backups**: Backups now preserve all bi-temporal fields (`valid_from`, `valid_to`, `superseded_by`) and proposal conflict radar metadata (`conflict_with_id`, `conflict_note`).
-- **Passphrase-Encrypted Backups**: Optional authenticated encryption (AES-256 Fernet + PBKDF2 with SHA-256, 100,000 iterations and random 16-byte salt). Available via `GET /api/v1/export?passphrase=...` and `POST /api/v1/restore`.
+- **Passphrase-Encrypted Backups**: Optional authenticated Fernet encryption (AES-128-CBC + HMAC-SHA256), with keys derived using PBKDF2-HMAC-SHA256 (100,000 iterations and a random 16-byte salt). Available via `GET /api/v1/export?passphrase=...` and `POST /api/v1/restore`.
 - **Backward-Compatible Disaster Recovery**: Full backward compatibility for Schema Version 3 backups.
 - **GitHub Content Connector**: Fetches issues, pull requests, comments, and repository markdown files via `POST /api/v1/connectors/github/ingest`.
 - **Slack Content Connector**: Ingests channel conversation history and message threads via `POST /api/v1/connectors/slack/ingest`.

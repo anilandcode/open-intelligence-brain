@@ -38,7 +38,7 @@ openbrain review --reject prop_12345 --reason "Obsolete specification"
 openbrain policy get
 openbrain policy set --auto-approve true --types note,fact,evidence
 
-# Export or restore AES-256 encrypted backups
+# Export or restore passphrase-encrypted Fernet backups
 openbrain export -o backup.oib -p secretpassphrase
 
 # Inspect knowledge graph nodes and evolutionary lineage

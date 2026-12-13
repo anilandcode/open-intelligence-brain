@@ -493,9 +493,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     Path(out_path).write_text(json.dumps(res, indent=2), encoding="utf-8")
     print(f"{green('✔ Workspace exported successfully:')} {bold(out_path)}")
     if args.passphrase:
-        print(
-            f"  {magenta('Encryption:')} AES-256 Fernet + PBKDF2 (Passphrase protected)"
-        )
+        print(f"  {magenta('Encryption:')} Fernet + PBKDF2 (Passphrase protected)")
     return 0
 
 
@@ -691,7 +689,7 @@ def build_parser() -> argparse.ArgumentParser:
         "export", parents=[common], help="Export workspace backup"
     )
     p_export.add_argument("-o", "--output", help="Output file path")
-    p_export.add_argument("-p", "--passphrase", help="AES-256 encryption passphrase")
+    p_export.add_argument("-p", "--passphrase", help="Fernet encryption passphrase")
     p_export.set_defaults(func=cmd_export)
 
     # graph
