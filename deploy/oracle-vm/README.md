@@ -43,7 +43,7 @@ bash deploy/oracle-vm/release.sh v2.4.0 --dry-run
 
 Use `releases.tsv` to add reviewed release pins (version, exact repository
 commit, expected distinct paths in `/openapi.json`, not HTTP methods). For this
-milestone, `v2.4.0` selects the reviewed **main** snapshot with 98 paths and
+milestone, `v2.4.0` selects the reviewed **main** snapshot with 100 paths and
 reports `2.4.0`. The existing Git tag `v2.4.0` is an older commit with the same
 package version; this flow does not move or deploy that tag.
 
