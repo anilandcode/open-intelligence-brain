@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,6 +43,11 @@ def set_upload(monkeypatch, entries=None):
 
 @pytest.fixture
 def target(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        DEPLOY.pwd,
+        "getpwnam",
+        lambda _name: SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid()),
+    )
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     backups = tmp_path / "backups"
