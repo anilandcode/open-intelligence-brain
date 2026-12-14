@@ -391,6 +391,7 @@ def test_apply_builds_and_streams_without_network_or_ssh(tmp_path):
             "VITE_SITE_URL": "https://wrong-site.invalid",
             "VITE_SHOW_LANDING": "true",
             "VITE_API_TOKEN": "must-not-leak",
+            "ORACLE_SITE_URL": "https://open-brain-bice.vercel.app",
             "NPM_LOG": str(npm_log),
             "CAPTURE_PAYLOAD": str(capture_payload),
             "CAPTURE_ARGS": str(capture_args),
@@ -413,7 +414,7 @@ def test_apply_builds_and_streams_without_network_or_ssh(tmp_path):
         "client": "test.apps.googleusercontent.com",
         "api": None,
         "console": None,
-        "site": None,
+        "site": "https://open-brain-bice.vercel.app",
         "landing": None,
         "api_token": False,
     }
@@ -446,3 +447,15 @@ def test_apply_builds_and_streams_without_network_or_ssh(tmp_path):
         text=True,
     )
     assert not release_refs.strip()
+
+    env["ORACLE_SITE_URL"] = "https://open-brain-bice.vercel.app/path"
+    invalid_site_result = subprocess.run(
+        ["bash", str(deploy_dir / "release.sh"), "v2.4.0", "--apply"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert invalid_site_result.returncode == 2
+    assert "Invalid ORACLE_SITE_URL" in invalid_site_result.stderr
+    assert len(npm_log.read_text().splitlines()) == 2

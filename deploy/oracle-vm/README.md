@@ -70,22 +70,29 @@ Configure these environment secrets and variable:
 - `ORACLE_SSH_PRIVATE_KEY` secret for the restricted deploy key
 - `ORACLE_SSH_KNOWN_HOSTS` secret with the verified host key
 - `ORACLE_GOOGLE_CLIENT_ID` variable with the public Google OAuth client ID
+- `ORACLE_SITE_URL` variable set to `https://open-brain-bice.vercel.app` for the
+  live console's home link (optional when no external site link is wanted)
 
 The runner builds with Node 24 and sends the bundle and `dist/` over
-host-key-pinned SSH. It sets only `VITE_GOOGLE_CLIENT_ID`: the production API
-URL defaults to `window.location.origin`, which is correct for the same-origin
-console; `VITE_SHOW_LANDING` remains false, and `VITE_CONSOLE_URL` /
-`VITE_SITE_URL` remain empty so console navigation stays local. Never set
-`VITE_API_TOKEN`; tokens are runtime credentials and must not be compiled into
-the frontend.
+host-key-pinned SSH. It sets `VITE_GOOGLE_CLIENT_ID` and, when configured,
+`VITE_SITE_URL` from `ORACLE_SITE_URL`, which must be an HTTPS origin without a
+path or trailing slash. The production API URL defaults to
+`window.location.origin`, correct for the same-origin console;
+`VITE_SHOW_LANDING` remains false and `VITE_CONSOLE_URL` remains empty so
+console navigation stays local. Never set `VITE_API_TOKEN`; tokens are runtime
+credentials and must not be compiled into the frontend.
 
 ## Boot guards, backups and rollback
 
 Keep `/home/ubuntu/.brain-env` mode 600 and owned by `ubuntu`; it contains
 database, identity, bridge and owner credentials and must not be committed.
 With `BRAIN_PUBLIC_BASE_URL=https://brain.trulyagentic.io`, the app refuses the
-default owner token and demo seeding. The owner token can be generated with
-`openssl rand -hex 32`. Keep `BRAIN_SEED_DEMO=false`.
+default owner token and demo seeding. Only addresses in
+`BRAIN_BOOTSTRAP_ALLOWED_EMAILS` can claim the first-owner role on a public
+deployment. Legacy owner grants are logged at boot; set
+`BRAIN_RETIRE_LEGACY_OWNER_GRANTS=true` for one boot to remove them after
+rotating `BRAIN_OWNER_TOKEN`, then set it back to false. Generate the owner
+token with `openssl rand -hex 32`; keep `BRAIN_SEED_DEMO=false`.
 
 The nightly backup service runs as `postgres` and writes to
 `/var/backups/open-brain`, since the `postgres` user cannot be assumed to write

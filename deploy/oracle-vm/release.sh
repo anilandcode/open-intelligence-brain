@@ -36,9 +36,14 @@ fi
 : "${ORACLE_SSH_KEY_FILE:?set the SSH private key file}"
 : "${ORACLE_SSH_KNOWN_HOSTS_FILE:?set the pinned known_hosts file}"
 google_client_id=${VITE_GOOGLE_CLIENT_ID:-}
+site_url=${ORACLE_SITE_URL:-}
 if [[ ! $ORACLE_SSH_TARGET =~ ^[a-z_][a-z0-9_-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
       ! $google_client_id =~ ^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$ ]]; then
     echo "Invalid SSH target or Google OAuth client ID" >&2
+    exit 2
+fi
+if [[ -n $site_url ]] && [[ ! $site_url =~ ^https://[a-zA-Z0-9.-]+$ ]]; then
+    echo "Invalid ORACLE_SITE_URL" >&2
     exit 2
 fi
 
@@ -66,7 +71,11 @@ git archive --format=tar "$commit" | tar -xf - -C "$source_dir"
     unset VITE_GOOGLE_CLIENT_ID VITE_API_URL VITE_CONSOLE_URL VITE_SITE_URL
     unset VITE_SHOW_LANDING VITE_API_TOKEN
     npm ci
-    VITE_GOOGLE_CLIENT_ID="$google_client_id" npm run build
+    if [[ -n $site_url ]]; then
+        VITE_GOOGLE_CLIENT_ID="$google_client_id" VITE_SITE_URL="$site_url" npm run build
+    else
+        VITE_GOOGLE_CLIENT_ID="$google_client_id" npm run build
+    fi
 )
 
 if git show-ref --verify --quiet "$release_ref"; then

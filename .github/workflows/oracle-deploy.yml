@@ -59,6 +59,7 @@ jobs:
           ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
           ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.ORACLE_GOOGLE_CLIENT_ID }}
+          ORACLE_SITE_URL: ${{ vars.ORACLE_SITE_URL }}
         run: |
           set -euo pipefail
           : "${ORACLE_SSH_PRIVATE_KEY:?required}" "${ORACLE_SSH_KNOWN_HOSTS:?required}"
