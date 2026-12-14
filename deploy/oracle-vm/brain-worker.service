@@ -1,0 +1,15 @@
+# /etc/systemd/system/brain-worker.service
+[Unit]
+Description=Open Brain worker
+After=network.target postgresql@18-main.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/brain/api
+EnvironmentFile=/home/ubuntu/.brain-env
+ExecStart=/home/ubuntu/brain/api/.venv/bin/python -m brain.worker
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

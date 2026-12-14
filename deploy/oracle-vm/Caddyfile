@@ -13,11 +13,10 @@
 brain.trulyagentic.io, brain-129-158-45-154.sslip.io {
 	import hardening
 	encode gzip
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8000
 }
 
 bridge.trulyagentic.io {
 	import hardening
-	# mcp-auth-bridge listen address on the VM
-	reverse_proxy 127.0.0.1:9090
+	reverse_proxy 127.0.0.1:8080
 }
