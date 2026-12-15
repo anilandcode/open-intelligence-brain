@@ -1,0 +1,15 @@
+# /etc/systemd/system/brain-api.service
+[Unit]
+Description=Open Brain API
+After=network.target postgresql@18-main.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/brain/api
+EnvironmentFile=/home/ubuntu/.brain-env
+ExecStart=/home/ubuntu/brain/api/.venv/bin/uvicorn brain.main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

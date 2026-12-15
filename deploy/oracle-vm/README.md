@@ -1,112 +1,126 @@
-# Oracle VM deployment (live home)
+# Oracle VM deployment
 
-The live Brain runs on one Oracle Always Free A1 VM: Caddy terminates TLS for
-`brain.trulyagentic.io` (console + API + `/mcp`) and `bridge.trulyagentic.io`
-(the mcp-auth-bridge broker), and PostgreSQL 18 runs on the same box. Cloud Run
-(`scripts/deploy-cloud-run.sh`) is the rollback path only.
+The live host is an Oracle VM.Standard.E2.1.Micro: x86_64, Ubuntu 24.04, about
+1 GB RAM, and no swap. Brain is a native checkout at `/home/ubuntu/brain`, not
+Docker. The VM has system Python 3.12 and the API venv
+`/home/ubuntu/brain/api/.venv`; Node/npm are not installed there. The frontend
+is built by the release runner and installed at `/home/ubuntu/brain/web/dist`.
+PostgreSQL 18 is the active cluster on port 5433 (`brain`); the PG16 cluster on
+5432 is unused. Caddy routes `brain.trulyagentic.io` to `127.0.0.1:8000` and
+`bridge.trulyagentic.io` to `127.0.0.1:8080`. The live baseline is 2.4.0 with
+100 OpenAPI paths at `127.0.0.1:8000`.
 
-These files are **templates of that shape**, written from the repository, not
-copied from the VM. Reconcile them with what is actually running before relying
-on them, then keep them in sync, so the box can be rebuilt from the repo.
-
-| File | Goes to | Purpose |
+| File | Install as | Purpose |
 |---|---|---|
-| `Caddyfile` | `/etc/caddy/Caddyfile` | TLS + reverse proxy for both hostnames, security headers |
-| `open-brain.service` | `/etc/systemd/system/` | Runs the image selected by `/etc/open-brain/release.env` |
-| `brain.env.example` | `/etc/open-brain/brain.env` (mode 600) | Production settings, no secrets committed |
-| `open-brain-backup.service` + `.timer` | `/etc/systemd/system/` | Nightly `scripts/backup-postgres.sh` |
+| `brain-api.service` | `/etc/systemd/system/brain-api.service` | Native API service |
+| `brain-worker.service` | `/etc/systemd/system/brain-worker.service` | Native background worker |
+| `Caddyfile` | `/etc/caddy/Caddyfile` | TLS, proxy and security headers |
+| `brain.env.example` | `/home/ubuntu/.brain-env` (mode 600) | Production settings; fill in secrets locally |
+| `open-brain-backup.service` + `.timer` | `/etc/systemd/system/` | Nightly PostgreSQL backup |
 
 ## Network rules
 
-Only 80 and 443 should be reachable from the internet. Port 22 should be limited
-to your own address (or closed in favour of the OCI bastion). `scripts/oracle-brain-deploy.sh`
-historically opened **8000** to `0.0.0.0/0`; remove that ingress rule from the
-`brain-public-sl` security list. The app image uses host networking to reach
-local PostgreSQL and Uvicorn listens on all interfaces; block direct inbound
-access to 8080 in both OCI and VM firewalls. Keep the bridge, PostgreSQL (5432)
-and engine (6767/6799) on loopback so Caddy is the only public entry point.
-
-Check from outside the VM:
+Allow inbound 80/443. Restrict SSH to an approved source address or bastion.
+Keep 8000 (API), 8080 (bridge), and 5433 (PostgreSQL) private; PostgreSQL should
+listen on localhost. Remove any historical rule opening 8000 to
+`0.0.0.0/0`. Check the OCI security list and VM firewall, not just one layer:
 
 ```bash
-for p in 22 80 443 5432 6767 8000 8080; do nc -z -G 3 <vm-ip> $p && echo "$p open" || echo "$p closed"; done
+for p in 22 80 443 5433 8000 8080; do
+  nc -z -w3 <vm-ip> "$p" && echo "$p open" || echo "$p closed"
+done
 ```
 
-## Versioned release and rollback
+## Restricted deploy account
 
-The **Oracle release** Actions workflow is manual-only and defaults to a
-credential-free dry run. The same local check is:
+Create a password-locked system account with an interactive shell for SSH:
+
+```bash
+sudo useradd --system --create-home --home-dir /home/deploy --shell /bin/bash --user-group deploy
+sudo passwd --lock deploy
+sudo install -d -o deploy -g deploy -m 0700 /home/deploy/.ssh
+```
+
+Install the deploy public key as a single line prefixed by `restrict ` in
+`/home/deploy/.ssh/authorized_keys`, owned by `deploy` and mode 600. For
+example, the line shape is `restrict ssh-ed25519 <public-key> release-runner`.
+Then install the root-owned helper and permit only that sudo command:
+
+```bash
+sudo install -o root -g root -m 0755 deploy/oracle-vm/deploy-release.py /usr/local/sbin/open-brain-deploy
+sudo install -d -o root -g root -m 0700 /var/lib/open-brain-deploy
+printf '%s\n' 'deploy ALL=(root) NOPASSWD: /usr/local/sbin/open-brain-deploy' |
+  sudo tee /etc/sudoers.d/open-brain-deploy >/dev/null
+sudo chmod 0440 /etc/sudoers.d/open-brain-deploy
+sudo visudo -cf /etc/sudoers.d/open-brain-deploy
+```
+
+The root helper accepts a git bundle and prebuilt frontend, takes a PostgreSQL
+backup under `/home/ubuntu/backups`, and switches the checkout and `web/dist`.
+It checks both native services and the live/ready/OpenAPI endpoints before
+reporting success. Its failure path restores the previous commit and frontend.
+
+## GitHub release environment
+
+The manual **Oracle release** workflow runs a dry-run by default; live deploys
+are restricted to `main` and the protected `oracle-production` environment.
+Configure these environment secrets and variable:
+
+- `ORACLE_SSH_TARGET` secret, e.g. `deploy@129.158.45.154`
+- `ORACLE_SSH_PRIVATE_KEY` secret for the restricted deploy key
+- `ORACLE_SSH_KNOWN_HOSTS` secret with the verified host key
+- `ORACLE_GOOGLE_CLIENT_ID` variable with the public Google OAuth client ID
+- `ORACLE_SITE_URL` variable set to `https://open-brain-bice.vercel.app` for the
+  live console's home link (optional when no external site link is wanted)
+
+The runner builds with Node 24 and sends the bundle and `dist/` over
+host-key-pinned SSH. It sets `VITE_GOOGLE_CLIENT_ID` and, when configured,
+`VITE_SITE_URL` from `ORACLE_SITE_URL`, which must be an HTTPS origin without a
+path or trailing slash. The production API URL defaults to
+`window.location.origin`, correct for the same-origin console;
+`VITE_SHOW_LANDING` remains false and `VITE_CONSOLE_URL` remains empty so
+console navigation stays local. Never set `VITE_API_TOKEN`; tokens are runtime
+credentials and must not be compiled into the frontend.
+
+## Boot guards, backups and rollback
+
+Keep `/home/ubuntu/.brain-env` mode 600 and owned by `ubuntu`; it contains
+database, identity, bridge and owner credentials and must not be committed.
+With `BRAIN_PUBLIC_BASE_URL=https://brain.trulyagentic.io`, the app refuses the
+default owner token and demo seeding. Only addresses in
+`BRAIN_BOOTSTRAP_ALLOWED_EMAILS` can claim the first-owner role on a public
+deployment. Legacy owner grants are logged at boot; set
+`BRAIN_RETIRE_LEGACY_OWNER_GRANTS=true` for one boot to remove them after
+rotating `BRAIN_OWNER_TOKEN`, then set it back to false. Generate the owner
+token with `openssl rand -hex 32`; keep `BRAIN_SEED_DEMO=false`.
+
+The nightly backup service runs as `postgres` and writes to
+`/var/backups/open-brain`, since the `postgres` user cannot be assumed to write
+inside `/home/ubuntu/backups`. Create its directory once with
+`sudo install -d -o postgres -g postgres -m 0750 /var/backups/open-brain`. The
+deploy helper's pre-deploy dump is separate and stored in
+`/home/ubuntu/backups`.
+
+The reviewed release manifest currently pins v2.4.0 to the main snapshot with
+100 paths. Validate it locally without SSH:
 
 ```bash
 bash deploy/oracle-vm/release.sh v2.4.0 --dry-run
 ```
 
-Use `releases.tsv` to add reviewed release pins (version, exact repository
-commit, expected distinct paths in `/openapi.json`, not HTTP methods). For this
-milestone, `v2.4.0` selects the reviewed **main** snapshot with 98 paths and
-reports `2.4.0`. The existing Git tag `v2.4.0` is an older commit with the same
-package version; this flow does not move or deploy that tag.
+Before approving a live deploy, rehearse the upgrade and prior-release restart
+against a restored copy of the database, then take and verify an off-VM backup.
+The helper's readiness checks do not exercise public TLS, DNS or OAuth; check
+those separately after an approved deploy.
 
-**Anil: one-time setup before enabling a live run**
-
-1. Reconcile the templates with the VM. Verify the existing systemd service,
-   Docker container (both named `open-brain`), local health endpoints and
-   OpenAPI baseline (expected `1.1.0` / 66 paths at `127.0.0.1:8080`). Keep the
-   real env file, Caddy config, port and container flags; do not overwrite the
-   service blindly with the template. Check that the runtime env has the
-   existing PostgreSQL, identity, bridge and model provider settings (the image
-   requires `PROXY_UPSTREAM` and `PROXY_API_KEY`).
-2. As an administrator, create root-owned `/etc/open-brain/release.env` (mode
-   600) containing exactly `BRAIN_RELEASE_IMAGE=<full sha256 image ID>`. Get
-   the ID from `sudo docker inspect --type container --format '{{.Image}}' open-brain`.
-   Update the reconciled service to use the template's `EnvironmentFile` and
-   `${BRAIN_RELEASE_IMAGE}` image argument; run `sudo systemctl daemon-reload`.
-   Install the reviewed VM helper with
-   `sudo install -o root -g root -m 0755 deploy/oracle-vm/deploy-release.py /usr/local/sbin/open-brain-deploy`.
-   The VM needs native ARM Docker with build access to base images and
-   dependency downloads, Python 3 and space for the old and new images.
-3. Set up a dedicated SSH account/key and allow noninteractive sudo for
-   `/usr/local/sbin/open-brain-deploy` only. Treat this key as privileged: the
-   helper builds trusted source as root via Docker. Keep SSH restricted to an
-   approved runner network; if the GitHub-hosted runner cannot reach the VM
-   under that policy, use a trusted runner with approved network access rather
-   than opening SSH globally.
-4. In GitHub, protect the `oracle-production` environment with required
-   review and restrict it to `main`. Add secrets `ORACLE_SSH_TARGET` (`user@host`,
-   default SSH port), `ORACLE_SSH_PRIVATE_KEY` (dedicated private key), and
-   `ORACLE_SSH_KNOWN_HOSTS` (host key verified out of band). Set the environment
-   variable `ORACLE_GOOGLE_CLIENT_ID` to the public client ID already configured
-   in the VM. No app, database or OCI credentials are passed through Actions.
-
-Before approving a live run, rehearse the upgrade **and the old image restart**
-against a restored copy of the v1.1.0 database, then take a fresh off-VM
-PostgreSQL backup and record the current image ID. Once ready, dispatch from
-`main` with `dry_run` unchecked. The helper builds the pinned archive on the
-VM before restarting the service, retains the old image as
-`open-brain:rollback`, and switches by full image ID. It checks local
-liveness, DB readiness, and the expected OpenAPI version and path count.
-Failure restores the previous image and verifies the recorded baseline; the
-workflow fails even when that recovery succeeds. These checks do not exercise
-public TLS, DNS or OAuth; verify those separately after the approved deploy.
-
-Rollback does **not** undo PostgreSQL changes made by startup or by users.
-Do not prune the rollback image. If the old release does not work against the
-upgraded database, stop writes and follow the database restore runbook with
-the pre-deploy backup (reconcile any writes since the backup before restoring).
-
-## Boot guards
-
-With `BRAIN_PUBLIC_BASE_URL` set to an `https://` origin the app treats itself as
-public: it refuses to start on the default owner token, never seeds demo data,
-and only lets emails in `BRAIN_BOOTSTRAP_ALLOWED_EMAILS` claim the first-owner
-role. It logs any legacy owner grant left by a previous owner token; set
-`BRAIN_RETIRE_LEGACY_OWNER_GRANTS=true` for one boot to remove them.
-
-## Restore drill
+Rollback **does not undo database migrations or user writes**. If the previous
+release cannot run against the upgraded schema, stop writes and use the
+pre-deploy backup after accounting for writes since that backup. A restore
+drill against PostgreSQL 18 is:
 
 ```bash
-createdb brain_restore_check
-pg_restore --no-owner --dbname=brain_restore_check /var/backups/open-brain/brain-<stamp>.dump
-psql brain_restore_check -c 'select count(*) from knowledge;'
-dropdb brain_restore_check
+createdb -p 5433 brain_restore_check
+pg_restore -p 5433 --no-owner --dbname=brain_restore_check /var/backups/open-brain/brain-<stamp>.dump
+psql -p 5433 brain_restore_check -c 'select count(*) from knowledge;'
+dropdb -p 5433 brain_restore_check
 ```

@@ -47,6 +47,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Build, deploy and verify on Oracle
         env:
           VERSION: ${{ inputs.version }}
@@ -54,6 +59,7 @@ jobs:
           ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
           ORACLE_SSH_KNOWN_HOSTS: ${{ secrets.ORACLE_SSH_KNOWN_HOSTS }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.ORACLE_GOOGLE_CLIENT_ID }}
+          ORACLE_SITE_URL: ${{ vars.ORACLE_SITE_URL }}
         run: |
           set -euo pipefail
           : "${ORACLE_SSH_PRIVATE_KEY:?required}" "${ORACLE_SSH_KNOWN_HOSTS:?required}"
