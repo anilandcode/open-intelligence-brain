@@ -387,13 +387,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const session = getSession();
   const token = getToken();
   const authHeaders: Record<string, string> = {};
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
   // Exactly one credential class per request — matches the API invariant.
   if (session) authHeaders["X-Brain-Session"] = session;
   else if (token) authHeaders["X-Brain-Token"] = token;
+  const headers: Record<string, string> = {};
+  if (!isFormData) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...headers,
       ...authHeaders,
       ...options.headers,
     },
@@ -503,9 +507,40 @@ export type RestorePreview = {
   valid: boolean;
   empty_workspace: boolean;
   counts: Record<string, number>;
+  blockers?: string[];
   source_id?: string;
   blocked?: boolean;
   reason?: string;
+};
+
+export type TransferPreview = RestorePreview & {
+  source_workspace_id: string | null;
+  dropped: string[];
+  remapped_ids: number;
+};
+
+export type ChatImportPreview = {
+  provider: string;
+  conversations: Array<{
+    external_id: string;
+    title: string;
+    created_at: string | null;
+    user_turns: number;
+    assistant_turns: number;
+    chars: number;
+  }>;
+  unreadable: Array<{
+    external_id: string | null;
+    title: string;
+    reason: string;
+  }>;
+  total: number;
+};
+
+export type ChatImportResult = {
+  provider: string;
+  created: Array<{ source_id: string; title: string; proposals: number }>;
+  skipped: Array<{ external_id: string | null; title: string; reason: string }>;
 };
 
 export type DeletionResult = {
@@ -741,6 +776,30 @@ export const api = {
     request<{ status: string; total_records: number; embedded: number; fts_synced: number }>("/api/v1/knowledge/reindex", {
       method: "POST",
     }),
+  previewChatImport: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request<ChatImportPreview>("/api/v1/import/chats/preview", {
+      method: "POST",
+      body,
+    });
+  },
+  importChats: (
+    file: File,
+    conversationIds: string[],
+    includeAssistant: boolean,
+    sensitivity: string,
+  ) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("conversation_ids", JSON.stringify(conversationIds));
+    body.append("include_assistant", String(includeAssistant));
+    body.append("sensitivity", sensitivity);
+    return request<ChatImportResult>("/api/v1/import/chats", {
+      method: "POST",
+      body,
+    });
+  },
   exportWorkspace: async (passphrase?: string): Promise<{ blob: Blob; filename: string }> => {
     const url = passphrase
       ? `${API_URL}/api/v1/export?passphrase=${encodeURIComponent(passphrase)}`
@@ -767,6 +826,25 @@ export const api = {
     request<RestorePreview>("/api/v1/restore", {
       method: "POST",
       body: JSON.stringify({ backup, passphrase, confirm_empty_workspace: true }),
+    }),
+  previewTransfer: (backup: unknown, passphrase?: string) =>
+    request<TransferPreview>("/api/v1/transfer/preview", {
+      method: "POST",
+      body: JSON.stringify({ backup, passphrase }),
+    }),
+  transfer: (
+    backup: unknown,
+    passphrase: string | undefined,
+    confirmSourceWorkspace: string,
+  ) =>
+    request<TransferPreview>("/api/v1/transfer", {
+      method: "POST",
+      body: JSON.stringify({
+        backup,
+        passphrase,
+        confirm_empty_workspace: true,
+        confirm_source_workspace: confirmSourceWorkspace,
+      }),
     }),
 
   // --- Studio ---

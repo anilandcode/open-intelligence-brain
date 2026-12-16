@@ -6,6 +6,15 @@ as transcript sources. Export the data from the provider first:
 - **ChatGPT:** Settings → Data controls → Export.
 - **Claude:** Settings → Privacy → Export data.
 
+In the live console, open **Import → ChatGPT / Claude** and choose the provider's
+`.json` export or `.zip` archive. Review the conversation titles, dates, user
+message counts, and sizes, then select what to import. Unreadable conversations
+are counted and skipped with a warning. The console selects readable
+conversations by default, imports only your words unless assistant replies are
+explicitly enabled, and keeps visibility **Private** unless you choose
+otherwise. Select no more than 500 conversations at a time. After import, use
+**Review new proposals** to open the inbox.
+
 The importer accepts the provider's raw JSON export or a ZIP containing
 `conversations.json` (at any directory depth). Uploads are limited to 50 MB;
 the uncompressed `conversations.json` member is limited to 200 MB. A request
@@ -28,9 +37,10 @@ openbrain import-chats conversations.zip --all
 
 Malformed conversations are listed separately as unreadable, with a short
 reason and any available ID and title; message text is never included in that
-diagnostic. Imports skip unreadable conversations only when selected (or when
-using `--all`). If the export contains no readable conversations, the request
-is rejected.
+diagnostic. The console warns that unreadable conversations will be skipped.
+Imports skip unreadable conversations only when selected (or when using
+`--all`). If the export contains no readable conversations, the request is
+rejected.
 
 By default, only your own (`user`/`human`) turns are imported. Assistant
 responses are model-generated text, not necessarily your knowledge, so they

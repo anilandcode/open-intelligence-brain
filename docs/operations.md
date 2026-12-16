@@ -43,6 +43,13 @@ workspace (on this deployment or another), use transfer:
 
 Every row gets a new id; source excerpts, proposal evidence, and knowledge revision history keep their links. No credential is carried: mint new tokens for the new workspace.
 
+Owners and admins can also use **Backup & Restore → Move a Brain here** in the
+live console. Select a `.oib` or `.json` export, enter its passphrase if needed,
+review the source workspace, counts, and dropped items, then type the exact
+source workspace ID to confirm. The target must still be empty; create a new
+empty workspace if the preview reports existing data. The passphrase is sent in
+the request body, not the URL.
+
 ## Deletion safety
 
 `GET /api/v1/sources/{source_id}/deletion-preview` reports versions, spans, proposals, canonical dependencies, and audit records. It does not delete anything. A source with canonical dependents is marked blocked.

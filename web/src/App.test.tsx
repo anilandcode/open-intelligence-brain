@@ -270,6 +270,205 @@ describe("App", () => {
     expect(captures).toBe(2); expect(content).toHaveValue("");
   });
 
+  it("previews and imports selected chat conversations with review-safe options", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const preview = {
+      provider: "chatgpt",
+      total: 1,
+      conversations: [{
+        external_id: "chat-1",
+        title: "Product research",
+        created_at: "2025-02-14T00:00:00Z",
+        user_turns: 3,
+        assistant_turns: 3,
+        chars: 420,
+      }],
+      unreadable: [{ external_id: "broken-1", title: "Unreadable chat", reason: "unreadable message branch" }],
+    };
+    const imported = {
+      provider: "chatgpt",
+      created: [{ source_id: "src_imported", title: "Product research", proposals: 2 }],
+      skipped: [{ external_id: "broken-1", title: "Unreadable chat", reason: "unreadable" }],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/import/chats/preview")) return mockJson(preview);
+      if (url.endsWith("/api/v1/import/chats")) return mockJson(imported);
+      return originalFetch(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/import");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: "ChatGPT / Claude" }));
+    const file = new File(["synthetic export"], "chatgpt.json", { type: "application/json" });
+    await user.upload(screen.getByLabelText("Choose a ChatGPT or Claude export"), file);
+
+    expect(await screen.findByText("1 conversation couldn't be read and will be skipped.")).toBeInTheDocument();
+    expect(screen.getByText("Product research")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Select none" }));
+    expect(screen.getByRole("button", { name: "Import 0 conversations" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "Select Product research" }));
+    await user.click(screen.getByRole("checkbox", { name: "Include the assistant's replies" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Visibility" }), "internal");
+    await user.click(screen.getByRole("button", { name: "Import 1 conversation" }));
+
+    expect(await screen.findByRole("button", { name: "Review 2 new proposals" })).toBeInTheDocument();
+    expect(screen.getByText("unreadable")).toBeInTheDocument();
+    const importCall = vi.mocked(fetch).mock.calls.find(([input]) =>
+      String(input).endsWith("/api/v1/import/chats") && String(input) !== "mock",
+    );
+    expect(importCall).toBeDefined();
+    const [, init] = importCall!;
+    expect(init?.body).toBeInstanceOf(FormData);
+    const body = init?.body as FormData;
+    expect(body.get("file")).toBe(file);
+    expect(body.get("conversation_ids")).toBe(JSON.stringify(["chat-1"]));
+    expect(body.get("include_assistant")).toBe("true");
+    expect(body.get("sensitivity")).toBe("internal");
+    expect((init?.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+
+    await user.click(screen.getByRole("button", { name: "Review 2 new proposals" }));
+    await waitFor(() => expect(window.location.hash).toContain("/inbox"));
+  });
+
+  it("refuses to import more than 500 selected conversations in the browser", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const conversations = Array.from({ length: 501 }, (_, index) => ({
+      external_id: `chat-${index}`,
+      title: `Conversation ${index}`,
+      created_at: null,
+      user_turns: 1,
+      assistant_turns: 1,
+      chars: 40,
+    }));
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/api/v1/import/chats/preview")) {
+        return mockJson({ provider: "chatgpt", total: 501, conversations, unreadable: [] });
+      }
+      return originalFetch(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/import");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: "ChatGPT / Claude" }));
+    await user.upload(
+      screen.getByLabelText("Choose a ChatGPT or Claude export"),
+      new File(["synthetic export"], "large-chatgpt.json", { type: "application/json" }),
+    );
+
+    expect(await screen.findByText("Select 500 or fewer conversations before importing.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import 501 conversations" })).toBeDisabled();
+    expect(
+      vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/api/v1/import/chats")),
+    ).toBe(false);
+  });
+
+  it("previews a transfer, posts passphrases in JSON, and gates transfer on the exact source id", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const transferPreview = {
+      schema_version: 4,
+      valid: true,
+      empty_workspace: true,
+      counts: { sources: 1, proposals: 2, knowledge: 1 },
+      blockers: [],
+      source_workspace_id: "source-workspace-01",
+      dropped: ["api_keys", "grants", "members"],
+      remapped_ids: 0,
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/transfer/preview")) return mockJson(transferPreview);
+      if (url.endsWith("/api/v1/transfer")) return mockJson({ ...transferPreview, remapped_ids: 4 });
+      return originalFetch(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Backup & Restore" });
+    await user.click(within(dialog).getByRole("tab", { name: "Move a Brain here" }));
+    await user.upload(
+      within(dialog).getByLabelText("Select Backup File (.oib or .json)"),
+      new File([JSON.stringify({ workspace: { id: "source-workspace-01" } })], "brain.oib", {
+        type: "application/json",
+      }),
+    );
+    const passphrase = "ownership-🔑-café";
+    await user.type(within(dialog).getByLabelText("Passphrase (if the backup is encrypted)"), passphrase);
+    const previewButton = within(dialog).getByRole("button", { name: "Preview transfer" });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    await user.click(previewButton);
+
+    expect(await within(dialog).findByText("api_keys")).toBeInTheDocument();
+    expect(within(dialog).getByText("grants")).toBeInTheDocument();
+    const previewCall = vi.mocked(fetch).mock.calls.find(([input]) =>
+      String(input).endsWith("/api/v1/transfer/preview"),
+    );
+    expect(previewCall).toBeDefined();
+    const [previewUrl, previewInit] = previewCall!;
+    expect(String(previewUrl)).not.toContain(passphrase);
+    expect(JSON.parse(String(previewInit?.body))).toEqual({
+      backup: { workspace: { id: "source-workspace-01" } },
+      passphrase,
+    });
+
+    const moveButton = within(dialog).getByRole("button", { name: "Move a Brain here" });
+    expect(moveButton).toBeDisabled();
+    const confirmation = within(dialog).getByLabelText("Type the source workspace ID to confirm");
+    await user.type(confirmation, "source-workspace-01x");
+    expect(moveButton).toBeDisabled();
+    await user.clear(confirmation);
+    await user.type(confirmation, "source-workspace-01");
+    expect(moveButton).toBeEnabled();
+    await user.click(moveButton);
+
+    expect(await within(dialog).findByText("Transfer complete")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Passphrase (if the backup is encrypted)")).toHaveValue("");
+    const transferCall = vi.mocked(fetch).mock.calls.find(([input]) =>
+      String(input).endsWith("/api/v1/transfer"),
+    );
+    expect(transferCall).toBeDefined();
+    const [transferUrl, transferInit] = transferCall!;
+    expect(String(transferUrl)).not.toContain(passphrase);
+    expect(JSON.parse(String(transferInit?.body))).toEqual({
+      backup: { workspace: { id: "source-workspace-01" } },
+      passphrase,
+      confirm_empty_workspace: true,
+      confirm_source_workspace: "source-workspace-01",
+    });
+  });
+
+  it("shows the server's owner/admin denial when a member previews a transfer", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/api/v1/transfer/preview")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          statusText: "Forbidden",
+          json: () => Promise.resolve({ detail: "Workspace owner or admin access is required." }),
+        } as Response);
+      }
+      return originalFetch(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Backup & Restore" });
+    await user.click(within(dialog).getByRole("tab", { name: "Move a Brain here" }));
+    await user.upload(
+      within(dialog).getByLabelText("Select Backup File (.oib or .json)"),
+      new File([JSON.stringify({ workspace: { id: "source-workspace" } })], "brain.json", {
+        type: "application/json",
+      }),
+    );
+    const previewButton = within(dialog).getByRole("button", { name: "Preview transfer" });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    await user.click(previewButton);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Workspace owner or admin access is required.",
+    );
+  });
+
   it("leaves preview pages out of the live console but keeps them in the demo", async () => {
     window.history.replaceState(null, "", "#/console/overview");
     const { unmount } = render(<App/>);
