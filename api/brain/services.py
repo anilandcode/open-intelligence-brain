@@ -85,6 +85,7 @@ _EXTRACTED_RATIONALE = (
 )
 _MODEL_RATIONALE_PREFIX = "Claim extracted by "
 _TEMPLATED_RATIONALES = (_EXTRACTED_RATIONALE, "Derived by the ", _MODEL_RATIONALE_PREFIX)
+_AUTO_APPROVAL_READ_SENSITIVITIES = frozenset(SENSITIVITY_RANK)
 
 
 @dataclass
@@ -477,6 +478,7 @@ def add_source_version(
     db.flush()
 
     read_scope = ReadScope.of(actor) if actor else ReadScope(source.workspace_id, "owner")
+    allow_auto_approval = _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(read_scope.permitted)
     known = KnownStatements.load(db, source.workspace_id, read_scope) if candidates else None
     selected: list[_Candidate] = []
     skipped_duplicate = 0
@@ -551,7 +553,8 @@ def add_source_version(
             )
         )
         db.flush()
-        evaluate_auto_approval(db, source.workspace_id, source, proposal, actor=actor)
+        if allow_auto_approval:
+            evaluate_auto_approval(db, source.workspace_id, source, proposal, actor=actor)
     intake = f"{len(selected)} proposed" + (" by model" if claims is not None else "")
     for count, label in (
         (skipped_unchanged, "unchanged"),
@@ -761,6 +764,7 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
         return 0
     if not source.engine_document_id:
         return 0
+    allow_auto_approval = _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(scope.permitted)
     facts = engine.derived(source.engine_document_id, limit=limit)
     if not facts:
         return 0
@@ -873,7 +877,8 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
                 )
             )
             db.flush()
-            evaluate_auto_approval(db, source.workspace_id, source, proposal)
+            if allow_auto_approval:
+                evaluate_auto_approval(db, source.workspace_id, source, proposal)
         created += 1
     if created:
         audit(

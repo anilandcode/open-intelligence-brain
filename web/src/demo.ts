@@ -543,6 +543,7 @@ export function createDemoClient(): BrainClient {
     },
     interviews: async()=>copy(interviews), interview: async key=>copy(find(interviews,key)),
     mcpConnections: async()=>copy(connections),
+    workspaces: async()=>[{ id:"demo", slug:"default", name:"Demo workspace", created_at:"2026-01-01T00:00:00Z" }],
     agentTokens: async()=>[],
     createAgentToken: async()=>{ throw new Error("Agent keys are unavailable in the demo."); },
     revokeAgentToken: async()=>undefined,

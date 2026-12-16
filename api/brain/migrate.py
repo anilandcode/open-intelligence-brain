@@ -348,7 +348,7 @@ def add_agent_access_columns() -> list[str]:
 
 
 def backfill_mcp_oauth_credential_links() -> int:
-    """Link legacy OAuth rows to their unique matching hashed API credential."""
+    """Link unique OAuth matches and discard rows with ambiguous credentials."""
     from .access import token_preview
     from .mcp_oauth import McpOAuthCode, McpOAuthTokenRow
     from .models import ApiCredential
@@ -376,6 +376,7 @@ def backfill_mcp_oauth_credential_links() -> int:
         return 0
 
     linked = 0
+    changed = False
     with Session(engine) as db:
         credentials_by_preview: dict[tuple[str, str], list[ApiCredential]] = {}
         for credential in db.scalars(select(ApiCredential)).all():
@@ -390,8 +391,12 @@ def backfill_mcp_oauth_credential_links() -> int:
                     row.credential_id = matches[0].id
                     row.max_sensitivity = matches[0].max_sensitivity
                     linked += 1
+                    changed = True
+                elif len(matches) > 1:
+                    db.delete(row)
+                    changed = True
 
-        if linked:
+        if changed:
             db.commit()
     return linked
 

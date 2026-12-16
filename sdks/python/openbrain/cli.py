@@ -655,17 +655,31 @@ def cmd_delete_source(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
-        "--url", help="API base URL (default: OPENBRAIN_URL or http://localhost:8000)"
+        "--url",
+        default=argparse.SUPPRESS,
+        help="API base URL (default: OPENBRAIN_URL or http://localhost:8000)",
     )
     common.add_argument(
-        "--token", help="Access token (default: OPENBRAIN_TOKEN or local-dev-token)"
+        "--token",
+        default=argparse.SUPPRESS,
+        help="Access token (default: OPENBRAIN_TOKEN or local-dev-token)",
     )
     common.add_argument(
-        "--workspace", help="Workspace ID (default: OPENBRAIN_WORKSPACE)"
+        "--workspace",
+        default=argparse.SUPPRESS,
+        help="Workspace ID (default: OPENBRAIN_WORKSPACE)",
     )
-    common.add_argument("--json", action="store_true", help="Output raw JSON")
     common.add_argument(
-        "--no-color", action="store_true", help="Disable ANSI color output"
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Output raw JSON",
+    )
+    common.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable ANSI color output",
     )
 
     parser = argparse.ArgumentParser(
@@ -673,7 +687,6 @@ def build_parser() -> argparse.ArgumentParser:
         description="Open Intelligence Brain CLI — Governed agent memory system.",
         parents=[common],
     )
-
     sub = parser.add_subparsers(dest="command", required=True)
 
     # status
@@ -841,6 +854,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_del_src.set_defaults(func=cmd_delete_source)
 
+    parser._defaults.update(
+        url=None,
+        token=None,
+        workspace=None,
+        json=False,
+        no_color=False,
+    )
     return parser
 
 

@@ -17,7 +17,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .access import ReadScope, WorkspaceAccess, require_in_workspace, resolve_request_access
+from .access import (
+    ReadScope,
+    WorkspaceAccess,
+    require_in_workspace,
+    require_scope,
+    resolve_request_access,
+)
 from .database import get_db
 from .models import Knowledge, new_id
 from .schemas import SourceCreate
@@ -68,8 +74,17 @@ def _read_scope(access: WorkspaceAccess = Depends(_resolve_access)) -> ReadScope
 
 
 def _require_private_read(access: WorkspaceAccess) -> None:
-    if access.max_sensitivity is not None and access.max_sensitivity != "private":
+    if access.max_sensitivity is not None and "private" not in access.permitted:
         raise HTTPException(status_code=404, detail="Not found")
+
+
+def _require_studio_write(access: WorkspaceAccess) -> None:
+    require_scope(access, "sources:write")
+    if access.max_sensitivity is not None and "private" not in access.permitted:
+        raise HTTPException(
+            status_code=403,
+            detail="This credential cannot write Studio records at its effective sensitivity ceiling",
+        )
 
 
 # --- Interview endpoints ---
@@ -81,7 +96,7 @@ def list_interviews(
     db: Session = Depends(get_db),
 ):
     """List interview sessions in the workspace."""
-    if access.max_sensitivity is not None and access.max_sensitivity != "private":
+    if access.max_sensitivity is not None and "private" not in access.permitted:
         return []
     sessions = list(
         db.scalars(
@@ -123,6 +138,7 @@ def create_interview(
     db: Session = Depends(get_db),
 ):
     """Create a new interview session."""
+    _require_studio_write(access)
     session = InterviewSession(
         id=new_id("intv"),
         workspace_id=access.workspace_id,
@@ -206,7 +222,7 @@ def add_question(
     db: Session = Depends(get_db),
 ):
     """Add a question to an interview session."""
-    _require_private_read(access)
+    _require_studio_write(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -243,7 +259,7 @@ def submit_response(
     db: Session = Depends(get_db),
 ):
     """Submit a response to an interview question."""
-    _require_private_read(access)
+    _require_studio_write(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -268,7 +284,7 @@ def complete_interview(
     proposals from each response. All proposals enter the normal review
     queue — nothing becomes canonical without human approval.
     """
-    _require_private_read(access)
+    _require_studio_write(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -357,7 +373,7 @@ def list_drafts(
     db: Session = Depends(get_db),
 ):
     """List drafts in the workspace."""
-    if access.max_sensitivity is not None and access.max_sensitivity != "private":
+    if access.max_sensitivity is not None and "private" not in access.permitted:
         return []
     drafts = list(
         db.scalars(
@@ -401,6 +417,7 @@ def create_draft(
     db: Session = Depends(get_db),
 ):
     """Create a new draft document."""
+    _require_studio_write(access)
     draft = Draft(
         id=new_id("draft"),
         workspace_id=access.workspace_id,
@@ -500,6 +517,7 @@ def add_section(
     db: Session = Depends(get_db),
 ):
     """Add a section to a draft with optional knowledge citations."""
+    _require_studio_write(access)
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -551,7 +569,7 @@ def update_section(
     db: Session = Depends(get_db),
 ):
     """Update a draft section's content and citations."""
-    _require_private_read(access)
+    _require_studio_write(access)
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -609,6 +627,7 @@ def delete_section(
     db: Session = Depends(get_db),
 ):
     """Delete a draft section."""
+    _require_studio_write(access)
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -633,6 +652,7 @@ def assemble_draft(
     Groups knowledge by type and creates one section per type. Each section
     lists the approved statements and optionally their source excerpts.
     """
+    _require_studio_write(access)
     # Validate all knowledge IDs belong to this workspace
     items = []
     for kid in payload.knowledge_ids:

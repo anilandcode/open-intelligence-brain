@@ -1,7 +1,7 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUpDown, ArrowUp, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Maximize2, MessageSquareText, Mic2, Network, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
-import { KNOWN_SCOPES } from "./api";
+import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2147,6 +2147,7 @@ export function AgentAccessView({
   onError: (value: string) => void;
 }) {
   const client = useBrainClient();
+  const [workspaceSlug, setWorkspaceSlug] = useState("");
   const [tokens, setTokens] = useState<AgentToken[]>([]);
   const [activity, setActivity] = useState<AgentActivity[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2163,10 +2164,23 @@ export function AgentAccessView({
 
   const load = useCallback((filter = actorFilter) => {
     return Promise.resolve()
-      .then(() => Promise.all([
-        client.agentTokens(),
-        client.agentActivity(filter || undefined, 100),
-      ]))
+      .then(() => client.workspaces())
+      .then(workspaces => {
+        if (workspaces.length !== 1) {
+          setWorkspaceSlug("");
+          throw new Error(
+            workspaces.length
+              ? "Select the active workspace before managing agent keys."
+              : "No active workspace is available for agent keys.",
+          );
+        }
+        const slug = workspaces[0].slug;
+        setWorkspaceSlug(slug);
+        return Promise.all([
+          client.agentTokens(slug),
+          client.agentActivity(filter || undefined, 100),
+        ] as const);
+      })
       .then(([listedTokens, events]) => {
         setTokens(listedTokens);
         setActivity(events);
@@ -2183,6 +2197,10 @@ export function AgentAccessView({
 
   async function createToken(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
     setBusy(true);
     try {
       const scopes: string[] = [...AGENT_READ_SCOPES];
@@ -2193,7 +2211,7 @@ export function AgentAccessView({
         scopes,
         max_sensitivity: ceiling === "role" ? null : ceiling,
         ...(expiry === "never" ? {} : { expires_in_hours: Number(expiry) }),
-      });
+      }, workspaceSlug);
       setIssuedToken({ name: created.name, principal: created.principal });
       setName("");
       onNotice("Agent key created. Copy it now; it cannot be shown again.");
@@ -2207,9 +2225,13 @@ export function AgentAccessView({
 
   async function revokeToken() {
     if (!confirming) return;
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
     setBusy(true);
     try {
-      await client.revokeAgentToken(confirming.id);
+      await client.revokeAgentToken(confirming.id, workspaceSlug);
       onNotice(`${confirming.name || confirming.principal_preview} was revoked.`);
       setConfirming(null);
       await load();
@@ -2233,7 +2255,7 @@ export function AgentAccessView({
     ? JSON.stringify({
         mcpServers: {
           "open-brain": {
-            url: `${window.location.origin}/mcp`,
+            url: mcpServerUrl(),
             headers: { Authorization: `Bearer ${issuedToken.principal}` },
           },
         },
@@ -2322,7 +2344,7 @@ export function AgentAccessView({
             />
           </label>
           <p className="connection-meta">Included read-only scopes: {AGENT_READ_SCOPES.join(", ")}.</p>
-          <button className="primary-button" disabled={busy || !name.trim()}>{busy ? "Creating key…" : "Create agent key"}</button>
+          <button className="primary-button" disabled={busy || !name.trim() || !workspaceSlug}>{busy ? "Creating key…" : "Create agent key"}</button>
         </form>
       </section>
 

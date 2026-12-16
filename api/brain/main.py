@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from . import turns as harness_turns
 from .access import (
+    SENSITIVITY_RANK,
     ReadScope,
     WorkspaceAccess,
     audit_access,
@@ -680,6 +681,38 @@ def create_workspace_token(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    role_rank = {"member": 0, "admin": 1, "owner": 2}
+    if role_rank[payload.role] > role_rank[access.role]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested role exceeds your role",
+        )
+
+    effective_rank = max(
+        (SENSITIVITY_RANK[value] for value in access.permitted),
+        default=-1,
+    )
+    if (
+        payload.max_sensitivity is not None
+        and SENSITIVITY_RANK[payload.max_sensitivity] > effective_rank
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested sensitivity exceeds your effective ceiling",
+        )
+
+    if access.scopes is not None and (
+        normalised is None or not set(normalised).issubset(access.scopes)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested scopes must be a non-null subset of your credential scopes",
+        )
+
+    max_sensitivity = payload.max_sensitivity
+    if max_sensitivity is None and access.max_sensitivity is not None:
+        max_sensitivity = access.max_sensitivity
+
     expires_at = None
     if payload.expires_in_hours is not None:
         expires_at = datetime.now(UTC) + timedelta(hours=payload.expires_in_hours)
@@ -690,7 +723,7 @@ def create_workspace_token(
         name=payload.name,
         role=payload.role,
         scopes=normalised,
-        max_sensitivity=payload.max_sensitivity,
+        max_sensitivity=max_sensitivity,
         expires_at=expires_at,
         owner_user_id=owner_user_id,
     )
@@ -750,7 +783,7 @@ def list_workspace_tokens(
             TokenListRead(
                 id=cred.id,
                 workspace_id=cred.workspace_id,
-                principal_preview=token_preview(cred.key_prefix + "xxxx"),
+                principal_preview=token_preview(cred.key_prefix),
                 role=cred.role,
                 name=cred.name,
                 max_sensitivity=cred.max_sensitivity,
@@ -1975,7 +2008,7 @@ def turn_detail(db: Session, turn: TurnRow) -> TurnDetail:
 
 def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> TurnRow:
     """A turn outside the caller's workspace is 404, like every other record."""
-    if access.max_sensitivity is not None and access.max_sensitivity != "private":
+    if access.max_sensitivity is not None and "private" not in access.permitted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         return harness_turns.load_turn(db, access, turn_id)
@@ -1995,7 +2028,7 @@ def list_turns(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
-    if scope.max_sensitivity is not None and scope.max_sensitivity != "private":
+    if scope.max_sensitivity is not None and "private" not in scope.permitted:
         return []
     return harness_turns.list_turns(
         db, scope, status_filter=status_filter, channel=channel, limit=limit
@@ -2251,9 +2284,9 @@ def agent_activity(
     )
     if actor is not None:
         stmt = stmt.where(UsageEvent.actor == actor)
+    scope = ReadScope.of(access)
     rows = db.execute(
-        ReadScope.of(access)
-        .apply(stmt, Knowledge)
+        scope.apply(stmt, Knowledge)
         .order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc())
         .limit(limit)
     ).all()
@@ -2261,7 +2294,7 @@ def agent_activity(
         AgentActivityRead(
             actor=row.actor,
             context=row.context,
-            query=row.query,
+            query=row.query if "private" in scope.permitted else None,
             knowledge_id=row.knowledge_id,
             statement=row.statement,
             created_at=row.created_at,

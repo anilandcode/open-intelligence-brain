@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.database import engine
-from brain.models import Proposal, ProposalEvidence, Workspace
+from brain.models import Knowledge, Proposal, ProposalEvidence, Source, Workspace
 
 OWNER_TOKEN = "test-token"
 WS = "ws_default"
@@ -146,6 +146,45 @@ def test_derived_proposal_can_be_approved(client, engine_stub):
     )
     assert approved.status_code == 200, approved.text
     assert approved.json()["statement"] == derived[0]["statement"]
+
+
+def test_partial_read_scope_blocks_derived_auto_approval(client, engine_stub):
+    from brain.services import sync_derived_proposals
+
+    response = client.put(
+        "/api/v1/workspaces/default/policy",
+        headers=HEADERS,
+        json={
+            "auto_approve_enabled": True,
+            "auto_approve_types": "fact,belief,lesson,decision,thesis,evidence,framework,story,open_question",
+            "auto_approve_max_sensitivity": "private",
+            "require_clean_critic": False,
+            "require_zero_conflicts": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    source_response = client.post(
+        "/api/v1/sources",
+        headers=HEADERS,
+        json={
+            "title": "Public derived source",
+            "kind": "note",
+            "sensitivity": "public",
+            "content": BODY,
+        },
+    )
+    assert source_response.status_code == 201, source_response.text
+    source_id = source_response.json()["id"]
+    with Session(engine) as db:
+        source = db.get(Source, source_id)
+        assert source is not None
+        source.engine_document_id = DOC
+        db.commit()
+        created = sync_derived_proposals(db, ReadScope(WS, "owner", "public"), source_id)
+        proposal = db.query(Proposal).filter_by(source_id=source_id, engine_memory_id="mem_x").one()
+        assert created == 1
+        assert proposal.status == "proposed"
+        assert db.query(Knowledge).filter_by(proposal_id=proposal.id).first() is None
 
 
 def test_derived_proposal_gets_an_evidence_edge(client, engine_stub):

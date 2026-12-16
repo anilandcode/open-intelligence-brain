@@ -110,6 +110,24 @@ def test_member_grant_can_still_read_and_continue_turns(client):
     assert stopped.status_code == 200
 
 
+def test_member_key_with_private_ceiling_cannot_read_turns(client):
+    turn_id = _intake(client, text="MEMBER_CEILING_TURN_TEXT").json()["turn"]["id"]
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={
+            "name": "member with private setting",
+            "role": "member",
+            "max_sensitivity": "private",
+            "scopes": ["admin"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    restricted = {"X-Brain-Token": created.json()["principal"]}
+    assert client.get("/api/v1/turns", headers=restricted).json() == []
+    assert client.get(f"/api/v1/turns/{turn_id}", headers=restricted).status_code == 404
+
+
 def test_an_answer_turn_spends_two_steps_and_then_stops(client):
     turn_id = _intake(client, model_output="ANSWER conf=0.95", evidence_strength=0.95).json()[
         "turn"

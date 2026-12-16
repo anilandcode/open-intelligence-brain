@@ -787,8 +787,12 @@ def scratch_write_scoped(
     """Keep a short-lived working note for this agent (never knowledge)."""
     with SessionLocal() as db:
         _intake_actor(db, scope, scopes_ops, principal_preview, "memory:write")
-        # The most restrictive level the caller can still read back.
-        sensitivity = "private" if scope.may_read("private") else "internal"
+        sensitivity = next(
+            (level for level in ("private", "internal", "public") if scope.may_read(level)),
+            None,
+        )
+        if sensitivity is None:
+            raise ValueError("This credential has no permitted sensitivity for scratch notes")
         try:
             note = write_note(
                 db,

@@ -263,13 +263,26 @@ class Brain:
 
     def _token_workspace_slug(self) -> str:
         """Resolve a configured workspace id to the slug required by token routes."""
+        try:
+            workspaces = self._request("GET", "/api/v1/workspaces")
+        except BrainError as exc:
+            if not self.workspace_id and "several workspaces" in str(exc).lower():
+                raise BrainError(
+                    "This credential reaches multiple workspaces; pass --workspace to choose one."
+                ) from exc
+            raise
         if not self.workspace_id:
-            return "default"
-        workspaces = self._request("GET", "/api/v1/workspaces")
+            if len(workspaces) == 1:
+                return str(workspaces[0]["slug"])
+            if len(workspaces) > 1:
+                raise BrainError(
+                    "This credential reaches multiple workspaces; pass --workspace to choose one."
+                )
+            raise BrainError("No reachable workspace; pass --workspace to choose one.")
         for workspace in workspaces:
             if self.workspace_id in (workspace.get("id"), workspace.get("slug")):
                 return str(workspace["slug"])
-        return self.workspace_id
+        raise BrainError("The selected workspace is not reachable; check --workspace.")
 
     def create_token(
         self,

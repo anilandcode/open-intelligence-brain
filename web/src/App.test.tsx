@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { clearToken, SESSION_KEY, TOKEN_KEY } from "./api";
+import { clearToken, mcpServerUrl, SESSION_KEY, TOKEN_KEY } from "./api";
 import type { AgentToken } from "./api";
 
 const overview = {
@@ -78,6 +78,9 @@ describe("App", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/api/v1/agents/activity")) return mockJson(agentActivity);
+      if (url.endsWith("/api/v1/workspaces")) {
+        return mockJson([{ id: "ws_1", slug: "research-team", name: "Research team", created_at: "2026-01-01T00:00:00Z" }]);
+      }
       if (url.endsWith("/tokens") && init?.method === "POST") {
         currentAgentTokens = [...currentAgentTokens, {
           ...agentKey,
@@ -189,6 +192,10 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "Agent access" }));
 
     expect(await screen.findByRole("heading", { name: "Agent keys" })).toBeInTheDocument();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/workspaces/research-team/tokens"),
+      expect.any(Object),
+    ));
     expect(screen.getByText("Research agent")).toBeInTheDocument();
     expect(screen.getAllByText("brn_live_…9af3").length).toBeGreaterThan(0);
     expect(screen.getByText("Public")).toBeInTheDocument();
@@ -219,6 +226,8 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "Create agent key" }));
 
     expect(await screen.findByText(createdAgentKey.principal)).toBeInTheDocument();
+    const config = JSON.parse(document.getElementById("issued-agent-config")?.textContent ?? "{}");
+    expect(config.mcpServers["open-brain"].url).toBe(mcpServerUrl());
     expect(screen.getByText(/This key cannot be shown again/)).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
     expect(window.sessionStorage.getItem(TOKEN_KEY)).not.toContain(createdAgentKey.principal);
@@ -235,6 +244,12 @@ describe("App", () => {
 
     await user.click(screen.getByRole("button", { name: "Close and clear key" }));
     expect(screen.queryByText(createdAgentKey.principal)).not.toBeInTheDocument();
+  });
+
+  it("builds the MCP endpoint from a distinct API origin", () => {
+    const apiOrigin = "https://api.example.test/";
+    expect(apiOrigin).not.toBe(window.location.origin);
+    expect(mcpServerUrl(apiOrigin)).toBe("https://api.example.test/mcp");
   });
 
   it("requires confirmation before revoking an agent key", async () => {

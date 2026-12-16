@@ -328,6 +328,77 @@ def test_public_credential_ceiling_covers_rest_mem0_mcp_chat_and_export(client):
     }
 
 
+def _enable_zero_conflict_auto_approval(client):
+    response = client.put(
+        "/api/v1/workspaces/default/policy",
+        headers=OWNER,
+        json={
+            "auto_approve_enabled": True,
+            "auto_approve_types": "belief,lesson,fact,decision",
+            "auto_approve_max_sensitivity": "private",
+            "require_clean_critic": False,
+            "require_zero_conflicts": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_public_ceiling_capture_cannot_auto_approve_with_partial_conflict_view(client):
+    _source(
+        client,
+        "Internal monorepo decision",
+        "We should always use a monorepo for our core backend services and shared libraries.",
+        "internal",
+    )
+    _enable_zero_conflict_auto_approval(client)
+    writer = _mint(
+        client,
+        role="admin",
+        max_sensitivity="public",
+        scopes=["sources:write"],
+    )
+    capture = client.post(
+        "/api/v1/sources",
+        headers={"X-Brain-Token": writer["principal"]},
+        json={
+            "title": "Public monorepo disagreement",
+            "kind": "note",
+            "sensitivity": "public",
+            "content": "We should not use a monorepo for our core backend services and shared libraries.",
+        },
+    )
+    assert capture.status_code == 201, capture.text
+    proposals = client.get("/api/v1/proposals", headers=OWNER).json()
+    proposal = next(item for item in proposals if item["source_id"] == capture.json()["id"])
+    assert proposal["status"] == "proposed"
+    assert proposal["conflict_with_id"] is None
+
+
+def test_owner_capture_detects_internal_conflict_before_auto_approval(client):
+    _, canonical_id, _ = _source(
+        client,
+        "Internal monorepo decision",
+        "We should always use a monorepo for our core backend services and shared libraries.",
+        "internal",
+    )
+    _enable_zero_conflict_auto_approval(client)
+    capture = client.post(
+        "/api/v1/sources",
+        headers=OWNER,
+        json={
+            "title": "Owner monorepo disagreement",
+            "kind": "note",
+            "sensitivity": "internal",
+            "content": "We should not use a monorepo for our core backend services and shared libraries.",
+        },
+    )
+    assert capture.status_code == 201, capture.text
+    proposals = client.get("/api/v1/proposals", headers=OWNER).json()
+    proposal = next(item for item in proposals if item["source_id"] == capture.json()["id"])
+    assert proposal["status"] == "proposed"
+    assert proposal["conflict_with_id"] == canonical_id
+
+
 def test_private_draft_data_is_not_visible_to_a_limited_key(client):
     _, private_id, _ = _source(client, "Private note", PRIVATE_BODY, "private")
     created = client.post("/api/v1/studio/drafts", headers=OWNER, json={"title": "Private brief"})
@@ -349,7 +420,7 @@ def test_private_draft_data_is_not_visible_to_a_limited_key(client):
         headers=agent_headers,
         json={"title": "Agent brief", "knowledge_ids": [private_id]},
     )
-    assert assemble.status_code == 404
+    assert assemble.status_code == 403
 
 
 def test_revision_reads_filter_each_revision_source(client):
@@ -395,6 +466,7 @@ def test_agent_activity_is_attributed_filterable_and_scope_limited(client):
             "memory:read",
             "graph:read",
         ],
+        name="activity-reader",
     )["principal"]
     member_headers = {"X-Brain-Token": member_key}
     with SessionLocal() as db:
@@ -460,12 +532,17 @@ def test_agent_activity_is_attributed_filterable_and_scope_limited(client):
     assert events
     assert all(item["knowledge_id"] == public_id for item in events)
     assert all(item["statement"] == public_statement for item in events)
+    assert all(item["query"] is None for item in events)
     actors = {item["actor"] for item in events}
     assert safe_actor in actors
     assert "local-mcp" in actors
     assert "hosted-agent-preview" in actors
     assert "owner" in actors
     assert member_key not in str(events)
+    listed_tokens = client.get("/api/v1/workspaces/default/tokens", headers=OWNER).json()
+    key_row = next(row for row in listed_tokens if row["name"] == "activity-reader")
+    assert key_row["principal_preview"] == safe_actor
+    assert any(item["actor"] == key_row["principal_preview"] for item in events)
 
     filtered = client.get(
         "/api/v1/agents/activity",
@@ -482,9 +559,132 @@ def test_agent_activity_is_attributed_filterable_and_scope_limited(client):
         item["actor"] == "owner" and item["knowledge_id"] == private_id
         for item in unrestricted.json()
     )
-
+    assert any(item["query"] for item in unrestricted.json())
     invalid_limit = client.get("/api/v1/agents/activity", headers=OWNER, params={"limit": 501})
     assert invalid_limit.status_code == 422
+
+
+def test_token_minting_cannot_exceed_callers_role_ceiling_or_scopes(client):
+    admin = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=OWNER,
+        json={
+            "name": "limited administrator",
+            "role": "admin",
+            "max_sensitivity": "public",
+            "scopes": ["admin", "brain:read"],
+        },
+    )
+    assert admin.status_code == 201, admin.text
+    headers = {"X-Brain-Token": admin.json()["principal"]}
+    token_url = "/api/v1/workspaces/default/tokens"
+
+    role_escalation = client.post(
+        token_url,
+        headers=headers,
+        json={"name": "owner escalation", "role": "owner", "scopes": ["brain:read"]},
+    )
+    assert role_escalation.status_code == 403
+    assert role_escalation.json()["detail"] == "Requested role exceeds your role"
+
+    sensitivity_escalation = client.post(
+        token_url,
+        headers=headers,
+        json={
+            "name": "internal escalation",
+            "role": "member",
+            "max_sensitivity": "internal",
+            "scopes": ["brain:read"],
+        },
+    )
+    assert sensitivity_escalation.status_code == 403
+    assert sensitivity_escalation.json()["detail"] == (
+        "Requested sensitivity exceeds your effective ceiling"
+    )
+
+    inherited_ceiling = client.post(
+        token_url,
+        headers=headers,
+        json={"name": "inherited ceiling", "role": "member", "scopes": ["brain:read"]},
+    )
+    assert inherited_ceiling.status_code == 201, inherited_ceiling.text
+    assert inherited_ceiling.json()["max_sensitivity"] == "public"
+
+    unrestricted_scopes = client.post(
+        token_url,
+        headers=headers,
+        json={"name": "unrestricted child", "role": "member"},
+    )
+    assert unrestricted_scopes.status_code == 403
+    assert unrestricted_scopes.json()["detail"] == (
+        "Requested scopes must be a non-null subset of your credential scopes"
+    )
+
+    broader_scopes = client.post(
+        token_url,
+        headers=headers,
+        json={
+            "name": "broader child",
+            "role": "member",
+            "scopes": ["brain:read", "sources:write"],
+        },
+    )
+    assert broader_scopes.status_code == 403
+    assert broader_scopes.json()["detail"] == (
+        "Requested scopes must be a non-null subset of your credential scopes"
+    )
+
+
+def test_ambiguous_oauth_backfill_deletes_unlinked_rows(client):
+    from brain.migrate import backfill_mcp_oauth_credential_links
+
+    first = _mint(client, max_sensitivity="public")
+    second = _mint(client, max_sensitivity="internal")
+    token = "ambiguous-legacy-access"
+    preview = ""
+    with SessionLocal() as db:
+        first_credential = db.get(ApiCredential, first["id"])
+        second_credential = db.get(ApiCredential, second["id"])
+        assert first_credential is not None
+        assert second_credential is not None
+        second_credential.key_prefix = first_credential.key_prefix
+        preview = token_preview(first_credential.key_prefix)
+        db.add(
+            _oauth_row(
+                credential_id=None,
+                token=token,
+                refresh="ambiguous-legacy-refresh",
+                workspace_id=first["workspace_id"],
+                principal_preview=preview,
+                max_sensitivity=None,
+            )
+        )
+        db.add(
+            McpOAuthCode(
+                code="ambiguous-legacy-code",
+                client_id="test-mcp-client",
+                code_challenge="challenge",
+                redirect_uri="http://127.0.0.1/callback",
+                redirect_uri_provided_explicitly=1,
+                scopes_json=json.dumps([SCOPE_DEFAULT]),
+                resource="http://127.0.0.1:8000/mcp",
+                workspace_id=first["workspace_id"],
+                role="member",
+                principal_preview=preview,
+                scopes_ops_json=json.dumps(["brain:read"]),
+                credential_id=None,
+                max_sensitivity=None,
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+        )
+        db.commit()
+
+    assert backfill_mcp_oauth_credential_links() == 0
+    with SessionLocal() as db:
+        assert db.get(McpOAuthTokenRow, _hash_secret(token)) is None
+        assert db.get(McpOAuthCode, "ambiguous-legacy-code") is None
+    verifier = BrainTokenVerifier(resource_url="http://127.0.0.1:8000/mcp")
+    assert asyncio.run(verifier.verify_token(token)) is None
 
 
 def test_admin_ceiling_does_not_reveal_unscoped_evaluation_data(client):

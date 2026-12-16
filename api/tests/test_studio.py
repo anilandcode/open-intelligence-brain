@@ -181,6 +181,26 @@ class TestInterviews:
     def test_member_grant_can_read_and_continue_interviews_and_drafts(self, client, headers):
         from brain.access import ensure_default_workspace, grant_workspace
 
+        source = client.post(
+            "/api/v1/sources",
+            json={
+                "title": "Member-readable canonical knowledge",
+                "kind": "note",
+                "sensitivity": "public",
+                "content": "Public knowledge remains available to workspace members.",
+            },
+            headers=headers,
+        )
+        assert source.status_code == 201, source.text
+        proposals = client.get("/api/v1/proposals", headers=headers).json()
+        proposal = next(item for item in proposals if item["source_id"] == source.json()["id"])
+        approved = client.post(
+            f"/api/v1/proposals/{proposal['id']}/approve",
+            headers=headers,
+            json={},
+        )
+        assert approved.status_code == 200, approved.text
+
         interview = client.post(
             "/api/v1/studio/interviews",
             json={"title": "Member-readable interview"},
@@ -247,6 +267,20 @@ class TestInterviews:
             headers=member,
         )
         assert updated.status_code == 200
+        assembled = client.post(
+            "/api/v1/studio/drafts/assemble",
+            json={
+                "title": "Member assembly",
+                "knowledge_ids": [approved.json()["id"]],
+            },
+            headers=member,
+        )
+        assert assembled.status_code == 201
+        deleted = client.delete(
+            f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+            headers=member,
+        )
+        assert deleted.status_code == 204
 
     @pytest.mark.parametrize("ceiling", ["public", "internal"])
     def test_ceilinged_key_cannot_read_or_continue_private_studio_records(
@@ -293,7 +327,7 @@ class TestInterviews:
                 json={"question_text": "Hidden question?"},
                 headers=restricted,
             ).status_code
-            == 404
+            == 403
         )
         assert (
             client.post(
@@ -301,14 +335,14 @@ class TestInterviews:
                 json={"response_text": "Hidden response"},
                 headers=restricted,
             ).status_code
-            == 404
+            == 403
         )
         assert (
             client.post(
                 f"/api/v1/studio/interviews/{interview['id']}/complete",
                 headers=restricted,
             ).status_code
-            == 404
+            == 403
         )
         draft = client.post(
             "/api/v1/studio/drafts",
@@ -330,6 +364,180 @@ class TestInterviews:
                 json={"content": "Unpermitted update"},
                 headers=restricted,
             ).status_code
+            == 403
+        )
+
+    def test_studio_mutations_require_write_scope_and_reopenable_ceiling(self, client, headers):
+        read_only = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={
+                "name": "read only",
+                "role": "member",
+                "scopes": ["brain:read"],
+            },
+        )
+        assert read_only.status_code == 201, read_only.text
+        read_only_headers = {"X-Brain-Token": read_only.json()["principal"]}
+        assert (
+            client.post(
+                "/api/v1/studio/interviews",
+                headers=read_only_headers,
+                json={"title": "Read-only interview"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/studio/drafts",
+                headers=read_only_headers,
+                json={"title": "Read-only draft"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/studio/drafts/assemble",
+                headers=read_only_headers,
+                json={"title": "Read-only assembly", "knowledge_ids": ["not-readable"]},
+            ).status_code
+            == 403
+        )
+
+        interview = client.post(
+            "/api/v1/studio/interviews",
+            headers=headers,
+            json={"title": "Ceilinged interview"},
+        ).json()
+        question = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions",
+            headers=headers,
+            json={"question_text": "What changed?"},
+        ).json()
+        draft = client.post(
+            "/api/v1/studio/drafts",
+            headers=headers,
+            json={"title": "Ceilinged draft"},
+        ).json()
+        section = client.post(
+            f"/api/v1/studio/drafts/{draft['id']}/sections",
+            headers=headers,
+            json={"title": "Summary", "content": "A draft section."},
+        ).json()
+        read_only_mutations = [
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions",
+                headers=read_only_headers,
+                json={"question_text": "Read-only question?"},
+            ),
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions/{question['id']}/respond",
+                headers=read_only_headers,
+                json={"response_text": "Read-only response."},
+            ),
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/complete",
+                headers=read_only_headers,
+            ),
+            client.post(
+                f"/api/v1/studio/drafts/{draft['id']}/sections",
+                headers=read_only_headers,
+                json={"title": "Read-only section", "content": "Read-only."},
+            ),
+            client.put(
+                f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+                headers=read_only_headers,
+                json={"content": "Read-only update."},
+            ),
+            client.delete(
+                f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+                headers=read_only_headers,
+            ),
+        ]
+        assert [response.status_code for response in read_only_mutations] == [403] * len(
+            read_only_mutations
+        )
+        ceilinged = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={
+                "name": "public ceiling administrator",
+                "role": "admin",
+                "max_sensitivity": "public",
+                "scopes": ["admin"],
+            },
+        )
+        assert ceilinged.status_code == 201, ceilinged.text
+        ceilinged_headers = {"X-Brain-Token": ceilinged.json()["principal"]}
+
+        mutations = [
+            client.post(
+                "/api/v1/studio/interviews",
+                headers=ceilinged_headers,
+                json={"title": "Blocked interview"},
+            ),
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions",
+                headers=ceilinged_headers,
+                json={"question_text": "Blocked question?"},
+            ),
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions/{question['id']}/respond",
+                headers=ceilinged_headers,
+                json={"response_text": "Blocked response."},
+            ),
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/complete",
+                headers=ceilinged_headers,
+            ),
+            client.post(
+                "/api/v1/studio/drafts",
+                headers=ceilinged_headers,
+                json={"title": "Blocked draft"},
+            ),
+            client.post(
+                f"/api/v1/studio/drafts/{draft['id']}/sections",
+                headers=ceilinged_headers,
+                json={"title": "Blocked section", "content": "Blocked."},
+            ),
+            client.put(
+                f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+                headers=ceilinged_headers,
+                json={"content": "Blocked update."},
+            ),
+            client.delete(
+                f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+                headers=ceilinged_headers,
+            ),
+            client.post(
+                "/api/v1/studio/drafts/assemble",
+                headers=ceilinged_headers,
+                json={"title": "Blocked assembly", "knowledge_ids": ["not-readable"]},
+            ),
+        ]
+        assert [response.status_code for response in mutations] == [403] * len(mutations)
+
+    def test_member_key_with_private_ceiling_cannot_read_draft(self, client, headers):
+        draft = client.post(
+            "/api/v1/studio/drafts",
+            headers=headers,
+            json={"title": "Private Studio record"},
+        ).json()
+        member_key = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={
+                "name": "member with private setting",
+                "role": "member",
+                "max_sensitivity": "private",
+                "scopes": ["sources:read"],
+            },
+        )
+        assert member_key.status_code == 201, member_key.text
+        restricted = {"X-Brain-Token": member_key.json()["principal"]}
+        assert client.get("/api/v1/studio/drafts", headers=restricted).json() == []
+        assert (
+            client.get(f"/api/v1/studio/drafts/{draft['id']}", headers=restricted).status_code
             == 404
         )
 

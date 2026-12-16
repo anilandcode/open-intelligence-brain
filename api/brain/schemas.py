@@ -369,7 +369,7 @@ class KnowledgeRevisionRead(BaseModel):
 class AgentActivityRead(BaseModel):
     actor: str | None
     context: str
-    query: str
+    query: str | None
     knowledge_id: str
     statement: str
     created_at: datetime
