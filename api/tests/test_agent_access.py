@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from openbrain.client import Brain, BrainError
 from sqlalchemy import create_engine, func, inspect, select, text
 
 from brain.access import (
@@ -84,6 +85,57 @@ def _source(client, title: str, body: str, sensitivity: str) -> tuple[str, str, 
     assert approved.status_code == 200, approved.text
     item = approved.json()
     return source_id, item["id"], item["statement"]
+
+
+def test_hashed_admin_workspace_discovery_stays_bound_to_credential(client, monkeypatch):
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=OWNER,
+        json={"name": "workspace manager", "role": "admin", "scopes": ["admin"]},
+    )
+    assert created.status_code == 201, created.text
+    principal = created.json()["principal"]
+    headers = {"X-Brain-Token": principal}
+
+    workspace = client.post(
+        "/api/v1/workspaces",
+        headers=headers,
+        json={"slug": "review-boundary", "name": "Review Boundary"},
+    )
+    assert workspace.status_code == 201, workspace.text
+
+    listed_workspaces = client.get("/api/v1/workspaces", headers=headers)
+    assert listed_workspaces.status_code == 200, listed_workspaces.text
+    assert [row["slug"] for row in listed_workspaces.json()] == ["default"]
+
+    brain = Brain(api_key=principal)
+    calls = []
+
+    def request(method, path, data=None, params=None, headers=None):
+        calls.append((method, path))
+        request_headers = {"X-Brain-Token": principal}
+        request_headers.update(headers or {})
+        kwargs = {"headers": request_headers}
+        if params is not None:
+            kwargs["params"] = params
+        if data is not None:
+            kwargs["json"] = data
+        response = client.request(method, path, **kwargs)
+        if response.status_code >= 400:
+            raise BrainError(
+                f"HTTP {response.status_code}: {response.text}",
+                status_code=response.status_code,
+                detail=response.json(),
+            )
+        return response.json() if response.content else None
+
+    monkeypatch.setattr(brain, "_request", request)
+    listed_tokens = brain.list_tokens()
+    assert any(row["name"] == "workspace manager" for row in listed_tokens)
+    assert calls == [
+        ("GET", "/api/v1/workspaces"),
+        ("GET", "/api/v1/workspaces/default/tokens"),
+    ]
 
 
 def _oauth_row(

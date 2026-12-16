@@ -785,14 +785,15 @@ def scratch_write_scoped(
     principal_preview: str = "mcp",
 ) -> ScratchNote:
     """Keep a short-lived working note for this agent (never knowledge)."""
+    if scope.may_read("private"):
+        sensitivity = "private"
+    elif scope.may_read("internal"):
+        sensitivity = "internal"
+    else:
+        raise ValueError("Scratch notes need at least an internal ceiling")
+
     with SessionLocal() as db:
         _intake_actor(db, scope, scopes_ops, principal_preview, "memory:write")
-        sensitivity = next(
-            (level for level in ("private", "internal", "public") if scope.may_read(level)),
-            None,
-        )
-        if sensitivity is None:
-            raise ValueError("This credential has no permitted sensitivity for scratch notes")
         try:
             note = write_note(
                 db,

@@ -600,6 +600,9 @@ def list_workspaces(
     # Hashed API credentials bind to exactly one workspace (access.workspace).
     # Legacy grants may span several; look those up by raw principal only when
     # the principal still matches a grant row (bootstrap / test tokens).
+    if access.credential_id is not None:
+        return [access.workspace]
+
     grant_rows = (
         db.execute(
             select(Workspace)
@@ -1951,6 +1954,10 @@ def transfer(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _turn_access_allowed(access: WorkspaceAccess | ReadScope) -> bool:
+    return not (access.max_sensitivity is not None and "private" not in access.permitted)
+
+
 @app.post("/api/v1/events", response_model=EventIntake, status_code=201)
 def intake_event(
     payload: EventCreate,
@@ -1963,6 +1970,11 @@ def intake_event(
     A user who asks why the Brain stayed quiet gets the answer from the same
     call that recorded the message.
     """
+    if not _turn_access_allowed(access):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This credential is not permitted to create harness turns",
+        )
     try:
         outcome = harness_turns.handle_event(
             db,
@@ -2008,7 +2020,7 @@ def turn_detail(db: Session, turn: TurnRow) -> TurnDetail:
 
 def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> TurnRow:
     """A turn outside the caller's workspace is 404, like every other record."""
-    if access.max_sensitivity is not None and "private" not in access.permitted:
+    if not _turn_access_allowed(access):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         return harness_turns.load_turn(db, access, turn_id)
@@ -2028,7 +2040,7 @@ def list_turns(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
-    if scope.max_sensitivity is not None and "private" not in scope.permitted:
+    if not _turn_access_allowed(scope):
         return []
     return harness_turns.list_turns(
         db, scope, status_filter=status_filter, channel=channel, limit=limit

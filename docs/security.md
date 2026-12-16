@@ -32,6 +32,7 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - Outbound URLs (Jev evaluation) come from server configuration only — no endpoint accepts a caller-supplied destination URL.
 - Agent access ceilings, OAuth links and revocation, and activity visibility are covered by regression tests in `api/tests/test_agent_access.py`.
 - Role-preserving access to Studio records and harness turns is covered by regression tests in `api/tests/test_studio.py` and `api/tests/test_turns_api.py`.
+- Scratch notes require at least internal sensitivity; public-only credentials cannot write them.
 
 ## Known gaps (deliberate, documented)
 
