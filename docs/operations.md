@@ -7,9 +7,10 @@ dist/open_intelligence_brain-*.whl`, then run `open-brain serve`. The local
 console and SQLite database need no API key or network access. Data defaults to
 `~/.open-brain` (or `$OPEN_BRAIN_HOME`); use `--data-dir` to select another
 location. New data directories and owner-token files use modes `0700` and
-`0600`. If an existing directory is more permissive, the CLI warns without
-changing its permissions; a readable owner-token file is refused until fixed
-with the printed `chmod 600` command.
+`0600`. On POSIX, an existing directory with group or other permissions is
+refused until fixed with the printed `chmod 700` command; a readable owner-token
+file is refused until fixed with the printed `chmod 600` command. The browser
+receives a short-lived, single-use claim code, not the owner token.
 
 The server binds to `127.0.0.1` by default. Binding to another host requires
 `--allow-network`; the console uses plain HTTP, so only do this on a trusted

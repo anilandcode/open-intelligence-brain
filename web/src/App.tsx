@@ -605,6 +605,18 @@ export default function App() {
     goTo("console", "overview");
   }
 
+  useEffect(() => {
+    const claimCode = new URLSearchParams(window.location.hash.slice(1)).get("claim");
+    if (!claimCode) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    api.claimLocalToken(claimCode)
+      .then((token) => {
+        setToken(token);
+        unlock();
+      })
+      .catch(() => setTokenRefused(true));
+  }, []);
+
   /* Returning from a Google redirect sign-in: exchange the ID token from the
      URL fragment for a session exactly once (the fragment is cleared as it is
      consumed). Lives here rather than in the gate so a return is honoured on

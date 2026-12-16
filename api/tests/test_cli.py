@@ -5,13 +5,13 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import socket
 import stat
+import subprocess
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import unquote
 
 import pytest
 import uvicorn
@@ -253,18 +253,18 @@ def test_windows_token_creation_skips_fchmod(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.strip()
 
 
-def test_existing_data_dir_permissions_are_warned_about_but_not_changed(tmp_path, capsys):
+def test_existing_data_dir_permissions_are_refused_with_fix(tmp_path, capsys):
     data_dir = tmp_path / "brain-data"
     data_dir.mkdir(mode=0o755)
     data_dir.chmod(0o755)
 
-    assert personal_cli._prepare_data_dir(data_dir) == data_dir
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 2
     assert stat.S_IMODE(data_dir.stat().st_mode) == 0o755
-    assert "permissions are broader than 0700" in capsys.readouterr().err
+    assert "chmod 700" in capsys.readouterr().err
 
 
 def test_personal_env_uses_absolute_database_path_and_local_defaults(tmp_path):
-    data_dir = tmp_path / "personal"
+    data_dir = tmp_path / "My Brain"
 
     environment = personal_cli.personal_env(data_dir, "127.0.0.1", 8765, "secret-token")
 
@@ -275,6 +275,47 @@ def test_personal_env_uses_absolute_database_path_and_local_defaults(tmp_path):
         "BRAIN_PUBLIC_BASE_URL": "http://127.0.0.1:8765",
         "BRAIN_ENV": "development",
     }
+    assert "%20" not in environment["BRAIN_DATABASE_URL"]
+
+
+@pytest.mark.parametrize("character", ["?", "#"])
+def test_data_dir_rejects_url_query_and_fragment_characters(tmp_path, character, capsys):
+    data_dir = tmp_path / f"brain{character}invalid"
+
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 2
+    assert not data_dir.exists()
+    assert character in capsys.readouterr().err
+
+
+def test_database_with_spaces_is_created_in_selected_data_dir(tmp_path):
+    data_dir = tmp_path / "My Brain"
+    script = """
+import sys
+from pathlib import Path
+from brain.cli import _configure_personal_env, _initialize_storage
+
+data_dir = Path(sys.argv[1])
+_configure_personal_env(data_dir, "127.0.0.1", 8765, "space-test-owner")
+_initialize_storage()
+"""
+    environment = os.environ.copy()
+    environment.pop("BRAIN_ENV", None)
+    api_dir = str(Path(__file__).resolve().parents[1])
+    environment["PYTHONPATH"] = os.pathsep.join(
+        part for part in (api_dir, environment.get("PYTHONPATH", "")) if part
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(data_dir)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (data_dir / "brain.db").is_file()
+    assert not (tmp_path / "My%20Brain").exists()
 
 
 def test_personal_env_uses_actual_host_and_formats_ipv6(tmp_path):
@@ -364,32 +405,104 @@ def test_mcp_config_is_json_without_a_token(tmp_path, monkeypatch, capsys):
     assert not data_dir.exists()
 
 
-def test_serve_prints_no_token_and_opens_fragment_after_port_is_ready(
-    tmp_path, monkeypatch, capsys
-):
+def test_mcp_config_refuses_existing_shared_data_dir(tmp_path, capsys):
+    data_dir = tmp_path / "shared-brain"
+    data_dir.mkdir(mode=0o755)
+    data_dir.chmod(0o755)
+
+    assert personal_cli.main(["mcp-config", "--data-dir", str(data_dir)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"chmod 700 {data_dir}" in captured.err
+
+
+def test_local_claim_returns_owner_token_once(client, monkeypatch):
+    from brain import local_claim
+
+    app_main = importlib.import_module("brain.main")
+    monkeypatch.setattr(app_main.settings, "owner_token", "owner-token-from-settings")
+    local_claim.register_claim_code("single-use-code")
+
+    wrong = client.post("/api/v1/local/claim", json={"code": "wrong-code"})
+    assert wrong.status_code == 404
+    assert wrong.json()["detail"] == "Local claim code not found or expired"
+
+    response = client.post("/api/v1/local/claim", json={"code": "single-use-code"})
+    assert response.status_code == 200
+    assert response.json() == {"token": "owner-token-from-settings"}
+
+    second = client.post("/api/v1/local/claim", json={"code": "single-use-code"})
+    assert second.status_code == 404
+    assert second.json()["detail"] == "Local claim code not found or expired"
+
+
+def test_local_claim_rejects_expired_and_unregistered_codes(client):
+    from brain import local_claim
+
+    local_claim.clear_claim_code()
+    unregistered = client.post("/api/v1/local/claim", json={"code": "unknown"})
+    assert unregistered.status_code == 404
+    assert unregistered.json()["detail"] == "Local claim code not found or expired"
+
+    local_claim.register_claim_code("expired-code", ttl_seconds=-1)
+    expired = client.post("/api/v1/local/claim", json={"code": "expired-code"})
+    assert expired.status_code == 404
+    assert expired.json()["detail"] == "Local claim code not found or expired"
+    assert client.post("/api/v1/local/claim", json={"code": "expired-code"}).status_code == 404
+
+
+def test_uvicorn_opens_browser_only_after_server_started(monkeypatch):
+    events = []
+
+    class FakeServer:
+        started = False
+        should_exit = False
+
+        def __init__(self, config):
+            self.config = config
+
+        def run(self, sockets):
+            events.append("started")
+            self.started = True
+
+    monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: (args, kwargs))
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+
+    assert personal_cli._run_uvicorn(
+        "127.0.0.1",
+        8765,
+        SimpleNamespace(),
+        lambda: events.append("browser"),
+    )
+    assert events == ["started", "browser"]
+
+
+def test_serve_prints_no_token_and_opens_claim_after_server_start(tmp_path, monkeypatch, capsys):
     opened_urls = []
-    uvicorn_calls = []
+    listener = SimpleNamespace(close=lambda: None)
+    registered_codes = []
+    from brain import local_claim
 
-    class ImmediateThread:
-        def __init__(self, target, args, daemon):
-            assert daemon
-            self.target = target
-            self.args = args
-
-        def start(self):
-            self.target(*self.args)
-
-    monkeypatch.setattr(personal_cli.threading, "Thread", ImmediateThread)
     monkeypatch.setattr(
-        personal_cli.socket, "create_connection", lambda *_args, **_kwargs: nullcontext()
+        local_claim,
+        "register_claim_code",
+        lambda code, ttl: registered_codes.append((code, ttl)),
     )
-    monkeypatch.setattr(personal_cli.time, "sleep", lambda _: None)
+    monkeypatch.setattr(personal_cli, "_bind_listener", lambda *_: listener)
+
+    def token_urlsafe(length):
+        return "owner-secret-token" if length == 32 else "one-time-claim-code"
+
+    monkeypatch.setattr(personal_cli.secrets, "token_urlsafe", token_urlsafe)
     monkeypatch.setattr(personal_cli.webbrowser, "open", opened_urls.append)
-    monkeypatch.setattr(
-        uvicorn,
-        "run",
-        lambda *args, **kwargs: uvicorn_calls.append((args, kwargs)),
-    )
+
+    def run_server(host, port, server_listener, on_started):
+        assert (host, port, server_listener) == ("127.0.0.1", 8765, listener)
+        assert opened_urls == []
+        on_started()
+        return True
+
+    monkeypatch.setattr(personal_cli, "_run_uvicorn", run_server)
 
     data_dir = tmp_path / "personal"
     with patch.dict(os.environ, {}, clear=False):
@@ -400,15 +513,46 @@ def test_serve_prints_no_token_and_opens_fragment_after_port_is_ready(
     assert "Open Brain is running at http://127.0.0.1:8765" in output
     assert f"Your data stays in {data_dir}" in output
     assert token not in output
-    assert opened_urls == [f"http://127.0.0.1:8765/#token={token}"]
-    assert unquote(opened_urls[0].split("#token=", 1)[1]) == token
-    assert uvicorn_calls == [
-        (("brain.main:app",), {"host": "127.0.0.1", "port": 8765, "log_level": "info"})
-    ]
+    assert opened_urls == ["http://127.0.0.1:8765/#claim=one-time-claim-code"]
+    assert token not in opened_urls[0]
+    assert registered_codes == [("one-time-claim-code", 120)]
+
+
+def test_serve_port_in_use_exits_without_opening_browser_or_creating_data(
+    tmp_path, monkeypatch, capsys
+):
+    data_dir = tmp_path / "brain"
+    opened_urls = []
+    monkeypatch.setattr(personal_cli.webbrowser, "open", opened_urls.append)
+    monkeypatch.setattr(
+        personal_cli, "_run_uvicorn", lambda *_: pytest.fail("server should not start")
+    )
+
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        port = occupied.getsockname()[1]
+        result = personal_cli.main(
+            [
+                "serve",
+                "--data-dir",
+                str(data_dir),
+                "--port",
+                str(port),
+            ]
+        )
+
+    assert result == 2
+    assert "port in use" in capsys.readouterr().err
+    assert opened_urls == []
+    assert not data_dir.exists()
 
 
 def test_serve_formats_ipv6_loopback_startup_url(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(personal_cli, "_run_uvicorn", lambda *_: None)
+    monkeypatch.setattr(
+        personal_cli, "_bind_listener", lambda *_: SimpleNamespace(close=lambda: None)
+    )
+    monkeypatch.setattr(personal_cli, "_run_uvicorn", lambda *_: True)
     assert (
         personal_cli.main(
             ["serve", "--host", "::1", "--no-open", "--data-dir", str(tmp_path / "brain")]

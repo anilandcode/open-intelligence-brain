@@ -82,7 +82,8 @@ open-brain serve
 
 Open Brain creates a private data directory at `~/.open-brain`, creates an
 owner token, and opens the console in your browser. No API key or demo data is
-required. Run `open-brain token` to print the token later, or
+required. The browser receives a short-lived, single-use claim code rather than
+the owner token. Run `open-brain token` to print the token later, or
 `open-brain serve --no-open` to start without opening a browser.
 
 To connect Claude Code, Cursor, or another stdio MCP client, add the JSON from

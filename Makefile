@@ -1,5 +1,7 @@
 .PHONY: install dev-api dev-web test lint build wheel
 
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+
 install:
 	python3 -m venv .venv
 	.venv/bin/pip install -e './api[dev,identity]'
@@ -30,7 +32,10 @@ build:
 
 wheel:
 	npm --prefix web ci
-	env -u VITE_API_TOKEN -u VITE_API_URL -u VITE_GOOGLE_CLIENT_ID -u VITE_SITE_URL VITE_SHOW_LANDING=false npm --prefix web run build
-	rm -rf api/brain/_console
-	cp -r web/dist api/brain/_console
-	python -m pip wheel --no-deps --wheel-dir dist ./api
+	VITE_API_URL= VITE_API_TOKEN= VITE_GOOGLE_CLIENT_ID= VITE_SITE_URL= VITE_SHOW_LANDING=false npm --prefix web run build
+	@set -eu; temp_dir=$$(mktemp -d); trap 'rm -rf "$$temp_dir"' EXIT; \
+		mkdir "$$temp_dir/api"; \
+		tar -C api --exclude=.venv --exclude=.pytest_cache --exclude='*/__pycache__' --exclude=__pycache__ --exclude=brain/_console -cf - . | tar -C "$$temp_dir/api" -xf -; \
+		mkdir -p "$$temp_dir/api/brain/_console"; \
+		cp -a web/dist/. "$$temp_dir/api/brain/_console/"; \
+		$(PYTHON) -m pip wheel --no-deps --wheel-dir dist "$$temp_dir/api"

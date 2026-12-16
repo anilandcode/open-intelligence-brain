@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import errno
 import ipaddress
 import json
 import os
@@ -16,6 +17,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 TOKEN_FILENAME = "owner_token"
+CLAIM_CODE_TTL_SECONDS = 120
+
+
+class InvalidDataDirPathError(ValueError):
+    pass
+
+
+class UnsafeDataDirPermissions(PermissionError):
+    pass
 
 
 def _is_windows() -> bool:
@@ -28,11 +38,10 @@ def default_data_dir() -> Path:
 
 
 def personal_env(data_dir: Path | str, host: str, port: int, token: str) -> dict[str, str]:
-    data_path = Path(data_dir).expanduser().resolve()
-    database_path = quote(str(data_path / "brain.db"), safe="/:")
+    data_path = _resolve_data_dir(data_dir)
     url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
     return {
-        "BRAIN_DATABASE_URL": f"sqlite:///{database_path}",
+        "BRAIN_DATABASE_URL": "sqlite:///" + str(data_path / "brain.db"),
         "BRAIN_OWNER_TOKEN": token,
         "BRAIN_SEED_DEMO": "false",
         "BRAIN_PUBLIC_BASE_URL": f"http://{url_host}:{port}",
@@ -40,17 +49,26 @@ def personal_env(data_dir: Path | str, host: str, port: int, token: str) -> dict
     }
 
 
+def _resolve_data_dir(data_dir: Path | str) -> Path:
+    path = Path(data_dir).expanduser().resolve()
+    if "?" in str(path) or "#" in str(path):
+        raise InvalidDataDirPathError(f"Data directory paths cannot contain '?' or '#': {path}")
+    return path
+
+
+def _check_data_dir_permissions(path: Path) -> None:
+    if path.exists() and not _is_windows() and stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise UnsafeDataDirPermissions(
+            f"Data directory permissions are broader than 0700; fix them with: chmod 700 {path}"
+        )
+
+
 def _prepare_data_dir(data_dir: Path) -> Path:
-    path = data_dir.expanduser().resolve()
-    existed = path.exists()
+    path = _resolve_data_dir(data_dir)
+    _check_data_dir_permissions(path)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not path.is_dir():
         raise OSError(f"Data directory is not a directory: {path}")
-    if existed and not _is_windows() and stat.S_IMODE(path.stat().st_mode) & 0o077:
-        print(
-            f"Warning: data directory permissions are broader than 0700: {path}",
-            file=sys.stderr,
-        )
     return path
 
 
@@ -118,38 +136,53 @@ def _browser_host(host: str) -> str:
     return host
 
 
-def _open_browser_when_ready(host: str, port: int, url: str) -> None:
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.25):
-                break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        return
-    time.sleep(0.25)
+def _bind_listener(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    listener = socket.socket(family, socket.SOCK_STREAM)
     try:
-        webbrowser.open(url)
+        listener.bind((host, port))
+        listener.listen(2048)
     except Exception:
-        pass
+        listener.close()
+        raise
+    return listener
 
 
-def _schedule_browser_open(host: str, port: int, token: str) -> None:
-    browser_host = _format_url_host(_browser_host(host))
-    local_url = f"http://{browser_host}:{port}/#token={quote(token, safe='')}"
-    thread = threading.Thread(
-        target=_open_browser_when_ready,
-        args=(_browser_host(host), port, local_url),
-        daemon=True,
-    )
-    thread.start()
-
-
-def _run_uvicorn(host: str, port: int) -> None:
+def _run_uvicorn(
+    host: str,
+    port: int,
+    listener: socket.socket,
+    on_started=None,
+) -> bool:
     import uvicorn
 
-    uvicorn.run("brain.main:app", host=host, port=port, log_level="info")
+    server = uvicorn.Server(
+        uvicorn.Config("brain.main:app", host=host, port=port, log_level="info")
+    )
+
+    def run_server() -> None:
+        server.run(sockets=[listener])
+
+    thread = threading.Thread(target=run_server, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not server.started:
+        server.should_exit = True
+        thread.join(timeout=5)
+        return False
+    if on_started is not None:
+        try:
+            on_started()
+        except Exception:
+            pass
+    try:
+        thread.join()
+    except KeyboardInterrupt:
+        server.should_exit = True
+        thread.join()
+    return True
 
 
 def _initialize_storage() -> None:
@@ -202,10 +235,20 @@ def _serve(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        data_dir, token = _personal_data(args.data_dir)
+        listener = _bind_listener(args.host, args.port)
     except OSError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        if exc.errno == errno.EADDRINUSE:
+            print(f"Error: port in use at {args.host}:{args.port}", file=sys.stderr)
+            return 2
+        print(f"Error: could not bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
+
+    try:
+        data_dir, token = _personal_data(args.data_dir)
+    except (OSError, InvalidDataDirPathError, UnsafeDataDirPermissions) as exc:
+        listener.close()
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, (InvalidDataDirPathError, UnsafeDataDirPermissions)) else 1
 
     _configure_personal_env(data_dir, args.host, args.port, token)
     display_host = _format_url_host(args.host)
@@ -214,18 +257,35 @@ def _serve(args: argparse.Namespace) -> int:
     print(f"Open Brain is running at http://{display_host}:{args.port}")
     print(f"Data directory: {data_dir}")
     print(f"Your data stays in {data_dir}. Run `open-brain token` to see your access token.")
+    claim_code = None
+    on_started = None
     if not args.no_open:
-        _schedule_browser_open(args.host, args.port, token)
-    _run_uvicorn(args.host, args.port)
-    return 0
+        from .local_claim import clear_claim_code, register_claim_code
+
+        claim_code = secrets.token_urlsafe(24)
+        register_claim_code(claim_code, CLAIM_CODE_TTL_SECONDS)
+        browser_host = _format_url_host(_browser_host(args.host))
+        local_url = f"http://{browser_host}:{args.port}/#claim={quote(claim_code, safe='')}"
+
+        def open_browser() -> None:
+            webbrowser.open(local_url)
+
+        on_started = open_browser
+    try:
+        started = _run_uvicorn(args.host, args.port, listener, on_started)
+    finally:
+        listener.close()
+        if claim_code is not None:
+            clear_claim_code(claim_code)
+    return 0 if started else 1
 
 
 def _run_mcp(args: argparse.Namespace) -> int:
     try:
         data_dir, token = _personal_data(args.data_dir)
-    except OSError as exc:
+    except (OSError, InvalidDataDirPathError, UnsafeDataDirPermissions) as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        return 1
+        return 2 if isinstance(exc, (InvalidDataDirPathError, UnsafeDataDirPermissions)) else 1
     _configure_personal_env(data_dir, "127.0.0.1", 8000, token)
     with redirect_stdout(sys.stderr):
         _initialize_storage()
@@ -236,7 +296,12 @@ def _run_mcp(args: argparse.Namespace) -> int:
 
 
 def _mcp_config(data_dir: Path | None) -> int:
-    path = (data_dir or default_data_dir()).expanduser().resolve()
+    try:
+        path = _resolve_data_dir(data_dir or default_data_dir())
+        _check_data_dir_permissions(path)
+    except (InvalidDataDirPathError, UnsafeDataDirPermissions) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     executable = Path(shutil.which("open-brain") or sys.argv[0]).expanduser().resolve()
     print(
         json.dumps(
@@ -256,20 +321,25 @@ def _mcp_config(data_dir: Path | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command == "mcp-config":
-        return _mcp_config(args.data_dir)
-    if args.command == "serve":
-        return _serve(args)
-    if args.command == "mcp":
-        return _run_mcp(args)
-
+    old_umask = os.umask(0o077) if not _is_windows() else None
     try:
-        _, token = _personal_data(args.data_dir)
-    except OSError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-    print(token)
-    return 0
+        if args.command == "mcp-config":
+            return _mcp_config(args.data_dir)
+        if args.command == "serve":
+            return _serve(args)
+        if args.command == "mcp":
+            return _run_mcp(args)
+
+        try:
+            _, token = _personal_data(args.data_dir)
+        except (OSError, InvalidDataDirPathError, UnsafeDataDirPermissions) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2 if isinstance(exc, (InvalidDataDirPathError, UnsafeDataDirPermissions)) else 1
+        print(token)
+        return 0
+    finally:
+        if old_umask is not None:
+            os.umask(old_umask)
 
 
 if __name__ == "__main__":

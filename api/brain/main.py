@@ -128,6 +128,7 @@ from .schemas import (
     IntegrityRead,
     KnowledgeRead,
     KnowledgeRevisionRead,
+    LocalClaimRequest,
     McpConnectionRead,
     OverviewRead,
     ProactivityRead,
@@ -546,6 +547,15 @@ def knowledge_views(db: Session, scope: ReadScope, items: list[Knowledge]) -> li
         for item in items
         if item.source_id in titles
     ]
+
+
+@app.post("/api/v1/local/claim")
+def claim_local_owner_token(payload: LocalClaimRequest):
+    from .local_claim import consume_claim_code
+
+    if not consume_claim_code(payload.code):
+        raise HTTPException(status_code=404, detail="Local claim code not found or expired")
+    return {"token": settings.owner_token}
 
 
 @app.get("/health/live")
