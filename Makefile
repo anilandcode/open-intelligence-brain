@@ -1,4 +1,4 @@
-.PHONY: install dev-api dev-web test lint build
+.PHONY: install dev-api dev-web test lint build wheel
 
 install:
 	python3 -m venv .venv
@@ -28,3 +28,9 @@ build:
 	npm --prefix sdks/typescript run build
 	npm --prefix web run build
 
+wheel:
+	npm --prefix web ci
+	env -u VITE_API_TOKEN -u VITE_API_URL -u VITE_GOOGLE_CLIENT_ID -u VITE_SITE_URL VITE_SHOW_LANDING=false npm --prefix web run build
+	rm -rf api/brain/_console
+	cp -r web/dist api/brain/_console
+	python -m pip wheel --no-deps --wheel-dir dist ./api

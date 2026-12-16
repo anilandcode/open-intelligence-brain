@@ -1,5 +1,21 @@
 # Operations
 
+## Personal install
+
+Build a wheel with `make wheel`, install it with `pipx install
+dist/open_intelligence_brain-*.whl`, then run `open-brain serve`. The local
+console and SQLite database need no API key or network access. Data defaults to
+`~/.open-brain` (or `$OPEN_BRAIN_HOME`); use `--data-dir` to select another
+location. New data directories and owner-token files use modes `0700` and
+`0600`. If an existing directory is more permissive, the CLI warns without
+changing its permissions; a readable owner-token file is refused until fixed
+with the printed `chmod 600` command.
+
+The server binds to `127.0.0.1` by default. Binding to another host requires
+`--allow-network`; the console uses plain HTTP, so only do this on a trusted
+network. `open-brain token` prints the owner token, and `open-brain mcp-config`
+prints a token-free stdio MCP configuration for the same data directory.
+
 ## Schema compatibility
 
 Version 0.2 adds new tables without changing the columns in the 0.1 tables. On startup, the API creates the new tables and backfills one immutable source version, exact spans, proposal-evidence edges, and one knowledge revision for existing records. Backfill never changes canonical wording.

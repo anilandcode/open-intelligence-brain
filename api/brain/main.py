@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2410,8 +2411,26 @@ def messaging_status(
     }
 
 
-frontend = Path(__file__).resolve().parents[2] / "web" / "dist"
-if frontend.exists():
+def resolve_frontend_dir() -> Path | None:
+    candidates: list[Path] = []
+    configured = os.environ.get("BRAIN_FRONTEND_DIR")
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend(
+        [
+            Path(__file__).resolve().parent / "_console",
+            Path(__file__).resolve().parents[2] / "web" / "dist",
+        ]
+    )
+    for candidate in candidates:
+        frontend_dir = candidate.expanduser().resolve()
+        if (frontend_dir / "index.html").is_file():
+            return frontend_dir
+    return None
+
+
+frontend = resolve_frontend_dir()
+if frontend is not None:
 
     @app.get("/{path:path}", include_in_schema=False)
     def serve_frontend(path: str):

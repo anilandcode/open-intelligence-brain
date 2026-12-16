@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import os
+import stat
+from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pytest
+import uvicorn
 from openbrain.cli import build_parser
 from starlette.testclient import TestClient
 
+from brain import cli as personal_cli
 from brain.access import ensure_default_workspace
 from brain.database import SessionLocal
 
@@ -174,3 +182,221 @@ class TestOpenBrainCLI:
         deleted = json.loads(capsys.readouterr().out)
         assert deleted["deleted"] is True
         assert deleted["source_id"] == sid
+
+
+def test_personal_data_dir_and_token_are_private_and_reused(tmp_path, capsys):
+    data_dir = tmp_path / "brain-data"
+
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 0
+    first_token = capsys.readouterr().out.strip()
+
+    assert len(first_token) >= 40
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((data_dir / "owner_token").stat().st_mode) == 0o600
+
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 0
+    assert capsys.readouterr().out.strip() == first_token
+
+
+def test_default_data_dir_uses_open_brain_home_or_home_directory(tmp_path, monkeypatch):
+    configured = tmp_path / "configured-home"
+    monkeypatch.setenv("OPEN_BRAIN_HOME", str(configured))
+    assert personal_cli.default_data_dir() == configured.resolve()
+
+    monkeypatch.delenv("OPEN_BRAIN_HOME")
+    monkeypatch.setattr(Path, "home", classmethod(lambda _: tmp_path))
+    assert personal_cli.default_data_dir() == (tmp_path / ".open-brain").resolve()
+
+
+def test_group_readable_token_is_refused_with_fix(tmp_path, capsys):
+    data_dir = tmp_path / "brain-data"
+    data_dir.mkdir(mode=0o700)
+    token_path = data_dir / "owner_token"
+    token_path.write_text("not-for-output", encoding="utf-8")
+    token_path.chmod(0o640)
+
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "chmod 600" in result.err
+    assert "not-for-output" not in result.err
+
+
+def test_existing_data_dir_permissions_are_warned_about_but_not_changed(tmp_path, capsys):
+    data_dir = tmp_path / "brain-data"
+    data_dir.mkdir(mode=0o755)
+    data_dir.chmod(0o755)
+
+    assert personal_cli._prepare_data_dir(data_dir) == data_dir
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o755
+    assert "permissions are broader than 0700" in capsys.readouterr().err
+
+
+def test_personal_env_uses_absolute_database_path_and_local_defaults(tmp_path):
+    data_dir = tmp_path / "personal"
+
+    environment = personal_cli.personal_env(data_dir, "127.0.0.1", 8765, "secret-token")
+
+    assert environment == {
+        "BRAIN_DATABASE_URL": f"sqlite:///{data_dir.resolve()}/brain.db",
+        "BRAIN_OWNER_TOKEN": "secret-token",
+        "BRAIN_SEED_DEMO": "false",
+        "BRAIN_PUBLIC_BASE_URL": "http://127.0.0.1:8765",
+        "BRAIN_ENV": "development",
+    }
+
+
+def test_personal_env_uses_actual_host_and_formats_ipv6(tmp_path):
+    environment = personal_cli.personal_env(tmp_path, "2001:db8::1", 8000, "token")
+
+    assert environment["BRAIN_PUBLIC_BASE_URL"] == "http://[2001:db8::1]:8000"
+
+
+def test_personal_environment_preserves_existing_brain_environment(tmp_path):
+    with patch.dict(
+        os.environ,
+        {
+            "BRAIN_ENV": "test",
+            "BRAIN_LLM_API_KEY": "keep-this-value",
+            "BRAIN_DATABASE_URL": "sqlite:///wrong.db",
+            "BRAIN_OWNER_TOKEN": "wrong-token",
+            "BRAIN_SEED_DEMO": "true",
+            "BRAIN_PUBLIC_BASE_URL": "https://wrong.example",
+        },
+        clear=False,
+    ):
+        personal_cli._configure_personal_env(tmp_path, "127.0.0.1", 8000, "token")
+
+        assert os.environ["BRAIN_ENV"] == "test"
+        assert os.environ["BRAIN_LLM_API_KEY"] == "keep-this-value"
+        assert os.environ["BRAIN_DATABASE_URL"] == f"sqlite:///{tmp_path.resolve()}/brain.db"
+        assert os.environ["BRAIN_OWNER_TOKEN"] == "token"
+        assert os.environ["BRAIN_SEED_DEMO"] == "false"
+        assert os.environ["BRAIN_PUBLIC_BASE_URL"] == "http://127.0.0.1:8000"
+
+
+def test_stray_cwd_env_cannot_override_personal_database_url(tmp_path, monkeypatch):
+    from brain.config import Settings
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "BRAIN_DATABASE_URL=sqlite:///stray.db\n",
+        encoding="utf-8",
+    )
+    database_url = personal_cli.personal_env(tmp_path / "personal", "127.0.0.1", 8000, "token")[
+        "BRAIN_DATABASE_URL"
+    ]
+    monkeypatch.setenv("BRAIN_DATABASE_URL", database_url)
+
+    assert Settings().database_url == database_url
+
+
+def test_non_loopback_host_requires_allow_network(tmp_path, capsys):
+    data_dir = tmp_path / "should-not-exist"
+
+    assert (
+        personal_cli.main(
+            [
+                "serve",
+                "--host",
+                "0.0.0.0",
+                "--data-dir",
+                str(data_dir),
+                "--no-open",
+            ]
+        )
+        == 2
+    )
+    assert not data_dir.exists()
+    error = capsys.readouterr().err
+    assert "plain HTTP" in error
+    assert "owner token would cross the network" in error
+
+
+def test_mcp_config_is_json_without_a_token(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(personal_cli.shutil, "which", lambda _: "/opt/bin/open-brain")
+    data_dir = tmp_path / "personal"
+
+    assert personal_cli.main(["mcp-config", "--data-dir", str(data_dir)]) == 0
+    output = capsys.readouterr().out
+    config = json.loads(output)
+
+    assert config == {
+        "mcpServers": {
+            "open-brain": {
+                "command": str(Path("/opt/bin/open-brain").resolve()),
+                "args": ["mcp", "--data-dir", str(data_dir.resolve())],
+            }
+        }
+    }
+    assert "token" not in output.lower()
+    assert not data_dir.exists()
+
+
+def test_serve_prints_no_token_and_opens_fragment_after_port_is_ready(
+    tmp_path, monkeypatch, capsys
+):
+    opened_urls = []
+    uvicorn_calls = []
+
+    class ImmediateThread:
+        def __init__(self, target, args, daemon):
+            assert daemon
+            self.target = target
+            self.args = args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(personal_cli.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(
+        personal_cli.socket, "create_connection", lambda *_args, **_kwargs: nullcontext()
+    )
+    monkeypatch.setattr(personal_cli.time, "sleep", lambda _: None)
+    monkeypatch.setattr(personal_cli.webbrowser, "open", opened_urls.append)
+    monkeypatch.setattr(
+        uvicorn,
+        "run",
+        lambda *args, **kwargs: uvicorn_calls.append((args, kwargs)),
+    )
+
+    data_dir = tmp_path / "personal"
+    with patch.dict(os.environ, {}, clear=False):
+        assert personal_cli.main(["serve", "--data-dir", str(data_dir), "--port", "8765"]) == 0
+    output = capsys.readouterr().out
+    token = (data_dir / "owner_token").read_text(encoding="utf-8")
+
+    assert "Open Brain is running at http://127.0.0.1:8765" in output
+    assert f"Your data stays in {data_dir}" in output
+    assert token not in output
+    assert opened_urls == [f"http://127.0.0.1:8765/#token={token}"]
+    assert unquote(opened_urls[0].split("#token=", 1)[1]) == token
+    assert uvicorn_calls == [
+        (("brain.main:app",), {"host": "127.0.0.1", "port": 8765, "log_level": "info"})
+    ]
+
+
+def test_frontend_resolution_prefers_env_then_packaged_then_repo(tmp_path, monkeypatch):
+    app_main = importlib.import_module("brain.main")
+    fake_file = tmp_path / "repo" / "api" / "brain" / "main.py"
+    fake_file.parent.mkdir(parents=True)
+    fake_file.touch()
+    package_dir = fake_file.parent / "_console"
+    repository_dir = fake_file.parents[2] / "web" / "dist"
+    env_dir = tmp_path / "external-console"
+    for directory in (package_dir, repository_dir, env_dir):
+        directory.mkdir(parents=True)
+        (directory / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    monkeypatch.setattr(app_main, "__file__", str(fake_file))
+    monkeypatch.setenv("BRAIN_FRONTEND_DIR", str(env_dir))
+    assert app_main.resolve_frontend_dir() == env_dir.resolve()
+
+    monkeypatch.setenv("BRAIN_FRONTEND_DIR", str(tmp_path / "missing-console"))
+    assert app_main.resolve_frontend_dir() == package_dir.resolve()
+
+    (package_dir / "index.html").unlink()
+    assert app_main.resolve_frontend_dir() == repository_dir.resolve()
+
+    (repository_dir / "index.html").unlink()
+    assert app_main.resolve_frontend_dir() is None
