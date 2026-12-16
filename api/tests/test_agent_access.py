@@ -439,6 +439,9 @@ def test_agent_activity_is_attributed_filterable_and_scope_limited(client):
         "/api/v1/search", headers=OWNER, params={"q": private_statement}
     )
     assert owner_private_search.status_code == 200
+    owner_public_search = client.get("/api/v1/search", headers=OWNER, params={"q": query})
+    assert owner_public_search.status_code == 200
+    assert public_id in {item["id"] for item in owner_public_search.json()}
     member_activity = client.get("/api/v1/agents/activity", headers=member_headers)
     assert member_activity.status_code == 403
 
