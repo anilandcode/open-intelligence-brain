@@ -479,7 +479,9 @@ def add_source_version(
     db.flush()
 
     read_scope = ReadScope.of(actor) if actor else ReadScope(source.workspace_id, "owner")
-    allow_auto_approval = _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(read_scope.permitted)
+    allow_auto_approval = allow_auto_approval and _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(
+        read_scope.permitted
+    )
     known = KnownStatements.load(db, source.workspace_id, read_scope) if candidates else None
     selected: list[_Candidate] = []
     skipped_duplicate = 0
