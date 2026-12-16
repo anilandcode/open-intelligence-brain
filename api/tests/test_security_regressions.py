@@ -258,9 +258,13 @@ class TestMcpHttpScopeBinding:
 class TestExportCeiling:
     """Finding 4: export handed members private sources."""
 
-    def test_member_export_excludes_private_sources(self, client):
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_member_export_excludes_private_sources(self, client, method):
         _seed_ceiling_world(client)
-        r = client.get("/api/v1/export", headers=MEMBER)
+        if method == "GET":
+            r = client.get("/api/v1/export", headers=MEMBER)
+        else:
+            r = client.post("/api/v1/export", headers=MEMBER, json={})
         assert r.status_code == 200
         payload = r.json()
         assert "private" not in {s["sensitivity"] for s in payload["sources"]}, (

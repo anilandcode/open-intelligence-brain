@@ -2,7 +2,7 @@
 // page is the origin that answers the API. Only the dev server splits the two
 // across ports, which is why the fallback is per-mode rather than a constant.
 const API_URL =
-  import.meta.env.VITE_API_URL ??
+  import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:8000" : window.location.origin);
 
 export function mcpServerUrl(apiBase = API_URL): string {
@@ -12,8 +12,8 @@ export function mcpServerUrl(apiBase = API_URL): string {
    `VITE_*` variable into the bundle at build time, so a `VITE_API_TOKEN` would
    hand the owner token of this Brain to anyone who opens the page and reads the
    JavaScript. The token arrives at runtime instead: pasted into the access
-   screen, or carried in the `#token=` fragment, which browsers keep out of the
-   request line and therefore out of server logs.
+   screen, or exchanged from a short-lived `#claim=` fragment. The legacy
+   `#token=` fragment remains accepted for older links.
 
    Human sessions (`X-Brain-Session`) are a separate class: minted by
    `/api/v1/auth/login` after a verified identity provider assertion. A request
@@ -391,13 +391,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const session = getSession();
   const token = getToken();
   const authHeaders: Record<string, string> = {};
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
   // Exactly one credential class per request — matches the API invariant.
   if (session) authHeaders["X-Brain-Session"] = session;
   else if (token) authHeaders["X-Brain-Token"] = token;
+  const headers: Record<string, string> = {};
+  if (!isFormData) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...headers,
       ...authHeaders,
       ...options.headers,
     },
@@ -559,9 +563,40 @@ export type RestorePreview = {
   valid: boolean;
   empty_workspace: boolean;
   counts: Record<string, number>;
+  blockers?: string[];
   source_id?: string;
   blocked?: boolean;
   reason?: string;
+};
+
+export type TransferPreview = RestorePreview & {
+  source_workspace_id: string | null;
+  dropped: string[];
+  remapped_ids: number;
+};
+
+export type ChatImportPreview = {
+  provider: string;
+  conversations: Array<{
+    external_id: string;
+    title: string;
+    created_at: string | null;
+    user_turns: number;
+    assistant_turns: number;
+    chars: number;
+  }>;
+  unreadable: Array<{
+    external_id: string | null;
+    title: string;
+    reason: string;
+  }>;
+  total: number;
+};
+
+export type ChatImportResult = {
+  provider: string;
+  created: Array<{ source_id: string; title: string; proposals: number }>;
+  skipped: Array<{ external_id: string | null; title: string; reason: string }>;
 };
 
 export type DeletionResult = {
@@ -580,6 +615,18 @@ export type LoginResult = {
 };
 
 export const api = {
+  claimLocalToken: async (code: string): Promise<string> => {
+    const response = await fetch(`${API_URL}/api/v1/local/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.detail ?? "The local access link could not be claimed.");
+    }
+    return body.token;
+  },
   authStatus: () =>
     fetch(`${API_URL}/api/v1/auth/status`).then(async (response) => {
       if (!response.ok) return { sign_in_available: false, provider: null } as AuthStatus;
@@ -836,16 +883,43 @@ export const api = {
     request<{ status: string; total_records: number; embedded: number; fts_synced: number }>("/api/v1/knowledge/reindex", {
       method: "POST",
     }),
+  previewChatImport: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request<ChatImportPreview>("/api/v1/import/chats/preview", {
+      method: "POST",
+      body,
+    });
+  },
+  importChats: (
+    file: File,
+    conversationIds: string[],
+    includeAssistant: boolean,
+    sensitivity: string,
+  ) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("conversation_ids", JSON.stringify(conversationIds));
+    body.append("include_assistant", String(includeAssistant));
+    body.append("sensitivity", sensitivity);
+    return request<ChatImportResult>("/api/v1/import/chats", {
+      method: "POST",
+      body,
+    });
+  },
   exportWorkspace: async (passphrase?: string): Promise<{ blob: Blob; filename: string }> => {
-    const url = passphrase
-      ? `${API_URL}/api/v1/export?passphrase=${encodeURIComponent(passphrase)}`
-      : `${API_URL}/api/v1/export`;
     const session = getSession();
     const token = getToken();
     const headers: Record<string, string> = {};
     if (session) headers["X-Brain-Session"] = session;
     else if (token) headers["X-Brain-Token"] = token;
-    const response = await fetch(url, { headers });
+    const options: RequestInit = { headers };
+    if (passphrase !== undefined) {
+      options.method = "POST";
+      options.headers = { ...headers, "Content-Type": "application/json" };
+      options.body = JSON.stringify({ passphrase });
+    }
+    const response = await fetch(`${API_URL}/api/v1/export`, options);
     if (response.status === 401) throw new Unauthorized(await refusedDetail(response));
     if (!response.ok) throw new Error("Export failed");
     const blob = await response.blob();
@@ -862,6 +936,25 @@ export const api = {
     request<RestorePreview>("/api/v1/restore", {
       method: "POST",
       body: JSON.stringify({ backup, passphrase, confirm_empty_workspace: true }),
+    }),
+  previewTransfer: (backup: unknown, passphrase?: string) =>
+    request<TransferPreview>("/api/v1/transfer/preview", {
+      method: "POST",
+      body: JSON.stringify({ backup, passphrase }),
+    }),
+  transfer: (
+    backup: unknown,
+    passphrase: string | undefined,
+    confirmSourceWorkspace: string,
+  ) =>
+    request<TransferPreview>("/api/v1/transfer", {
+      method: "POST",
+      body: JSON.stringify({
+        backup,
+        passphrase,
+        confirm_empty_workspace: true,
+        confirm_source_workspace: confirmSourceWorkspace,
+      }),
     }),
 
   // --- Studio ---

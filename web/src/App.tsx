@@ -101,7 +101,7 @@ const titleMap: Record<View, { title: string; description: string }> = {
     title: "Playground",
     description: "Ask a question across approved knowledge and inspect the original evidence behind the response.",
   },
-  import: { title: "Import", description: "Add original material to your Brain. Text capture is available now." },
+  import: { title: "Import", description: "Capture original text or import ChatGPT and Claude conversations as reviewable proposals." },
   workspaces: { title: "Workspaces", description: "Browse spaces for different teams and projects." },
   "working-memory": { title: "Working Memory", description: "Agents' expiring notes, and a search through source text nobody has reviewed yet." },
   graph: { title: "Brain Graph", description: "Explore the relationships between evidence, proposals, memory, and approved knowledge." },
@@ -605,6 +605,18 @@ export default function App() {
     goTo("console", "overview");
   }
 
+  useEffect(() => {
+    const claimCode = new URLSearchParams(window.location.hash.slice(1)).get("claim");
+    if (!claimCode) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    api.claimLocalToken(claimCode)
+      .then((token) => {
+        setToken(token);
+        unlock();
+      })
+      .catch(() => setTokenRefused(true));
+  }, []);
+
   /* Returning from a Google redirect sign-in: exchange the ID token from the
      URL fragment for a session exactly once (the fragment is cleared as it is
      consumed). Lives here rather than in the gate so a return is honoured on
@@ -818,6 +830,9 @@ export default function App() {
           onRestored={async () => {
             setShowBackup(false);
             setNotice("Workspace restored from backup.");
+            await refresh();
+          }}
+          onTransferred={async () => {
             await refresh();
           }}
         />

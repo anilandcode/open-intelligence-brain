@@ -1,3 +1,4 @@
+import base64
 from datetime import UTC, datetime
 
 import pytest
@@ -9,6 +10,7 @@ from brain.database import SessionLocal
 from brain.main import app
 from brain.models import Knowledge, Workspace
 from brain.services import (
+    decrypt_backup_data,
     restore_preview,
     restore_workspace,
 )
@@ -199,6 +201,141 @@ def test_schema_v3_backwards_compatibility_restore(db: Session):
     assert k.statement == "This is a historic specification created under schema version 3."
 
 
+def test_post_export_without_passphrase_matches_get(
+    client: TestClient, db: Session, test_workspace: Workspace
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    get_response = client.get("/api/v1/export", headers=headers)
+    post_response = client.post("/api/v1/export", headers=headers, json={})
+
+    assert get_response.status_code == post_response.status_code == 200
+    assert post_response.json() == get_response.json()
+
+
+def test_post_export_encrypts_with_unicode_passphrase(
+    client: TestClient, db: Session, test_workspace: Workspace
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+    passphrase = "مالکیت-🔑-café"
+
+    response = client.post(
+        "/api/v1/export",
+        headers=headers,
+        json={"passphrase": passphrase},
+    )
+
+    assert response.status_code == 200, response.text
+    envelope = response.json()
+    assert envelope["format"] == "encrypted_v4"
+    backup = decrypt_backup_data(base64.b64decode(envelope["encrypted_data"]), passphrase)
+    assert backup["workspace"]["id"] == test_workspace.id
+
+
+def test_post_export_requires_authentication(client: TestClient):
+    response = client.post("/api/v1/export", json={})
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("query_passphrase", ["UrlQueryPassphraseSecret-8f13e1", ""])
+def test_export_rejects_passphrase_query_parameter(
+    client: TestClient,
+    db: Session,
+    test_workspace: Workspace,
+    query_passphrase: str,
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    response = client.get(
+        "/api/v1/export",
+        headers=headers,
+        params={"passphrase": query_passphrase},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Send the backup passphrase in the request body (POST /api/v1/export) or the "
+        "X-Brain-Encryption-Passphrase header, not the URL."
+    )
+    if query_passphrase:
+        assert query_passphrase not in response.text
+    assert "encrypted_data" not in response.json()
+
+
+@pytest.mark.parametrize("query_passphrase", ["UrlQueryPassphraseSecret-8f13e1", ""])
+@pytest.mark.parametrize("body", [{}, {"passphrase": "body passphrase ok"}])
+def test_post_export_rejects_passphrase_query_parameter(
+    client: TestClient,
+    db: Session,
+    test_workspace: Workspace,
+    query_passphrase: str,
+    body: dict,
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    response = client.post(
+        "/api/v1/export",
+        headers=headers,
+        params={"passphrase": query_passphrase},
+        json=body,
+    )
+
+    assert response.status_code == 400
+    if query_passphrase:
+        assert query_passphrase not in response.text
+    assert "encrypted_data" not in response.text
+    assert "sources" not in response.json()
+
+
+@pytest.mark.parametrize("bad_passphrase", ["", "Z" * 1025])
+def test_post_export_rejects_bad_length_without_echo(
+    client: TestClient,
+    db: Session,
+    test_workspace: Workspace,
+    bad_passphrase: str,
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    response = client.post("/api/v1/export", headers=headers, json={"passphrase": bad_passphrase})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "The backup passphrase must be 1 to 1024 characters."
+    if bad_passphrase:
+        assert bad_passphrase not in response.text
+
+
+def test_post_export_accepts_max_length_passphrase(
+    client: TestClient,
+    db: Session,
+    test_workspace: Workspace,
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    response = client.post("/api/v1/export", headers=headers, json={"passphrase": "Q" * 1024})
+
+    assert response.status_code == 200
+    assert "encrypted_data" in response.json()
+
+
 def test_encrypted_export_and_restore_cycle(
     client: TestClient, db: Session, test_workspace: Workspace
 ):
@@ -223,9 +360,12 @@ def test_encrypted_export_and_restore_cycle(
     assert len(proposals) >= 1
     client.post(f"/api/v1/proposals/{proposals[0]['id']}/approve", headers=headers, json={})
 
-    # Encrypted export via query param
+    # Encrypted export via header
     passphrase = "UltraSecureEnterprisePassphrase2026!"
-    resp = client.get(f"/api/v1/export?passphrase={passphrase}", headers=headers)
+    resp = client.get(
+        "/api/v1/export",
+        headers={**headers, "X-Brain-Encryption-Passphrase": passphrase},
+    )
     assert resp.status_code == 200, resp.text
     enc_export = resp.json()
     assert enc_export["schema_version"] == 4

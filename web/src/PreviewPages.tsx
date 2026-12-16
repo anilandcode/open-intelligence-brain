@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
 import { Activity, ArrowRight, Brain, KeyRound, LockKeyhole, Search, Sparkles, UploadCloud } from "lucide-react";
-import type { WorkspacePolicy } from "./api";
+import type { ChatImportPreview, ChatImportResult, WorkspacePolicy } from "./api";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
 import GraphPreview from "./GraphPreview";
@@ -28,6 +28,198 @@ function Banner({ demo, children }: { demo: boolean; children?: React.ReactNode 
 function Panel({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) { return <section className="preview-panel"><header><h2>{title}</h2>{action}</header>{children}</section>; }
 
 function Row({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) { return <button type="button" className="preview-row" onClick={onClick}>{children}<ArrowRight size={16}/></button>; }
+
+function ChatImportPanel({
+  onNavigate,
+  onImported,
+}: {
+  onNavigate: (view: View) => void;
+  onImported?: () => Promise<void>;
+}) {
+  const client = useBrainClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<ChatImportPreview | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [includeAssistant, setIncludeAssistant] = useState(false);
+  const [sensitivity, setSensitivity] = useState("private");
+  const [result, setResult] = useState<ChatImportResult | null>(null);
+  const [busy, setBusy] = useState<"preview" | "import" | "">("");
+  const [error, setError] = useState("");
+
+  async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const selectedFile = event.currentTarget.files?.[0];
+    if (!selectedFile) return;
+    setFile(selectedFile);
+    setPreview(null);
+    setSelectedIds([]);
+    setResult(null);
+    setError("");
+    setBusy("preview");
+    try {
+      const response = await client.previewChatImport(selectedFile);
+      setPreview(response);
+      setSelectedIds(response.conversations.map((conversation) => conversation.external_id));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Chat preview failed.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function selectAll(selected: boolean) {
+    setSelectedIds(
+      selected ? preview?.conversations.map((conversation) => conversation.external_id) ?? [] : [],
+    );
+  }
+
+  function toggleSelected(externalId: string) {
+    setSelectedIds((current) =>
+      current.includes(externalId)
+        ? current.filter((id) => id !== externalId)
+        : [...current, externalId],
+    );
+  }
+
+  async function handleImport() {
+    if (!file || selectedIds.length === 0 || selectedIds.length > 500) return;
+    setBusy("import");
+    setError("");
+    try {
+      const imported = await client.importChats(
+        file,
+        selectedIds,
+        includeAssistant,
+        sensitivity,
+      );
+      setResult(imported);
+      await onImported?.();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Chat import failed.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const proposalCount = result?.created.reduce((total, item) => total + item.proposals, 0) ?? 0;
+
+  return (
+    <Panel title="Import a ChatGPT or Claude export">
+      <div className="chat-import-panel">
+        <label className="file-preview">
+          Choose a .zip or .json export
+          <input
+            type="file"
+            accept=".zip,.json,application/zip,application/json"
+            aria-label="Choose a ChatGPT or Claude export"
+            onChange={handleFileChange}
+          />
+        </label>
+        {file && <span className="field-help">Selected: {file.name}</span>}
+        {busy === "preview" && <p role="status">Reading conversation preview…</p>}
+        {error && <p role="alert" className="inline-error">{error}</p>}
+
+        {preview && (
+          <>
+            <p className="muted-line">
+              {preview.provider === "chatgpt" ? "ChatGPT" : "Claude"} export · {preview.total} readable conversation{preview.total === 1 ? "" : "s"}
+            </p>
+            {preview.unreadable.length > 0 && (
+              <p className="chat-import-warning" role="status">
+                {preview.unreadable.length} conversation{preview.unreadable.length === 1 ? "" : "s"} couldn&apos;t be read and will be skipped.
+              </p>
+            )}
+            <div className="chat-import-selection">
+              <div className="chat-import-selection__actions">
+                <button type="button" className="secondary-button" onClick={() => selectAll(true)}>Select all</button>
+                <button type="button" className="secondary-button" onClick={() => selectAll(false)}>Select none</button>
+              </div>
+              <ul className="chat-import-list">
+                {preview.conversations.map((conversation) => (
+                  <li key={conversation.external_id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(conversation.external_id)}
+                        onChange={() => toggleSelected(conversation.external_id)}
+                        aria-label={`Select ${conversation.title}`}
+                      />
+                      <span>
+                        <strong>{conversation.title}</strong>
+                        <small>
+                          {conversation.created_at ? new Date(conversation.created_at).toLocaleDateString() : "Date unavailable"}
+                          {" · "}{conversation.user_turns} your messages
+                          {" · "}{conversation.chars.toLocaleString()} characters
+                        </small>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {selectedIds.length > 500 && (
+              <p role="alert" className="inline-error">Select 500 or fewer conversations before importing.</p>
+            )}
+            <label className="chat-import-option">
+              <input
+                type="checkbox"
+                checked={includeAssistant}
+                onChange={(event) => setIncludeAssistant(event.currentTarget.checked)}
+              />
+              Include the assistant&apos;s replies
+            </label>
+            <span className="field-help">By default, only your own words are imported.</span>
+            <label className="chat-import-visibility">
+              Visibility
+              <select
+                aria-label="Visibility"
+                value={sensitivity}
+                onChange={(event) => setSensitivity(event.currentTarget.value)}
+              >
+                <option value="private">Private</option>
+                <option value="internal">Internal</option>
+                <option value="public">Public</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={busy !== "" || selectedIds.length === 0 || selectedIds.length > 500}
+              onClick={handleImport}
+            >
+              {busy === "import"
+                ? "Importing…"
+                : `Import ${selectedIds.length} conversation${selectedIds.length === 1 ? "" : "s"}`}
+            </button>
+          </>
+        )}
+
+        {result && (
+          <section className="chat-import-result" aria-label="Import results">
+            <p role="status">
+              Created {result.created.length} source part{result.created.length === 1 ? "" : "s"} with {proposalCount} new proposal{proposalCount === 1 ? "" : "s"}.
+            </p>
+            <button type="button" className="secondary-button" onClick={() => onNavigate("inbox")}>
+              Review {proposalCount} new proposals
+            </button>
+            {result.skipped.length > 0 && (
+              <div>
+                <h3>Skipped conversations</h3>
+                <ul className="chat-import-skipped">
+                  {result.skipped.map((item, index) => (
+                    <li key={`${item.external_id ?? "unknown"}-${index}`}>
+                      <strong>{item.title || item.external_id || "Untitled conversation"}</strong>
+                      <span>{item.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </Panel>
+  );
+}
 
 function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
   const client = useBrainClient();
@@ -190,7 +382,7 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
   );
 }
 
-function PreviewContent({ view, demo, onImported, theme, onTheme, settingsSection = "General" }: Props) {
+function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, settingsSection = "General" }: Props) {
   const client = useBrainClient();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -220,11 +412,135 @@ function PreviewContent({ view, demo, onImported, theme, onTheme, settingsSectio
     finally { setBusy(false); }
   }
 
-  if (view === "import") return <div className="preview-page narrow-page">
-    {demo && <Banner demo/>}<div className="tabs" role="tablist" aria-label="Import method">{["Text", "Files", "URL"].map(x=><button role="tab" aria-selected={tab===x} className={tab===x?"active":""} onClick={()=>setTab(x)} key={x}>{x}</button>)}</div>
-    {tab === "All" || tab === "Text" ? <Panel title="Capture original text"><form className="import-form" onSubmit={importText}><label>Title<input name="title" required minLength={3} maxLength={240} placeholder="e.g. Founder interview, September"/></label><div className="form-pair"><label>Source type<select name="kind" defaultValue="note"><option value="note">Note</option><option value="research">Research</option><option value="interview">Interview</option><option value="decision">Decision</option></select></label><label>Visibility<select name="sensitivity" defaultValue="private"><option value="private">Private</option><option value="internal">Internal</option><option value="public">Public</option></select></label></div><label>Source content<textarea name="content" required minLength={20} maxLength={100000} rows={10} placeholder="Paste original material here…"/></label><p className="muted-line">The original is preserved. Extracted ideas enter your review inbox.</p>{importError && <p role="alert" className="inline-error">{importError}</p>}<button className="primary-button" disabled={busy}>{busy ? "Capturing…" : "Capture and extract"}</button></form></Panel> : <Panel title={tab === "Files" ? "Import files" : "Add a URL"}><div className="preview-empty"><UploadCloud size={32}/><h3>{tab === "Files" ? "File import preview" : "URL import preview"}</h3><p>{tab === "Files" ? "A staged upload area is shown for design review. File processing is not connected yet." : "A URL field is shown for design review. Web ingestion is not connected yet."}</p>{tab === "Files" ? <label className="file-preview">Choose local files<input type="file" multiple onChange={e=>setNotice(`${e.target.files?.length ?? 0} file(s) selected locally. Nothing uploaded.`)}/></label> : <div className="form-pair"><input type="url" aria-label="Page URL" placeholder="https://example.com/article" onChange={e=>setSearch(e.target.value)}/><button className="secondary-button" onClick={()=>setNotice(search ? "URL staged locally. Import is not yet available." : "Enter a URL first.")}>Stage URL</button></div>}</div></Panel>}
-    {notice && <p role="status" className="inline-notice">{notice}</p>}
-  </div>;
+  if (view === "import") {
+    const importFileTab = demo ? "Files" : "ChatGPT / Claude";
+    return (
+      <div className="preview-page narrow-page">
+        {demo && <Banner demo />}
+        <div className="tabs" role="tablist" aria-label="Import method">
+          {["Text", importFileTab, "URL"].map((item) => (
+            <button
+              role="tab"
+              aria-selected={tab === item}
+              className={tab === item ? "active" : ""}
+              onClick={() => setTab(item)}
+              key={item}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+        {tab === "Text" ? (
+          <Panel title="Capture original text">
+            <form className="import-form" onSubmit={importText}>
+              <label>
+                Title
+                <input
+                  name="title"
+                  required
+                  minLength={3}
+                  maxLength={240}
+                  placeholder="e.g. Founder interview, September"
+                />
+              </label>
+              <div className="form-pair">
+                <label>
+                  Source type
+                  <select name="kind" defaultValue="note">
+                    <option value="note">Note</option>
+                    <option value="research">Research</option>
+                    <option value="interview">Interview</option>
+                    <option value="decision">Decision</option>
+                  </select>
+                </label>
+                <label>
+                  Visibility
+                  <select name="sensitivity" defaultValue="private">
+                    <option value="private">Private</option>
+                    <option value="internal">Internal</option>
+                    <option value="public">Public</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                Source content
+                <textarea
+                  name="content"
+                  required
+                  minLength={20}
+                  maxLength={100000}
+                  rows={10}
+                  placeholder="Paste original material here…"
+                />
+              </label>
+              <p className="muted-line">
+                The original is preserved. Extracted ideas enter your review inbox.
+              </p>
+              {importError && <p role="alert" className="inline-error">{importError}</p>}
+              <button className="primary-button" disabled={busy}>
+                {busy ? "Capturing…" : "Capture and extract"}
+              </button>
+            </form>
+          </Panel>
+        ) : tab === importFileTab ? (
+          demo ? (
+            <Panel title="Import files">
+              <div className="preview-empty">
+                <UploadCloud size={32} />
+                <h3>File import preview</h3>
+                <p>
+                  A staged upload area is shown for design review. File processing is not connected yet.
+                </p>
+                <label className="file-preview">
+                  Choose local files
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(event) =>
+                      setNotice(
+                        `${event.target.files?.length ?? 0} file(s) selected locally. Nothing uploaded.`,
+                      )
+                    }
+                  />
+                </label>
+              </div>
+            </Panel>
+          ) : (
+            <ChatImportPanel onNavigate={onNavigate} onImported={onImported} />
+          )
+        ) : (
+          <Panel title="Add a URL">
+            <div className="preview-empty">
+              <UploadCloud size={32} />
+              <h3>URL import preview</h3>
+              <p>
+                A URL field is shown for design review. Web ingestion is not connected yet.
+              </p>
+              <div className="form-pair">
+                <input
+                  type="url"
+                  aria-label="Page URL"
+                  placeholder="https://example.com/article"
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+                <button
+                  className="secondary-button"
+                  onClick={() =>
+                    setNotice(
+                      search ? "URL staged locally. Import is not yet available." : "Enter a URL first.",
+                    )
+                  }
+                >
+                  Stage URL
+                </button>
+              </div>
+            </div>
+          </Panel>
+        )}
+        {notice && <p role="status" className="inline-notice">{notice}</p>}
+      </div>
+    );
+  }
 
   if (view === "workspaces") return <div className="preview-page narrow-page"><Banner demo={demo}>Workspace browsing is a design preview. Tags organize material; they are not authorization boundaries.</Banner><Panel title="Workspaces" action={<button className="secondary-button" onClick={()=>setSelected("New workspace")}>New workspace · Preview</button>}><div className="preview-table-head"><span>Workspace</span><span>Knowledge</span><span>Activity</span></div><Row onClick={()=>setSelected("Personal Brain")}><strong>Personal Brain</strong><span>63 approved items</span><small>Today</small></Row><Row onClick={()=>setSelected("Product research")}><strong>Product research</strong><span>18 approved items</span><small>Yesterday</small></Row></Panel>{selected && <Detail title={selected} onClose={()=>setSelected(null)}><p>Sample workspace details and member roles. Management actions are not connected.</p><div className="detail-stat"><span>Sources</span><strong>24</strong></div><div className="detail-stat"><span>Approved knowledge</span><strong>63</strong></div></Detail>}</div>;
 
