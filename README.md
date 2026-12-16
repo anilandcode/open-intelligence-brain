@@ -69,7 +69,28 @@ flowchart LR
 
 ## Quickstart
 
-### 1. Run with Docker Compose
+### 1. Your own Brain on your computer
+
+A published package is coming soon. For now, build and install the local wheel
+from a checkout (Python 3.12 and Node 24 are required to build the console):
+
+```bash
+make wheel
+pipx install dist/open_intelligence_brain-*.whl
+open-brain serve
+```
+
+Open Brain creates a private data directory at `~/.open-brain`, creates an
+owner token, and opens the console in your browser. No API key or demo data is
+required. The browser receives a short-lived, single-use claim code rather than
+the owner token. Run `open-brain token` to print the token later, or
+`open-brain serve --no-open` to start without opening a browser.
+
+To connect Claude Code, Cursor, or another stdio MCP client, add the JSON from
+`open-brain mcp-config` to its MCP server configuration. `open-brain mcp` uses
+the same local data directory.
+
+### 2. Run with Docker Compose
 
 ```bash
 docker compose up --build
@@ -77,7 +98,7 @@ docker compose up --build
 - API & Docs: [http://localhost:8000/docs](http://localhost:8000/docs)
 - Interactive Review Workbench: [http://localhost:5173](http://localhost:5173)
 
-### 2. Local Installation
+### 3. Local Installation
 
 ```bash
 git clone https://github.com/anilandcode/open-intelligence-brain.git

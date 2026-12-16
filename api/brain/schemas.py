@@ -67,6 +67,10 @@ class CaptureRequest(BaseModel):
     via: str = Field(default="api", pattern="^(share|clipper|voice|console|api)$")
 
 
+class LocalClaimRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=128)
+
+
 class AgentNoteRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str

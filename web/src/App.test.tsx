@@ -39,6 +39,7 @@ describe("App", () => {
     window.sessionStorage.setItem(TOKEN_KEY, "test-token");
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/integrity")) return mockJson(integrity);
       if (url.includes("/sources")) return mockJson([source]);
@@ -76,6 +77,24 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Your Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
     expect(screen.getByRole("heading", { name: knowledge.statement })).toBeInTheDocument();
+  });
+
+  it("exchanges a one-time local claim fragment for the owner token", async () => {
+    clearToken();
+    window.history.replaceState(null, "", "#claim=single-use-local-code");
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("local-claim-owner-token");
+    expect(window.location.hash).not.toContain("claim");
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/local/claim"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ code: "single-use-local-code" }),
+      }),
+    );
+    clearToken();
   });
 
   it("keeps rail search and secondary Settings navigation usable in the isolated demo", async () => {
