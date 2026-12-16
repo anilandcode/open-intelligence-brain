@@ -6,6 +6,7 @@ trust: the decision is explained, the budget is honest, and the approval gate
 cannot be crossed by a turn.
 """
 
+import pytest
 from sqlalchemy.orm import Session
 
 from brain.access import ensure_default_workspace, grant_workspace
@@ -58,15 +59,16 @@ def test_turn_detail_carries_the_transcript_and_the_plan(client):
     assert [row["id"] for row in listed] == [turn_id]
 
 
-def test_public_ceiling_cannot_read_private_turns(client):
+@pytest.mark.parametrize("ceiling", ["public", "internal"])
+def test_ceilinged_key_cannot_read_private_turns(client, ceiling):
     turn_id = _intake(client, text="PRIVATE_TURN_TEXT_DO_NOT_EXPOSE").json()["turn"]["id"]
     created = client.post(
         "/api/v1/workspaces/default/tokens",
         headers=HEADERS,
         json={
-            "name": "Public ceiling admin",
+            "name": f"{ceiling} ceiling admin",
             "role": "admin",
-            "max_sensitivity": "public",
+            "max_sensitivity": ceiling,
             "scopes": ["admin", "brain:read"],
         },
     )
@@ -85,6 +87,27 @@ def test_public_ceiling_cannot_read_private_turns(client):
         json={"reason": "not visible"},
     )
     assert stopped.status_code == 404
+
+
+def test_member_grant_can_still_read_and_continue_turns(client):
+    turn_id = _intake(client, text="MEMBER_TURN_TEXT").json()["turn"]["id"]
+    with Session(engine) as db:
+        workspace = ensure_default_workspace(db)
+        grant_workspace(db, workspace, "member-turn-reader", role="member")
+        db.commit()
+    member = {"X-Brain-Token": "member-turn-reader"}
+
+    listed = client.get("/api/v1/turns", headers=member)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [turn_id]
+    detail = client.get(f"/api/v1/turns/{turn_id}", headers=member)
+    assert detail.status_code == 200
+    stopped = client.post(
+        f"/api/v1/turns/{turn_id}/stop",
+        headers=member,
+        json={"reason": "member stop"},
+    )
+    assert stopped.status_code == 200
 
 
 def test_an_answer_turn_spends_two_steps_and_then_stops(client):

@@ -8,16 +8,22 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, func, inspect, select, text
 
-from brain.access import ReadScope, allowed_sensitivities, resolve_workspace
+from brain.access import (
+    ReadScope,
+    allowed_sensitivities,
+    grant_workspace,
+    resolve_workspace,
+    token_preview,
+)
 from brain.database import SessionLocal
 from brain.mcp_oauth import (
     ACCESS_TOKEN_TTL_SECONDS,
+    SCOPE_DEFAULT,
     BrainOAuthProvider,
     BrainTokenVerifier,
     McpOAuthCode,
     McpOAuthPending,
     McpOAuthTokenRow,
-    SCOPE_DEFAULT,
     TokenError,
     _hash_secret,
     resolve_brain_principal,
@@ -28,6 +34,7 @@ from brain.models import (
     KnowledgeRevision,
     Proposal,
     UnansweredQuestion,
+    Workspace,
     new_id,
 )
 from brain.usage import UsageEvent
@@ -81,10 +88,11 @@ def _source(client, title: str, body: str, sensitivity: str) -> tuple[str, str, 
 
 def _oauth_row(
     *,
-    credential_id: str,
+    credential_id: str | None,
     token: str,
     refresh: str,
     workspace_id: str,
+    principal_preview: str = "brn_live_preview",
     max_sensitivity: str | None = "public",
 ) -> McpOAuthTokenRow:
     expires = datetime.now(UTC) + timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS)
@@ -96,7 +104,7 @@ def _oauth_row(
         resource="http://127.0.0.1:8000/mcp",
         workspace_id=workspace_id,
         role="member",
-        principal_preview="brn_live_preview",
+        principal_preview=principal_preview,
         scopes_ops_json=json.dumps(["brain:read"]),
         credential_id=credential_id,
         max_sensitivity=max_sensitivity,
@@ -611,6 +619,93 @@ def test_revoking_a_key_deletes_linked_oauth_rows_and_invalidates_access(client,
         assert (
             db.scalar(select(McpOAuthPending).where(McpOAuthPending.id == "linked-pending")) is None
         )
+
+
+def test_legacy_oauth_rows_backfill_credential_links_and_revoke(client, headers):
+    from brain.migrate import backfill_mcp_oauth_credential_links
+
+    key = _mint(client, max_sensitivity="public")
+    linked_access = "legacy-linked-access"
+    legacy_access = "legacy-grant-access"
+    legacy_principal = "legacy-grant-principal"
+    with SessionLocal() as db:
+        credential = db.get(ApiCredential, key["id"])
+        workspace = db.get(Workspace, key["workspace_id"])
+        assert credential is not None
+        assert workspace is not None
+        hashed_preview = token_preview(credential.key_prefix)
+        legacy_grant = grant_workspace(db, workspace, legacy_principal, role="member")
+        assert legacy_grant is not None
+        legacy_preview = token_preview(legacy_principal)
+        db.add(
+            _oauth_row(
+                credential_id=None,
+                token=linked_access,
+                refresh="legacy-linked-refresh",
+                workspace_id=key["workspace_id"],
+                principal_preview=hashed_preview,
+                max_sensitivity=None,
+            )
+        )
+        db.add(
+            _oauth_row(
+                credential_id=None,
+                token=legacy_access,
+                refresh="legacy-grant-refresh",
+                workspace_id=key["workspace_id"],
+                principal_preview=legacy_preview,
+                max_sensitivity=None,
+            )
+        )
+        for code, preview in (
+            ("legacy-linked-code", hashed_preview),
+            ("legacy-grant-code", legacy_preview),
+        ):
+            db.add(
+                McpOAuthCode(
+                    code=code,
+                    client_id="test-mcp-client",
+                    code_challenge="challenge",
+                    redirect_uri="http://127.0.0.1/callback",
+                    redirect_uri_provided_explicitly=1,
+                    scopes_json=json.dumps([SCOPE_DEFAULT]),
+                    resource="http://127.0.0.1:8000/mcp",
+                    workspace_id=key["workspace_id"],
+                    role="member",
+                    principal_preview=preview,
+                    scopes_ops_json=json.dumps(["brain:read"]),
+                    credential_id=None,
+                    max_sensitivity=None,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
+                )
+            )
+        db.commit()
+
+    assert backfill_mcp_oauth_credential_links() == 2
+    assert backfill_mcp_oauth_credential_links() == 0
+    with SessionLocal() as db:
+        linked = db.get(McpOAuthTokenRow, _hash_secret(linked_access))
+        legacy = db.get(McpOAuthTokenRow, _hash_secret(legacy_access))
+        linked_code = db.get(McpOAuthCode, "legacy-linked-code")
+        legacy_code = db.get(McpOAuthCode, "legacy-grant-code")
+        assert linked is not None
+        assert linked.credential_id == key["id"]
+        assert linked.max_sensitivity == "public"
+        assert legacy is not None
+        assert legacy.credential_id is None
+        assert linked_code is not None
+        assert linked_code.credential_id == key["id"]
+        assert linked_code.max_sensitivity == "public"
+        assert legacy_code is not None
+        assert legacy_code.credential_id is None
+
+    verifier = BrainTokenVerifier(resource_url="http://127.0.0.1:8000/mcp")
+    assert asyncio.run(verifier.verify_token(linked_access)) is not None
+    assert asyncio.run(verifier.verify_token(legacy_access)) is not None
+    revoked = client.delete(f"/api/v1/workspaces/default/tokens/{key['id']}", headers=headers)
+    assert revoked.status_code == 204, revoked.text
+    assert asyncio.run(verifier.verify_token(linked_access)) is None
+    assert asyncio.run(verifier.verify_token(legacy_access)) is not None
 
 
 def test_agent_access_migration_is_additive_and_idempotent(tmp_path, monkeypatch):

@@ -68,7 +68,7 @@ def _read_scope(access: WorkspaceAccess = Depends(_resolve_access)) -> ReadScope
 
 
 def _require_private_read(access: WorkspaceAccess) -> None:
-    if "private" not in access.permitted:
+    if access.max_sensitivity is not None and access.max_sensitivity != "private":
         raise HTTPException(status_code=404, detail="Not found")
 
 
@@ -81,7 +81,7 @@ def list_interviews(
     db: Session = Depends(get_db),
 ):
     """List interview sessions in the workspace."""
-    if "private" not in access.permitted:
+    if access.max_sensitivity is not None and access.max_sensitivity != "private":
         return []
     sessions = list(
         db.scalars(
@@ -357,7 +357,7 @@ def list_drafts(
     db: Session = Depends(get_db),
 ):
     """List drafts in the workspace."""
-    if "private" not in access.permitted:
+    if access.max_sensitivity is not None and access.max_sensitivity != "private":
         return []
     drafts = list(
         db.scalars(

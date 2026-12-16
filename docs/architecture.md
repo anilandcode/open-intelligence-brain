@@ -47,9 +47,10 @@ that intersection through REST, Mem0, and MCP reads. OAuth rows retain the
 originating credential id and ceiling, and both token verification and refresh
 check that the credential is still active.
 
-Records without source-backed sensitivity labels that contain conversational
-text, such as Studio interviews and harness turns, are treated as private and
-hidden from callers whose effective ceiling excludes private.
+Studio interviews, drafts and harness turns contain conversational text and
+remain available under the existing role-based behavior. An explicit
+credential ceiling below private hides those records without changing the
+access of members or admins whose credentials have no ceiling.
 
 `workspace_id` is stored on the root tables only — `sources`, `proposals`,
 `knowledge`, `audit_events`. Child tables (`source_versions`, `source_spans`,

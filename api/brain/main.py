@@ -75,6 +75,7 @@ from .migrate import (
     add_proposal_summary_tags,
     add_temporal_knowledge_and_conflict_columns,
     add_workspace_columns,
+    backfill_mcp_oauth_credential_links,
     ensure_workspace_policies_table,
 )
 from .models import (
@@ -237,6 +238,11 @@ async def lifespan(app: FastAPI):
     if agent_access_columns:
         logging.getLogger(__name__).info(
             "Added agent access columns: %s", ", ".join(agent_access_columns)
+        )
+    oauth_links = backfill_mcp_oauth_credential_links()
+    if oauth_links:
+        logging.getLogger(__name__).info(
+            "Linked %d existing OAuth rows to API credentials", oauth_links
         )
     # create_all does not alter existing tables, so an existing deployment needs
     # the columns added before any query that selects them.
@@ -1969,7 +1975,7 @@ def turn_detail(db: Session, turn: TurnRow) -> TurnDetail:
 
 def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> TurnRow:
     """A turn outside the caller's workspace is 404, like every other record."""
-    if "private" not in access.permitted:
+    if access.max_sensitivity is not None and access.max_sensitivity != "private":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         return harness_turns.load_turn(db, access, turn_id)
@@ -1989,7 +1995,7 @@ def list_turns(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
-    if "private" not in scope.permitted:
+    if scope.max_sensitivity is not None and scope.max_sensitivity != "private":
         return []
     return harness_turns.list_turns(
         db, scope, status_filter=status_filter, channel=channel, limit=limit

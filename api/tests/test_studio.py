@@ -178,7 +178,80 @@ class TestInterviews:
         resp = client.post(f"/api/v1/studio/interviews/{sid}/complete", headers=headers)
         assert resp.status_code == 409
 
-    def test_public_ceiling_cannot_read_interviews(self, client, headers):
+    def test_member_grant_can_read_and_continue_interviews_and_drafts(self, client, headers):
+        from brain.access import ensure_default_workspace, grant_workspace
+
+        interview = client.post(
+            "/api/v1/studio/interviews",
+            json={"title": "Member-readable interview"},
+            headers=headers,
+        ).json()
+        question = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions",
+            json={"question_text": "What changed?"},
+            headers=headers,
+        ).json()
+        client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions/{question['id']}/respond",
+            json={"response_text": "The approved plan changed."},
+            headers=headers,
+        )
+        draft = client.post(
+            "/api/v1/studio/drafts",
+            json={"title": "Member-readable draft"},
+            headers=headers,
+        ).json()
+        section = client.post(
+            f"/api/v1/studio/drafts/{draft['id']}/sections",
+            json={"title": "Summary", "content": "Draft content."},
+            headers=headers,
+        ).json()
+        with SessionLocal() as db:
+            workspace = ensure_default_workspace(db)
+            grant_workspace(db, workspace, "member-studio-reader", role="member")
+            db.commit()
+        member = {"X-Brain-Token": "member-studio-reader"}
+
+        interviews = client.get("/api/v1/studio/interviews", headers=member)
+        assert interviews.status_code == 200
+        assert [row["id"] for row in interviews.json()] == [interview["id"]]
+        detail = client.get(f"/api/v1/studio/interviews/{interview['id']}", headers=member)
+        assert detail.status_code == 200
+        assert detail.json()["questions"][0]["response_text"] == "The approved plan changed."
+        added = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions",
+            json={"question_text": "What should happen next?"},
+            headers=member,
+        )
+        assert added.status_code == 201
+        responded = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions/{added.json()['id']}/respond",
+            json={"response_text": "Continue the review."},
+            headers=member,
+        )
+        assert responded.status_code == 200
+        completed = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/complete",
+            headers=member,
+        )
+        assert completed.status_code == 200
+
+        drafts = client.get("/api/v1/studio/drafts", headers=member)
+        assert drafts.status_code == 200
+        assert [row["id"] for row in drafts.json()] == [draft["id"]]
+        draft_detail = client.get(f"/api/v1/studio/drafts/{draft['id']}", headers=member)
+        assert draft_detail.status_code == 200
+        updated = client.put(
+            f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+            json={"content": "Updated by a member."},
+            headers=member,
+        )
+        assert updated.status_code == 200
+
+    @pytest.mark.parametrize("ceiling", ["public", "internal"])
+    def test_ceilinged_key_cannot_read_or_continue_private_studio_records(
+        self, client, headers, ceiling
+    ):
         interview = client.post(
             "/api/v1/studio/interviews",
             json={"title": "PRIVATE_INTERVIEW_DO_NOT_EXPOSE"},
@@ -198,9 +271,9 @@ class TestInterviews:
             "/api/v1/workspaces/default/tokens",
             headers=headers,
             json={
-                "name": "Public ceiling admin",
+                "name": f"{ceiling} ceiling admin",
                 "role": "admin",
-                "max_sensitivity": "public",
+                "max_sensitivity": ceiling,
                 "scopes": ["admin", "brain:read"],
             },
         )
@@ -233,6 +306,28 @@ class TestInterviews:
         assert (
             client.post(
                 f"/api/v1/studio/interviews/{interview['id']}/complete",
+                headers=restricted,
+            ).status_code
+            == 404
+        )
+        draft = client.post(
+            "/api/v1/studio/drafts",
+            json={"title": "PRIVATE_DRAFT_DO_NOT_EXPOSE"},
+            headers=headers,
+        ).json()
+        section = client.post(
+            f"/api/v1/studio/drafts/{draft['id']}/sections",
+            json={"title": "Hidden", "content": "PRIVATE_DRAFT_TEXT_DO_NOT_EXPOSE"},
+            headers=headers,
+        ).json()
+        assert client.get("/api/v1/studio/drafts", headers=restricted).json() == []
+        draft_detail = client.get(f"/api/v1/studio/drafts/{draft['id']}", headers=restricted)
+        assert draft_detail.status_code == 404
+        assert "PRIVATE_DRAFT_TEXT_DO_NOT_EXPOSE" not in draft_detail.text
+        assert (
+            client.put(
+                f"/api/v1/studio/drafts/{draft['id']}/sections/{section['id']}",
+                json={"content": "Unpermitted update"},
                 headers=restricted,
             ).status_code
             == 404

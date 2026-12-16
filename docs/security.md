@@ -19,14 +19,16 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - Empty-workspace checks ignore only `token.*` access-management audit actions; those audit rows remain in place after restore or transfer. Any other audit event still makes a target non-empty.
 - Source deletion is preview-only and reports blocking canonical dependencies.
 - The SPA static fallback containment-checks every resolved path inside `web/dist`; encoded traversal (`%2f`) cannot reach files outside it.
+- Every boundary above is pinned by a regression test in `api/tests/test_security_regressions.py`, each proven to fail when its fix is reverted.
 - Each hashed API credential may set a `public`, `internal`, or `private` sensitivity ceiling. It intersects the role ceiling and can only reduce access. The ceiling applies across collections, direct reads, search, chat, MCP, exports, and activity; `null` preserves the role default.
-- Conversational Studio interviews and harness turns are treated as private; callers without a private ceiling cannot list, read, or continue them.
+- Credentials with a ceiling below private cannot list, read, or continue Studio interviews, drafts or harness turns; role-based member access is unchanged.
 - MCP over HTTP binds every tool to the resolved caller's workspace and role; a member token reads as a member, and a token granted only to another workspace cannot read the default one.
 - Token listings return a non-recoverable preview; a raw token string is shown exactly once, in the creation response.
 - OAuth access, refresh, pending, and authorization-code rows stay bound to their originating API credential and inherit its read ceiling. Revoking a key deletes its linked OAuth rows in the same transaction; verification and refresh also reject missing, expired, or revoked credentials.
 - `UsageEvent.actor` stores only a safe credential preview, `"owner"`, a user id, or `"local-mcp"`. Owner/admin `GET /api/v1/agents/activity` is workspace-scoped, ceiling-filtered, and joins statements through readable knowledge.
 - Outbound URLs (Jev evaluation) come from server configuration only — no endpoint accepts a caller-supplied destination URL.
-- Security boundaries above are covered by regression tests in `api/tests/`.
+- Agent access ceilings, OAuth links and revocation, and activity visibility are covered by regression tests in `api/tests/test_agent_access.py`.
+- Role-preserving access to Studio records and harness turns is covered by regression tests in `api/tests/test_studio.py` and `api/tests/test_turns_api.py`.
 
 ## Known gaps (deliberate, documented)
 
