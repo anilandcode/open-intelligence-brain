@@ -15,6 +15,7 @@ from brain.config import get_settings
 from brain.database import SessionLocal, engine
 from brain.embeddings import HashingEmbedder, get_embedder, reset_embedder, set_embedder
 from brain.identity import VerifiedIdentity, add_member, upsert_user
+from brain.main import settings as app_settings
 from brain.mcp_server import (
     mcp,
     scratch_promote_scoped,
@@ -164,7 +165,7 @@ class TestScratchpad:
 
         deleted = client.delete(
             f"/api/v1/scratchpad/{note_id}",
-            headers={"X-Brain-Token": get_settings().owner_token},
+            headers={"X-Brain-Token": app_settings.owner_token},
         )
         assert deleted.status_code == 204
         with SessionLocal() as db:
