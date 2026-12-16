@@ -1,6 +1,6 @@
 # Open Brain export format
 
-Open Brain exports a snapshot of one workspace through `GET /api/v1/export`. Without a passphrase, the response is the plaintext JSON payload below. With a passphrase, the response is an encrypted JSON envelope. The console and the `openbrain export` CLI save that envelope as a `.oib` file.
+Open Brain exports a snapshot of one workspace through `GET /api/v1/export` or `POST /api/v1/export`. Without a passphrase, either returns the plaintext JSON payload below. With a passphrase, the response is an encrypted JSON envelope. The console and the `openbrain export` CLI save that envelope as a `.oib` file.
 
 ## JSON payload (schema v4)
 
@@ -44,7 +44,7 @@ The downloaded file is UTF-8 JSON with four fields:
 | `workspace_id` | Source workspace ID (visible without decryption) |
 | `encrypted_data` | Standard Base64 string encoding the full byte sequence below |
 
-The API accepts a passphrase via the `X-Brain-Encryption-Passphrase` header or the `passphrase` query parameter (a nonempty query value takes precedence). The header avoids placing the passphrase in the URL. The envelope metadata is not authenticated; use the workspace and schema version inside the decrypted payload.
+For passphrase exports, use `POST /api/v1/export` with a JSON body such as `{"passphrase":"..."}`. The body supports arbitrary Unicode passphrases. `GET /api/v1/export` also accepts the `X-Brain-Encryption-Passphrase` header for ASCII or Latin-1 passphrases. Requests that include a `passphrase` query parameter are rejected with HTTP 400, including when the value is empty. Never put a backup passphrase in a URL. The envelope metadata is not authenticated; use the workspace and schema version inside the decrypted payload.
 
 Base64-decoding `encrypted_data` produces these bytes, with no separators or lengths beyond the header:
 

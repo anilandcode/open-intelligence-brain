@@ -409,6 +409,11 @@ class DeletionResult(BaseModel):
     detail: str
 
 
+class ExportRequest(BaseModel):
+    # Length is checked in the endpoint so a rejected value is never echoed.
+    passphrase: str | None = None
+
+
 class RestoreRequest(BaseModel):
     backup: dict | str = Field(default_factory=dict)
     passphrase: str | None = None

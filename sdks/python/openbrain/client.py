@@ -263,8 +263,11 @@ class Brain:
 
     def export_backup(self, passphrase: str | None = None) -> dict[str, Any]:
         """Export a full workspace backup, optionally encrypted with a passphrase."""
-        params = {"passphrase": passphrase} if passphrase else None
-        return self._request("GET", "/api/v1/export", params=params)
+        if passphrase is not None:
+            return self._request(
+                "POST", "/api/v1/export", data={"passphrase": passphrase}
+            )
+        return self._request("GET", "/api/v1/export")
 
     def preview_restore(
         self, backup_data: dict[str, Any], passphrase: str | None = None

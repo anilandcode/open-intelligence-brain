@@ -754,15 +754,18 @@ export const api = {
       method: "POST",
     }),
   exportWorkspace: async (passphrase?: string): Promise<{ blob: Blob; filename: string }> => {
-    const url = passphrase
-      ? `${API_URL}/api/v1/export?passphrase=${encodeURIComponent(passphrase)}`
-      : `${API_URL}/api/v1/export`;
     const session = getSession();
     const token = getToken();
     const headers: Record<string, string> = {};
     if (session) headers["X-Brain-Session"] = session;
     else if (token) headers["X-Brain-Token"] = token;
-    const response = await fetch(url, { headers });
+    const options: RequestInit = { headers };
+    if (passphrase !== undefined) {
+      options.method = "POST";
+      options.headers = { ...headers, "Content-Type": "application/json" };
+      options.body = JSON.stringify({ passphrase });
+    }
+    const response = await fetch(`${API_URL}/api/v1/export`, options);
     if (response.status === 401) throw new Unauthorized(await refusedDetail(response));
     if (!response.ok) throw new Error("Export failed");
     const blob = await response.blob();
