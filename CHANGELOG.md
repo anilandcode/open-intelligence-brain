@@ -6,7 +6,7 @@
 - Report the installed Brain version in hosted MCP server information.
 - Restrict shared OAuth app credentials to workspace administrators.
 - Check connection ownership before renaming aliases.
-- Limit scratch-note deletion to its author except for human administrators.
+- Limit scratch-note deletion to its author except for unrestricted administrators.
 - Require review authorization for direct Mem0 approvals; otherwise leave proposals pending.
 
 ## 2.5.0 — Own Your Brain: Personal Install, Chat Imports & Agent Access

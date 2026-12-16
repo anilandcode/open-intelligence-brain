@@ -1139,9 +1139,7 @@ def delete_scratch_note(
 ):
     require_scope(access, "memory:write")
     author = (
-        None
-        if access.actor_kind == "user" and access.can_administer
-        else token_preview(access.principal)
+        None if access.can_administer and access.scopes is None else token_preview(access.principal)
     )
     try:
         note = readable_note(db, ReadScope.of(access), note_id, author=author)

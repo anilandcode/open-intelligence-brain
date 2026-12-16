@@ -152,6 +152,24 @@ class TestScratchpad:
         listed = client.get("/api/v1/scratchpad", headers=headers).json()
         assert listed[0]["promoted_source_id"] == promoted.structured_content["source_id"]
 
+    @pytest.mark.asyncio
+    async def test_bootstrap_owner_can_delete_stdio_scratch_note(self, client):
+        async with Client(mcp, raise_exceptions=True) as agent:
+            result = await agent.call_tool("scratch_write", {"content": NOTE})
+        note_id = result.structured_content["note_id"]
+        with SessionLocal() as db:
+            note = db.get(AgentNote, note_id)
+            assert note is not None
+            assert note.author == "mcp"
+
+        deleted = client.delete(
+            f"/api/v1/scratchpad/{note_id}",
+            headers={"X-Brain-Token": get_settings().owner_token},
+        )
+        assert deleted.status_code == 204
+        with SessionLocal() as db:
+            assert db.get(AgentNote, note_id) is None
+
     def test_notes_belong_to_their_author(self, client):
         scope = _scope()
         mine = scratch_write_scoped(scope, content=NOTE, principal_preview="obk_agent_a")
@@ -267,6 +285,22 @@ class TestScratchpad:
             headers=_human_owner_session_headers(),
         )
         assert owner_deleted.status_code == 204
+
+    def test_scoped_admin_key_cannot_delete_another_agents_note(self, client, headers):
+        token, _ = _mint_agent_key(client, headers, "scoped administrator")
+        note = scratch_write_scoped(
+            _scope("admin", "private"),
+            content=NOTE,
+            principal_preview="obk_agent_a",
+        )
+
+        denied = client.delete(
+            f"/api/v1/scratchpad/{note.note_id}",
+            headers={"X-Brain-Token": token},
+        )
+        assert denied.status_code == 404
+        with SessionLocal() as db:
+            assert db.get(AgentNote, note.note_id) is not None
 
 
 class TestUnreviewedSourceSearch:
