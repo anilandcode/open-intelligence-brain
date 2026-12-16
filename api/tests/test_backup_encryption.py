@@ -199,6 +199,33 @@ def test_schema_v3_backwards_compatibility_restore(db: Session):
     assert k.statement == "This is a historic specification created under schema version 3."
 
 
+@pytest.mark.parametrize("query_passphrase", ["UrlQueryPassphraseSecret-8f13e1", ""])
+def test_export_rejects_passphrase_query_parameter(
+    client: TestClient,
+    db: Session,
+    test_workspace: Workspace,
+    query_passphrase: str,
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+
+    response = client.get(
+        "/api/v1/export",
+        headers=headers,
+        params={"passphrase": query_passphrase},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Send the backup passphrase in the X-Brain-Encryption-Passphrase header, not the URL."
+    )
+    if query_passphrase:
+        assert query_passphrase not in response.text
+    assert "encrypted_data" not in response.json()
+
+
 def test_encrypted_export_and_restore_cycle(
     client: TestClient, db: Session, test_workspace: Workspace
 ):
@@ -223,9 +250,12 @@ def test_encrypted_export_and_restore_cycle(
     assert len(proposals) >= 1
     client.post(f"/api/v1/proposals/{proposals[0]['id']}/approve", headers=headers, json={})
 
-    # Encrypted export via query param
+    # Encrypted export via header
     passphrase = "UltraSecureEnterprisePassphrase2026!"
-    resp = client.get(f"/api/v1/export?passphrase={passphrase}", headers=headers)
+    resp = client.get(
+        "/api/v1/export",
+        headers={**headers, "X-Brain-Encryption-Passphrase": passphrase},
+    )
     assert resp.status_code == 200, resp.text
     enc_export = resp.json()
     assert enc_export["schema_version"] == 4

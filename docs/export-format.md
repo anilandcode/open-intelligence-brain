@@ -44,7 +44,7 @@ The downloaded file is UTF-8 JSON with four fields:
 | `workspace_id` | Source workspace ID (visible without decryption) |
 | `encrypted_data` | Standard Base64 string encoding the full byte sequence below |
 
-The API accepts a passphrase via the `X-Brain-Encryption-Passphrase` header or the `passphrase` query parameter (a nonempty query value takes precedence). The header avoids placing the passphrase in the URL. The envelope metadata is not authenticated; use the workspace and schema version inside the decrypted payload.
+The API accepts a passphrase only via the `X-Brain-Encryption-Passphrase` header. Requests that include a `passphrase` query parameter are rejected with HTTP 400, including when the value is empty. Never put a backup passphrase in a URL. The envelope metadata is not authenticated; use the workspace and schema version inside the decrypted payload.
 
 Base64-decoding `encrypted_data` produces these bytes, with no separators or lengths beyond the header:
 
