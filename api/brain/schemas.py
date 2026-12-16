@@ -406,7 +406,8 @@ class DeletionResult(BaseModel):
 
 
 class ExportRequest(BaseModel):
-    passphrase: str | None = Field(default=None, min_length=1, max_length=1024)
+    # Length is checked in the endpoint so a rejected value is never echoed.
+    passphrase: str | None = None
 
 
 class RestoreRequest(BaseModel):
