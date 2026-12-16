@@ -7,10 +7,12 @@ with span verification, conflict radar, bi-temporal history, and immutable prove
 from __future__ import annotations
 
 import json
+import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Self
 
 
@@ -100,6 +102,76 @@ class Brain:
                 f"Network error connecting to {self.base_url}: {exc.reason}"
             ) from exc
 
+    def _multipart_request(
+        self,
+        path: str,
+        file_path: str | Path,
+        fields: dict[str, str] | None = None,
+    ) -> Any:
+        boundary = f"openbrain-{secrets.token_hex(16)}"
+        body = bytearray()
+        for name, value in (fields or {}).items():
+            body.extend(f"--{boundary}\r\n".encode())
+            body.extend(
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            )
+            body.extend(value.encode("utf-8"))
+            body.extend(b"\r\n")
+
+        path_value = Path(file_path)
+        filename = path_value.name.replace('"', "_").replace("\r", "").replace("\n", "")
+        body.extend(f"--{boundary}\r\n".encode())
+        body.extend(
+            (
+                f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).encode()
+        )
+        body.extend(path_value.read_bytes())
+        body.extend(f"\r\n--{boundary}--\r\n".encode())
+
+        headers = {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+            "User-Agent": "openbrain-python-sdk/2.4.0",
+        }
+        if self.api_key:
+            headers["X-Brain-Token"] = self.api_key
+        if self.workspace_id:
+            headers["X-Brain-Workspace"] = self.workspace_id
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=bytes(body), headers=headers, method="POST"
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8")
+                if not raw:
+                    return None
+                try:
+                    return json.loads(raw)
+                except json.JSONDecodeError:
+                    return raw
+        except urllib.error.HTTPError as exc:
+            raw_err = exc.read().decode("utf-8")
+            try:
+                detail = json.loads(raw_err)
+                msg = (
+                    detail.get("detail", raw_err)
+                    if isinstance(detail, dict)
+                    else raw_err
+                )
+            except (json.JSONDecodeError, ValueError):
+                detail = raw_err
+                msg = raw_err
+            raise BrainError(
+                f"HTTP {exc.code}: {msg}", status_code=exc.code, detail=detail
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise BrainError(
+                f"Network error connecting to {self.base_url}: {exc.reason}"
+            ) from exc
+
     def health(self) -> dict[str, Any]:
         """Check Brain service health and status."""
         return self._request("GET", "/health/live")
@@ -126,6 +198,29 @@ class Brain:
             "sensitivity": sensitivity,
         }
         return self._request("POST", "/api/v1/sources", data=payload)
+
+    def preview_chat_import(self, path: str | Path) -> dict[str, Any]:
+        """Preview a ChatGPT or Claude conversation export without importing it."""
+        return self._multipart_request("/api/v1/import/chats/preview", path)
+
+    def import_chats(
+        self,
+        path: str | Path,
+        conversation_ids: list[str] | None = None,
+        all: bool = False,
+        include_assistant: bool = False,
+        sensitivity: str = "private",
+    ) -> dict[str, Any]:
+        """Import selected conversations as private-by-default transcript sources."""
+        fields = {
+            "include_assistant": str(include_assistant).lower(),
+            "sensitivity": sensitivity,
+        }
+        if conversation_ids is not None:
+            fields["conversation_ids"] = json.dumps(conversation_ids)
+        if all:
+            fields["all"] = "true"
+        return self._multipart_request("/api/v1/import/chats", path, fields)
 
     def deletion_preview(self, source_id: str) -> dict[str, Any]:
         """Preview deletion of a source and check for canonical dependencies."""

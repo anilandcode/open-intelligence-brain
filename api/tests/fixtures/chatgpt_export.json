@@ -1,0 +1,92 @@
+[
+  {
+    "id": "chatgpt-conversation-1",
+    "title": "Quarterly planning",
+    "create_time": 1710000000,
+    "current_node": "assistant-final",
+    "mapping": {
+      "user-root": {
+        "parent": null,
+        "message": {
+          "author": {"role": "user"},
+          "content": {
+            "content_type": "text",
+            "parts": ["What is our migration plan for the quarter?"]
+          }
+        }
+      },
+      "assistant-branch": {
+        "parent": "user-root",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {
+            "content_type": "text",
+            "parts": ["ABANDONED_BRANCH_SECRET"]
+          }
+        }
+      },
+      "system": {
+        "parent": "user-root",
+        "message": {
+          "author": {"role": "system"},
+          "content": {"content_type": "text", "parts": ["SYSTEM_SECRET"]}
+        }
+      },
+      "tool": {
+        "parent": "system",
+        "message": {
+          "author": {"role": "tool"},
+          "content": {"content_type": "text", "parts": ["TOOL_SECRET"]}
+        }
+      },
+      "assistant-visible": {
+        "parent": "tool",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {
+            "content_type": "text",
+            "parts": ["The planning team chose ", {"not": "text"}, "the amber route."]
+          }
+        }
+      },
+      "assistant-hidden": {
+        "parent": "assistant-visible",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {
+            "content_type": "text",
+            "parts": ["HIDDEN_SECRET"]
+          },
+          "metadata": {"is_visually_hidden_from_conversation": true}
+        }
+      },
+      "assistant-code": {
+        "parent": "assistant-hidden",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "code", "parts": ["CODE_SECRET"]}
+        }
+      },
+      "user-followup": {
+        "parent": "assistant-code",
+        "message": {
+          "author": {"role": "user"},
+          "content": {
+            "content_type": "text",
+            "parts": ["We decided to keep the amber route for the quarter."]
+          }
+        }
+      },
+      "assistant-final": {
+        "parent": "user-followup",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {
+            "content_type": "text",
+            "parts": ["The next review is scheduled for Friday."]
+          }
+        }
+      }
+    }
+  }
+]

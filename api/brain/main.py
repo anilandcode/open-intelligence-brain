@@ -4,7 +4,17 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
@@ -23,6 +33,14 @@ from .access import (
     token_preview,
 )
 from .auth_api import router as auth_router
+from .chat_imports import (
+    MAX_UPLOAD_BYTES,
+    ImportedConversation,
+    ImportFormatError,
+    conversation_sources,
+    conversation_title,
+    read_export,
+)
 from .config import get_settings
 from .connections_api import router as connections_router
 from .connectors import ConnectorError, get_connector, ingest_fetched
@@ -180,6 +198,7 @@ from .services import (
     audit,
     backfill_provenance,
     conflict_map,
+    content_hash,
     create_source_with_proposals,
     decrypt_backup_data,
     encrypt_backup_data,
@@ -209,6 +228,7 @@ from .services import (
     update_workspace_policy,
 )
 from .studio_api import router as studio_router
+from .transcripts import normalize_transcript
 from .unanswered import build_today, list_unanswered, record_answer
 
 # Imported at module level on purpose: UsageEvent must be registered on Base
@@ -1090,6 +1110,167 @@ def search_source_text(
 ):
     """Sentences in readable sources, each labelled unreviewed or approved."""
     return [hit.__dict__ for hit in search_sources(db, ReadScope.of(access), q, limit=limit)]
+
+
+async def read_chat_export_upload(file: UploadFile) -> tuple[str, list[ImportedConversation]]:
+    raw = bytearray()
+    while chunk := await file.read(64 * 1024):
+        if len(raw) + len(chunk) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413, detail="Chat export exceeds the 50 MB upload limit."
+            )
+        raw.extend(chunk)
+    try:
+        return read_export(bytes(raw))
+    except ImportFormatError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def chat_preview_row(
+    conversation: ImportedConversation, provider: str
+) -> dict[str, str | int | None]:
+    return {
+        "external_id": conversation.external_id,
+        "title": conversation_title(conversation, provider),
+        "created_at": conversation.created_at.isoformat() if conversation.created_at else None,
+        "user_turns": sum(role == "user" for role, _ in conversation.turns),
+        "assistant_turns": sum(role == "assistant" for role, _ in conversation.turns),
+        "chars": sum(len(text) for _, text in conversation.turns),
+    }
+
+
+@app.post("/api/v1/import/chats/preview")
+async def preview_chat_import(
+    file: UploadFile = File(...),
+    access: WorkspaceAccess = Depends(resolve_access),
+):
+    require_scope(access, "sources:write")
+    provider, conversations = await read_chat_export_upload(file)
+    return {
+        "provider": provider,
+        "conversations": [
+            chat_preview_row(conversation, provider) for conversation in conversations
+        ],
+        "total": len(conversations),
+    }
+
+
+@app.post("/api/v1/import/chats")
+async def import_chats(
+    file: UploadFile = File(...),
+    conversation_ids: str | None = Form(default=None),
+    all: bool = Form(default=False),
+    include_assistant: bool = Form(default=False),
+    sensitivity: str = Form(default="private"),
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    require_scope(access, "sources:write")
+    if sensitivity not in {"private", "internal", "public"}:
+        raise HTTPException(
+            status_code=422, detail="Sensitivity must be private, internal, or public."
+        )
+    provider, conversations = await read_chat_export_upload(file)
+
+    if all:
+        if len(conversations) > 500:
+            raise HTTPException(
+                status_code=400, detail="A chat import is limited to 500 conversations."
+            )
+        selected = conversations
+        skipped: list[dict[str, str]] = []
+    else:
+        if conversation_ids is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide conversation_ids or set all=true to import conversations.",
+            )
+        try:
+            requested_ids = json.loads(conversation_ids)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise HTTPException(
+                status_code=400, detail="conversation_ids must be a JSON list."
+            ) from exc
+        if not isinstance(requested_ids, list) or any(
+            not isinstance(item, str) for item in requested_ids
+        ):
+            raise HTTPException(
+                status_code=400, detail="conversation_ids must be a JSON list of strings."
+            )
+        if len(requested_ids) > 500:
+            raise HTTPException(
+                status_code=400, detail="A chat import is limited to 500 conversations."
+            )
+        by_id = {conversation.external_id: conversation for conversation in conversations}
+        selected = []
+        skipped = []
+        for external_id in requested_ids:
+            conversation = by_id.get(external_id)
+            if conversation is None:
+                skipped.append({"external_id": external_id, "title": "", "reason": "not in file"})
+            else:
+                selected.append(conversation)
+
+    created: list[dict[str, int | str]] = []
+    for conversation in selected:
+        sources = conversation_sources(
+            conversation,
+            provider,
+            include_assistant=include_assistant,
+            sensitivity=sensitivity,
+        )
+        if not sources:
+            skipped.append(
+                {
+                    "external_id": conversation.external_id,
+                    "title": conversation_title(conversation, provider),
+                    "reason": "too short",
+                }
+            )
+            continue
+
+        for source_payload in sources:
+            digest = content_hash(normalize_transcript(source_payload.content))
+            already_imported = db.scalar(
+                select(SourceVersion.id)
+                .join(Source, Source.id == SourceVersion.source_id)
+                .where(Source.workspace_id == access.workspace_id)
+                .where(SourceVersion.content_hash == digest)
+            )
+            if already_imported is not None:
+                skipped.append(
+                    {
+                        "external_id": conversation.external_id,
+                        "title": source_payload.title,
+                        "reason": "already imported",
+                    }
+                )
+                continue
+
+            source = create_source_with_proposals(
+                db,
+                source_payload,
+                access.workspace_id,
+                actor=access,
+                allow_auto_approval=False,
+            )
+            proposals = (
+                db.scalar(select(func.count(Proposal.id)).where(Proposal.source_id == source.id))
+                or 0
+            )
+            created.append({"source_id": source.id, "title": source.title, "proposals": proposals})
+
+    audit(
+        db,
+        access.workspace_id,
+        "source.imported_chats",
+        "chat_import",
+        new_id("imp"),
+        f"Imported {provider} chats: {len(created)} source parts created, {len(skipped)} skipped",
+        actor=access,
+    )
+    db.commit()
+    return {"provider": provider, "created": created, "skipped": skipped}
 
 
 @app.post("/api/v1/sources", response_model=SourceRead, status_code=201)
