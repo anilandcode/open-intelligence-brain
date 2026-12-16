@@ -24,6 +24,7 @@ dependencies = [
 ]
 
 [project.scripts]
+open-brain = "brain.cli:main"
 open-brain-mcp = "brain.mcp_server:main"
 
 [project.optional-dependencies]
@@ -45,6 +46,7 @@ identity = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["brain"]
+artifacts = ["brain/_console/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

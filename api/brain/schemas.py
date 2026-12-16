@@ -67,6 +67,10 @@ class CaptureRequest(BaseModel):
     via: str = Field(default="api", pattern="^(share|clipper|voice|console|api)$")
 
 
+class LocalClaimRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=128)
+
+
 class AgentNoteRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -403,6 +407,11 @@ class DeletionResult(BaseModel):
     spans_deleted: int
     proposals_deleted: int
     detail: str
+
+
+class ExportRequest(BaseModel):
+    # Length is checked in the endpoint so a rejected value is never echoed.
+    passphrase: str | None = None
 
 
 class RestoreRequest(BaseModel):

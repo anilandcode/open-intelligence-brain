@@ -30,7 +30,11 @@ def real_export(client, headers, tmp_path):
     assert source.is_success, source.text
     plaintext = client.get("/api/v1/export", headers=headers)
     assert plaintext.is_success, plaintext.text
-    encrypted = client.get("/api/v1/export", headers=headers, params={"passphrase": PASSPHRASE})
+    encrypted = client.post(
+        "/api/v1/export",
+        headers=headers,
+        json={"passphrase": PASSPHRASE},
+    )
     assert encrypted.is_success, encrypted.text
     backup = tmp_path / "backup.oib"
     backup.write_bytes(encrypted.content)

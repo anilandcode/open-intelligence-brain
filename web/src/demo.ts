@@ -59,6 +59,9 @@ export function createDemoClient(): BrainClient {
   const entityView = (e: Entity): Entity => ({ ...copy(e), item_count: linkedTo(e.id).length });
   const client: BrainClient = {
     authStatus: async () => ({ sign_in_available: false, provider: null }),
+    claimLocalToken: async () => {
+      throw new Error("Local access links are not available in the isolated demo.");
+    },
     connectedAccounts: async () => [
       {
         connected_account_id: "sample-account-1",

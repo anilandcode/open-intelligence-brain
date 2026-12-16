@@ -544,6 +544,13 @@ def cmd_reindex(args: argparse.Namespace) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
+    if args.passphrase is not None and not args.passphrase:
+        print(
+            f"{red('Export failed')}: the passphrase is empty; omit --passphrase for a "
+            "plaintext export",
+            file=sys.stderr,
+        )
+        return 1
     client = get_client(args)
     try:
         res = client.export_backup(passphrase=args.passphrase)

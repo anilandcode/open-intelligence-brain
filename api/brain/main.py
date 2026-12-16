@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -143,9 +144,11 @@ from .schemas import (
     EventCreate,
     EventIntake,
     EventRead,
+    ExportRequest,
     IntegrityRead,
     KnowledgeRead,
     KnowledgeRevisionRead,
+    LocalClaimRequest,
     McpConnectionRead,
     OverviewRead,
     ProactivityRead,
@@ -566,6 +569,15 @@ def knowledge_views(db: Session, scope: ReadScope, items: list[Knowledge]) -> li
         for item in items
         if item.source_id in titles
     ]
+
+
+@app.post("/api/v1/local/claim")
+def claim_local_owner_token(payload: LocalClaimRequest):
+    from .local_claim import consume_claim_code
+
+    if not consume_claim_code(payload.code):
+        raise HTTPException(status_code=404, detail="Local claim code not found or expired")
+    return {"token": settings.owner_token}
 
 
 @app.get("/health/live")
@@ -1988,15 +2000,48 @@ def export_workspace(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    _reject_url_passphrase(passphrase)
+    return _workspace_export(x_brain_encryption_passphrase, scope, db)
+
+
+@app.post("/api/v1/export")
+def export_workspace_post(
+    payload: ExportRequest,
+    passphrase: str | None = Query(default=None, include_in_schema=False),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    _reject_url_passphrase(passphrase)
+    if payload.passphrase is not None and not 1 <= len(payload.passphrase) <= 1024:
+        # Validated here rather than with Field limits: a 422 from Pydantic
+        # would echo the rejected passphrase back to the caller.
+        raise HTTPException(
+            status_code=422, detail="The backup passphrase must be 1 to 1024 characters."
+        )
+    return _workspace_export(payload.passphrase, scope, db)
+
+
+def _reject_url_passphrase(passphrase: str | None) -> None:
+    if passphrase is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Send the backup passphrase in the request body (POST /api/v1/export) or the X-Brain-Encryption-Passphrase header, not the URL.",
+        )
+
+
+def _workspace_export(
+    passphrase: str | None,
+    scope: ReadScope,
+    db: Session,
+):
     # Scoped read: a member's export excludes private material exactly like
     # every list endpoint does. Passing a bare workspace_id here is what let
     # a member export sources above their ceiling.
-    key = passphrase or x_brain_encryption_passphrase
     data = export_workspace_data(db, scope)
-    if key:
+    if passphrase:
         import base64
 
-        encrypted_bytes = encrypt_backup_data(data, key)
+        encrypted_bytes = encrypt_backup_data(data, passphrase)
         return {
             "schema_version": 4,
             "format": "encrypted_v4",
@@ -2626,8 +2671,26 @@ def messaging_status(
     }
 
 
-frontend = Path(__file__).resolve().parents[2] / "web" / "dist"
-if frontend.exists():
+def resolve_frontend_dir() -> Path | None:
+    candidates: list[Path] = []
+    configured = os.environ.get("BRAIN_FRONTEND_DIR")
+    if configured:
+        candidates.append(Path(configured))
+    candidates.extend(
+        [
+            Path(__file__).resolve().parent / "_console",
+            Path(__file__).resolve().parents[2] / "web" / "dist",
+        ]
+    )
+    for candidate in candidates:
+        frontend_dir = candidate.expanduser().resolve()
+        if (frontend_dir / "index.html").is_file():
+            return frontend_dir
+    return None
+
+
+frontend = resolve_frontend_dir()
+if frontend is not None:
 
     @app.get("/{path:path}", include_in_schema=False)
     def serve_frontend(path: str):

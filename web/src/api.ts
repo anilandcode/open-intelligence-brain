@@ -2,14 +2,14 @@
 // page is the origin that answers the API. Only the dev server splits the two
 // across ports, which is why the fallback is per-mode rather than a constant.
 const API_URL =
-  import.meta.env.VITE_API_URL ??
+  import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:8000" : window.location.origin);
 /* The access token is deliberately NOT a build input. Vite inlines every
    `VITE_*` variable into the bundle at build time, so a `VITE_API_TOKEN` would
    hand the owner token of this Brain to anyone who opens the page and reads the
    JavaScript. The token arrives at runtime instead: pasted into the access
-   screen, or carried in the `#token=` fragment, which browsers keep out of the
-   request line and therefore out of server logs.
+   screen, or exchanged from a short-lived `#claim=` fragment. The legacy
+   `#token=` fragment remains accepted for older links.
 
    Human sessions (`X-Brain-Session`) are a separate class: minted by
    `/api/v1/auth/login` after a verified identity provider assertion. A request
@@ -559,6 +559,18 @@ export type LoginResult = {
 };
 
 export const api = {
+  claimLocalToken: async (code: string): Promise<string> => {
+    const response = await fetch(`${API_URL}/api/v1/local/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.detail ?? "The local access link could not be claimed.");
+    }
+    return body.token;
+  },
   authStatus: () =>
     fetch(`${API_URL}/api/v1/auth/status`).then(async (response) => {
       if (!response.ok) return { sign_in_available: false, provider: null } as AuthStatus;
@@ -801,15 +813,18 @@ export const api = {
     });
   },
   exportWorkspace: async (passphrase?: string): Promise<{ blob: Blob; filename: string }> => {
-    const url = passphrase
-      ? `${API_URL}/api/v1/export?passphrase=${encodeURIComponent(passphrase)}`
-      : `${API_URL}/api/v1/export`;
     const session = getSession();
     const token = getToken();
     const headers: Record<string, string> = {};
     if (session) headers["X-Brain-Session"] = session;
     else if (token) headers["X-Brain-Token"] = token;
-    const response = await fetch(url, { headers });
+    const options: RequestInit = { headers };
+    if (passphrase !== undefined) {
+      options.method = "POST";
+      options.headers = { ...headers, "Content-Type": "application/json" };
+      options.body = JSON.stringify({ passphrase });
+    }
+    const response = await fetch(`${API_URL}/api/v1/export`, options);
     if (response.status === 401) throw new Unauthorized(await refusedDetail(response));
     if (!response.ok) throw new Error("Export failed");
     const blob = await response.blob();
