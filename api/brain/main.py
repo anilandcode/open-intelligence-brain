@@ -665,6 +665,7 @@ def create_workspace(
     Creating a workspace is an owner action and always grants the creator the
     owner role, so the new workspace is reachable without a second setup step.
     """
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1043,7 +1044,7 @@ def connector_ingest(
     The provider token is used for the read only and never stored; a provider
     failure is a clean 502 and never blocks reads, review, or export.
     """
-    require_scope(access, "sources:write")
+    require_scope(access, "connectors:manage")
     try:
         connector = get_connector(provider)
         fetched = connector.fetch_document(payload.document_id, payload.access_token)
@@ -1136,7 +1137,7 @@ def delete_scratch_note(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    require_scope(access, "sources:write")
+    require_scope(access, "memory:write")
     try:
         note = readable_note(db, ReadScope.of(access), note_id, author=None)
     except LookupError as exc:
@@ -1225,7 +1226,7 @@ async def preview_chat_import(
     file: UploadFile = File(...),
     access: WorkspaceAccess = Depends(resolve_access),
 ):
-    require_scope(access, "sources:write")
+    require_scope(access, "imports:create")
     provider, conversations, unreadable = await read_chat_export_upload(file)
     if not conversations:
         raise HTTPException(status_code=400, detail="No readable conversations in this export.")
@@ -1249,7 +1250,7 @@ async def import_chats(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    require_scope(access, "sources:write")
+    require_scope(access, "imports:create")
     if sensitivity not in {"private", "internal", "public"}:
         raise HTTPException(
             status_code=422, detail="Sensitivity must be private, internal, or public."
@@ -1416,6 +1417,7 @@ def sync_derived(
     record route, rather than returning a quiet zero that a caller cannot tell
     apart from "nothing to derive".
     """
+    require_scope(access, "sources:write")
     require_in_workspace(db, access, Source, source_id)
     created = sync_derived_proposals(db, scope, source_id)
     return {"created": created}
@@ -1466,6 +1468,7 @@ def create_source_version(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "sources:write")
     source = require_in_workspace(db, access, Source, source_id)
     try:
         version = add_source_version(db, source, payload.content, payload.change_note, actor=access)
@@ -1850,6 +1853,7 @@ def supersede(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "reviews:write")
     item = require_in_workspace(db, access, Knowledge, knowledge_id)
     try:
         item = supersede_knowledge(
@@ -2133,6 +2137,7 @@ def preview_restore(
 ):
     # Restore is a destructive admin-class operation; preview is gated the
     # same way so a member cannot probe backup validity either.
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2148,6 +2153,7 @@ def restore(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2171,6 +2177,7 @@ def preview_transfer(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2192,6 +2199,7 @@ def transfer(
     path that accepts one, and only after an owner or admin confirms both the
     empty target and the source workspace id shown by the preview.
     """
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2231,6 +2239,7 @@ def intake_event(
     A user who asks why the Brain stayed quiet gets the answer from the same
     call that recorded the message.
     """
+    require_scope(access, "turns:execute")
     if not _turn_access_allowed(access):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2330,6 +2339,7 @@ def step_turn(
     error, because running out of budget is a legitimate ending that the client
     has to render, not a failure it should retry.
     """
+    require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     try:
         outcome = harness_turns.advance_turn(
@@ -2351,6 +2361,7 @@ def steer_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     try:
         harness_turns.steer_turn(db, access, turn, note=payload.note)
@@ -2366,6 +2377,7 @@ def suspend_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     try:
         harness_turns.suspend_turn(
@@ -2383,6 +2395,7 @@ def resume_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     try:
         harness_turns.resume_turn(db, access, turn, approved=payload.approved, note=payload.note)
@@ -2398,6 +2411,7 @@ def stop_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     stopped = harness_turns.stop_turn(db, access, turn, reason=(payload.reason if payload else ""))
     return turn_detail(db, stopped)
@@ -2417,6 +2431,7 @@ def put_proactivity(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2486,6 +2501,7 @@ def send_gardening_digest(
     """
     from .gardening import send_gardening
 
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2586,6 +2602,7 @@ def run_jev_evaluation(
     a caller-named URL would let any token make the server POST to arbitrary
     internal hosts or cloud metadata (SSRF). Admin-only, like proactivity.
     """
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2600,10 +2617,10 @@ def run_jev_evaluation(
 # --- answer evaluation: the person's own questions with known answers ----------
 
 
-def _require_admin(access: WorkspaceAccess) -> None:
+def _require_admin(access: WorkspaceAccess, needed_scope: str = "admin") -> None:
     # Questions name approved items and the runner reads with its own scope,
     # so the set is managed by those who can read everything it may cite.
-    require_scope(access, "admin")
+    require_scope(access, needed_scope)
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2664,7 +2681,7 @@ def dismiss_unanswered_question(
     db: Session = Depends(get_db),
 ):
     """Take a question off the list (it reopens if someone asks it again)."""
-    _require_admin(access)
+    _require_admin(access, "reviews:write")
     row = db.get(UnansweredQuestion, question_id)
     if row is None or row.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Question not found")
@@ -2703,9 +2720,9 @@ def add_eval_question(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    _require_admin(access)
     from .answer_eval import readable_ids
 
-    _require_admin(access)
     expected = list(dict.fromkeys(payload.expected_ids))
     if payload.expect_abstain and expected:
         raise HTTPException(status_code=422, detail="An abstain question has no expected items")
@@ -2751,11 +2768,11 @@ def run_answer_eval(
     db: Session = Depends(get_db),
 ):
     """Ask every question in the set and score the answers. The run is kept."""
+    _require_admin(access)
     from dataclasses import asdict
 
     from .answer_eval import run_eval
 
-    _require_admin(access)
     summary, results = run_eval(db, ReadScope.of(access), write=payload.write_answers)
     summary["write_answers"] = payload.write_answers
     run = EvalRun(

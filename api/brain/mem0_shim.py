@@ -14,7 +14,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .access import ReadScope, WorkspaceAccess, require_in_workspace, resolve_request_access
+from .access import (
+    ReadScope,
+    WorkspaceAccess,
+    require_in_workspace,
+    require_scope,
+    resolve_request_access,
+)
 from .database import get_db
 from .models import Knowledge, Proposal, now_utc
 from .schemas import SourceCreate
@@ -99,6 +105,7 @@ def create_memories(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
     """Ingest conversational text or messages, deriving span-verified memories."""
+    require_scope(actor, "memory:write")
     # 1. Extract raw content
     if payload.messages:
         content = "\n".join(f"{m.role.capitalize()}: {m.content}" for m in payload.messages)
@@ -233,6 +240,7 @@ def delete_memory(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
     """Soft delete / supersede a memory."""
+    require_scope(actor, "memory:write")
     try:
         item = require_in_workspace(db, actor, Knowledge, memory_id)
     except HTTPException:

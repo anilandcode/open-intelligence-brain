@@ -138,7 +138,7 @@ def test_member_key_with_private_ceiling_cannot_intake_or_create_rows(client):
             "name": "member private ceiling intake",
             "role": "member",
             "max_sensitivity": "private",
-            "scopes": ["brain:read"],
+            "scopes": ["brain:read", "turns:execute"],
         },
     )
     assert created.status_code == 201, created.text
@@ -165,7 +165,11 @@ def test_member_key_without_ceiling_can_intake(client):
     created = client.post(
         "/api/v1/workspaces/default/tokens",
         headers=HEADERS,
-        json={"name": "member without ceiling", "role": "member", "scopes": ["brain:read"]},
+        json={
+            "name": "member without ceiling",
+            "role": "member",
+            "scopes": ["brain:read", "turns:execute"],
+        },
     )
     assert created.status_code == 201, created.text
     assert created.json()["max_sensitivity"] is None
