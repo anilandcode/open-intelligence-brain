@@ -37,6 +37,7 @@ from .chat_imports import (
     MAX_UPLOAD_BYTES,
     ImportedConversation,
     ImportFormatError,
+    UnreadableConversation,
     conversation_sources,
     conversation_title,
     read_export,
@@ -1112,7 +1113,9 @@ def search_source_text(
     return [hit.__dict__ for hit in search_sources(db, ReadScope.of(access), q, limit=limit)]
 
 
-async def read_chat_export_upload(file: UploadFile) -> tuple[str, list[ImportedConversation]]:
+async def read_chat_export_upload(
+    file: UploadFile,
+) -> tuple[str, list[ImportedConversation], list[UnreadableConversation]]:
     raw = bytearray()
     while chunk := await file.read(64 * 1024):
         if len(raw) + len(chunk) > MAX_UPLOAD_BYTES:
@@ -1139,18 +1142,29 @@ def chat_preview_row(
     }
 
 
+def unreadable_chat_row(conversation: UnreadableConversation) -> dict[str, str | None]:
+    return {
+        "external_id": conversation.external_id,
+        "title": conversation.title,
+        "reason": conversation.reason,
+    }
+
+
 @app.post("/api/v1/import/chats/preview")
 async def preview_chat_import(
     file: UploadFile = File(...),
     access: WorkspaceAccess = Depends(resolve_access),
 ):
     require_scope(access, "sources:write")
-    provider, conversations = await read_chat_export_upload(file)
+    provider, conversations, unreadable = await read_chat_export_upload(file)
+    if not conversations:
+        raise HTTPException(status_code=400, detail="No readable conversations in this export.")
     return {
         "provider": provider,
         "conversations": [
             chat_preview_row(conversation, provider) for conversation in conversations
         ],
+        "unreadable": [unreadable_chat_row(conversation) for conversation in unreadable],
         "total": len(conversations),
     }
 
@@ -1170,15 +1184,24 @@ async def import_chats(
         raise HTTPException(
             status_code=422, detail="Sensitivity must be private, internal, or public."
         )
-    provider, conversations = await read_chat_export_upload(file)
+    provider, conversations, unreadable = await read_chat_export_upload(file)
+    if not conversations:
+        raise HTTPException(status_code=400, detail="No readable conversations in this export.")
 
     if all:
-        if len(conversations) > 500:
+        if len(conversations) + len(unreadable) > 500:
             raise HTTPException(
                 status_code=400, detail="A chat import is limited to 500 conversations."
             )
         selected = conversations
-        skipped: list[dict[str, str]] = []
+        skipped: list[dict[str, str | None]] = [
+            {
+                "external_id": conversation.external_id,
+                "title": conversation.title,
+                "reason": "unreadable",
+            }
+            for conversation in unreadable
+        ]
     else:
         if conversation_ids is None:
             raise HTTPException(
@@ -1202,12 +1225,24 @@ async def import_chats(
                 status_code=400, detail="A chat import is limited to 500 conversations."
             )
         by_id = {conversation.external_id: conversation for conversation in conversations}
+        unreadable_by_id = {
+            conversation.external_id: conversation
+            for conversation in unreadable
+            if conversation.external_id is not None
+        }
         selected = []
         skipped = []
         for external_id in requested_ids:
             conversation = by_id.get(external_id)
             if conversation is None:
-                skipped.append({"external_id": external_id, "title": "", "reason": "not in file"})
+                unreadable_conversation = unreadable_by_id.get(external_id)
+                skipped.append(
+                    {
+                        "external_id": external_id,
+                        "title": (unreadable_conversation.title if unreadable_conversation else ""),
+                        "reason": ("unreadable" if unreadable_conversation else "not in file"),
+                    }
+                )
             else:
                 selected.append(conversation)
 

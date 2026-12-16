@@ -26,6 +26,12 @@ openbrain import-chats conversations.zip --select CONVERSATION_ID
 openbrain import-chats conversations.zip --all
 ```
 
+Malformed conversations are listed separately as unreadable, with a short
+reason and any available ID and title; message text is never included in that
+diagnostic. Imports skip unreadable conversations only when selected (or when
+using `--all`). If the export contains no readable conversations, the request
+is rejected.
+
 By default, only your own (`user`/`human`) turns are imported. Assistant
 responses are model-generated text, not necessarily your knowledge, so they
 are excluded unless you explicitly opt in:

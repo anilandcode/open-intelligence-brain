@@ -32,6 +32,19 @@ class ImportedConversation:
     turns: list[tuple[str, str]]
 
 
+@dataclass
+class UnreadableConversation:
+    external_id: str | None
+    title: str
+    reason: str
+
+
+class _ConversationReadError(ValueError):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _json_bytes(raw: bytes) -> bytes:
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ImportFormatError("Chat export exceeds the 50 MB upload limit.")
@@ -100,28 +113,30 @@ def _created_at(value: Any) -> datetime | None:
 def _conversation_id(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value
-    raise ImportFormatError("A conversation is missing its external identifier.")
+    raise _ConversationReadError("missing conversation id")
 
 
 def _chatgpt_turns(item: dict[str, Any]) -> list[tuple[str, str]]:
     mapping = item.get("mapping")
     if not isinstance(mapping, dict):
-        raise ImportFormatError("ChatGPT conversation has an invalid message mapping.")
+        raise _ConversationReadError("unreadable message mapping")
 
     current = item.get("current_node")
+    if current is None and mapping:
+        raise _ConversationReadError("unreadable message branch")
     path: list[dict[str, Any]] = []
     seen: set[str] = set()
     while current is not None:
         if not isinstance(current, str) or current not in mapping or current in seen:
-            raise ImportFormatError("ChatGPT conversation has an invalid active message branch.")
+            raise _ConversationReadError("unreadable message branch")
         seen.add(current)
         node = mapping[current]
         if not isinstance(node, dict):
-            raise ImportFormatError("ChatGPT conversation has an invalid message mapping.")
+            raise _ConversationReadError("unreadable message mapping")
         path.append(node)
         parent = node.get("parent")
         if parent is not None and not isinstance(parent, str):
-            raise ImportFormatError("ChatGPT conversation has an invalid active message branch.")
+            raise _ConversationReadError("unreadable message branch")
         current = parent
 
     turns: list[tuple[str, str]] = []
@@ -131,7 +146,7 @@ def _chatgpt_turns(item: dict[str, Any]) -> list[tuple[str, str]]:
             continue
         author = message.get("author")
         role = author.get("role") if isinstance(author, dict) else None
-        if role not in {"user", "assistant"}:
+        if not isinstance(role, str) or role not in {"user", "assistant"}:
             continue
         content = message.get("content")
         if not isinstance(content, dict) or content.get("content_type") != "text":
@@ -151,14 +166,18 @@ def _chatgpt_turns(item: dict[str, Any]) -> list[tuple[str, str]]:
 def _claude_turns(item: dict[str, Any]) -> list[tuple[str, str]]:
     messages = item.get("chat_messages")
     if not isinstance(messages, list):
-        raise ImportFormatError("Claude conversation has an invalid message list.")
+        raise _ConversationReadError("unreadable message list")
 
     turns: list[tuple[str, str]] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
         sender = message.get("sender")
-        role = {"human": "user", "assistant": "assistant"}.get(sender)
+        role = (
+            {"human": "user", "assistant": "assistant"}.get(sender)
+            if isinstance(sender, str)
+            else None
+        )
         if role is None:
             continue
         content = message.get("content")
@@ -179,8 +198,29 @@ def _claude_turns(item: dict[str, Any]) -> list[tuple[str, str]]:
     return turns
 
 
-def read_export(raw: bytes) -> tuple[str, list[ImportedConversation]]:
-    """Read a supported ChatGPT or Claude JSON/ZIP export without echoing content."""
+def _unreadable_conversation(item: Any, provider: str, reason: str) -> UnreadableConversation:
+    if not isinstance(item, dict):
+        return UnreadableConversation(None, "", reason)
+
+    if provider == "chatgpt":
+        external_id = item.get("id") or item.get("conversation_id")
+        title = item.get("title")
+    else:
+        external_id = item.get("uuid")
+        title = item.get("name")
+    if not isinstance(external_id, str) or not external_id.strip():
+        external_id = None
+    if not isinstance(title, str):
+        title = ""
+    else:
+        title = re.sub(r"\s+", " ", "".join(ch for ch in title if ch.isprintable())).strip()
+    return UnreadableConversation(external_id, title[:240], reason)
+
+
+def read_export(
+    raw: bytes,
+) -> tuple[str, list[ImportedConversation], list[UnreadableConversation]]:
+    """Read a supported export and report unreadable conversations without content."""
     if not isinstance(raw, bytes):
         raise TypeError("Chat export must be bytes.")
     encoded = _json_bytes(raw)
@@ -200,19 +240,25 @@ def read_export(raw: bytes) -> tuple[str, list[ImportedConversation]]:
 
     provider = "chatgpt" if chatgpt else "claude"
     parsed: list[ImportedConversation] = []
+    unreadable: list[UnreadableConversation] = []
     for item in items:
         if not isinstance(item, dict):
+            unreadable.append(_unreadable_conversation(item, provider, "unreadable conversation"))
             continue
-        if provider == "chatgpt":
-            external_id = _conversation_id(item.get("id") or item.get("conversation_id"))
-            title = item.get("title")
-            created = _created_at(item.get("create_time"))
-            turns = _chatgpt_turns(item)
-        else:
-            external_id = _conversation_id(item.get("uuid"))
-            title = item.get("name")
-            created = _created_at(item.get("created_at"))
-            turns = _claude_turns(item)
+        try:
+            if provider == "chatgpt":
+                external_id = _conversation_id(item.get("id") or item.get("conversation_id"))
+                title = item.get("title")
+                created = _created_at(item.get("create_time"))
+                turns = _chatgpt_turns(item)
+            else:
+                external_id = _conversation_id(item.get("uuid"))
+                title = item.get("name")
+                created = _created_at(item.get("created_at"))
+                turns = _claude_turns(item)
+        except _ConversationReadError as exc:
+            unreadable.append(_unreadable_conversation(item, provider, exc.reason))
+            continue
         parsed.append(
             ImportedConversation(
                 external_id=external_id,
@@ -221,7 +267,7 @@ def read_export(raw: bytes) -> tuple[str, list[ImportedConversation]]:
                 turns=turns,
             )
         )
-    return provider, parsed
+    return provider, parsed, unreadable
 
 
 def _bounded_turn_lines(label: str, text: str) -> list[str]:

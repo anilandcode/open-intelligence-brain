@@ -43,10 +43,28 @@ def _zip_bytes(member: str, content: bytes, extra: dict[str, bytes] | None = Non
     return output.getvalue()
 
 
+def _chatgpt_item(external_id: str, title: str, text: str) -> dict:
+    return {
+        "id": external_id,
+        "title": title,
+        "current_node": "message",
+        "mapping": {
+            "message": {
+                "parent": None,
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {"content_type": "text", "parts": [text]},
+                },
+            }
+        },
+    }
+
+
 def test_chatgpt_walks_only_the_visible_branch_and_filters_hidden_and_nontext_messages():
-    provider, conversations = read_export(_fixture_bytes("chatgpt_export.json"))
+    provider, conversations, unreadable = read_export(_fixture_bytes("chatgpt_export.json"))
 
     assert provider == "chatgpt"
+    assert unreadable == []
     assert len(conversations) == 1
     conversation = conversations[0]
     assert conversation.external_id == "chatgpt-conversation-1"
@@ -71,9 +89,10 @@ def test_chatgpt_walks_only_the_visible_branch_and_filters_hidden_and_nontext_me
 
 
 def test_claude_prefers_text_blocks_and_falls_back_to_text_field():
-    provider, conversations = read_export(_fixture_bytes("claude_export.json"))
+    provider, conversations, unreadable = read_export(_fixture_bytes("claude_export.json"))
 
     assert provider == "claude"
+    assert unreadable == []
     assert conversations[0].external_id == "claude-conversation-1"
     assert conversations[0].created_at == datetime(2024, 3, 9, 15, 20, tzinfo=UTC)
     assert conversations[0].turns == [
@@ -83,8 +102,46 @@ def test_claude_prefers_text_blocks_and_falls_back_to_text_field():
     ]
 
 
+def test_read_export_collects_malformed_chatgpt_conversations_separately():
+    missing_id = _chatgpt_item("", "Missing ID", "This message must not be imported.")
+    missing_id.pop("id")
+    bad_mapping = _chatgpt_item("bad-mapping", "Bad mapping", "Hidden body from bad mapping.")
+    bad_mapping["mapping"] = []
+    cyclic_branch = {
+        "id": "cyclic",
+        "title": "Cyclic branch",
+        "current_node": "first",
+        "mapping": {
+            "first": {"parent": "second"},
+            "second": {"parent": "first"},
+        },
+    }
+    missing_current = _chatgpt_item(
+        "missing-current", "Missing current node", "This message must be skipped."
+    )
+    missing_current.pop("current_node")
+    export = [
+        _chatgpt_item("good", "Readable", "This readable conversation is long enough."),
+        missing_id,
+        bad_mapping,
+        cyclic_branch,
+        missing_current,
+    ]
+
+    provider, conversations, unreadable = read_export(json.dumps(export).encode())
+
+    assert provider == "chatgpt"
+    assert [conversation.external_id for conversation in conversations] == ["good"]
+    assert [(item.external_id, item.title, item.reason) for item in unreadable] == [
+        (None, "Missing ID", "missing conversation id"),
+        ("bad-mapping", "Bad mapping", "unreadable message mapping"),
+        ("cyclic", "Cyclic branch", "unreadable message branch"),
+        ("missing-current", "Missing current node", "unreadable message branch"),
+    ]
+
+
 def test_zip_reads_nested_conversations_json_only():
-    provider, conversations = read_export(
+    provider, conversations, unreadable = read_export(
         _zip_bytes(
             "account/export/conversations.json",
             _fixture_bytes("chatgpt_export.json"),
@@ -93,6 +150,7 @@ def test_zip_reads_nested_conversations_json_only():
     )
 
     assert provider == "chatgpt"
+    assert unreadable == []
     assert conversations[0].external_id == "chatgpt-conversation-1"
 
 
@@ -173,7 +231,7 @@ def test_unknown_format_error_does_not_echo_export_content():
 
 
 def test_conversation_sources_default_to_user_turns_and_keep_transcript_speakers():
-    _, conversations = read_export(_fixture_bytes("claude_export.json"))
+    _, conversations, _ = read_export(_fixture_bytes("claude_export.json"))
 
     sources = conversation_sources(conversations[0], "claude")
 
@@ -265,6 +323,147 @@ def _chat_file(name: str = "claude_export.json") -> dict[str, tuple[str, bytes, 
     return {"file": (name, _fixture_bytes(name), "application/json")}
 
 
+@pytest.mark.parametrize("provider", ["chatgpt", "claude"])
+def test_mixed_export_previews_and_imports_readable_conversations_only(
+    client: TestClient, headers, provider: str
+):
+    broken_id = f"broken-{provider}"
+    broken_title = f"Broken {provider.title()} conversation"
+    secret = f"{provider.upper()}_BROKEN_MESSAGE_BODY_DO_NOT_ECHO"
+    if provider == "chatgpt":
+        export = [
+            _chatgpt_item(
+                "good-chatgpt",
+                "Readable ChatGPT conversation",
+                "This readable conversation is long enough.",
+            ),
+            {
+                "id": broken_id,
+                "title": broken_title,
+                "current_node": "missing-node",
+                "mapping": {
+                    "detached": {
+                        "parent": None,
+                        "message": {
+                            "author": {"role": "user"},
+                            "content": {"content_type": "text", "parts": [secret]},
+                        },
+                    }
+                },
+            },
+        ]
+        expected_reason = "unreadable message branch"
+        good_id = "good-chatgpt"
+    else:
+        export = [
+            {
+                "uuid": "good-claude",
+                "name": "Readable Claude conversation",
+                "chat_messages": [
+                    {"sender": "human", "text": "This readable conversation is long enough."}
+                ],
+            },
+            {
+                "uuid": broken_id,
+                "name": broken_title,
+                "chat_messages": secret,
+            },
+        ]
+        expected_reason = "unreadable message list"
+        good_id = "good-claude"
+    raw = json.dumps(export).encode()
+
+    preview = client.post(
+        "/api/v1/import/chats/preview",
+        headers=headers,
+        files={"file": ("mixed.json", raw, "application/json")},
+    )
+
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["total"] == 1
+    assert [item["external_id"] for item in preview_body["conversations"]] == [good_id]
+    assert preview_body["unreadable"] == [
+        {
+            "external_id": broken_id,
+            "title": broken_title,
+            "reason": expected_reason,
+        }
+    ]
+    assert secret not in preview.text
+
+    imported = client.post(
+        "/api/v1/import/chats",
+        headers=headers,
+        files={"file": ("mixed.json", raw, "application/json")},
+        data={"all": "true"},
+    )
+
+    assert imported.status_code == 200, imported.text
+    assert len(imported.json()["created"]) == 1
+    assert imported.json()["skipped"] == [
+        {"external_id": broken_id, "title": broken_title, "reason": "unreadable"}
+    ]
+    assert secret not in imported.text
+
+    selected_unreadable = client.post(
+        "/api/v1/import/chats",
+        headers=headers,
+        files={"file": ("mixed.json", raw, "application/json")},
+        data={"conversation_ids": json.dumps([broken_id])},
+    )
+    assert selected_unreadable.status_code == 200, selected_unreadable.text
+    assert selected_unreadable.json()["created"] == []
+    assert selected_unreadable.json()["skipped"] == [
+        {"external_id": broken_id, "title": broken_title, "reason": "unreadable"}
+    ]
+    assert secret not in selected_unreadable.text
+
+
+@pytest.mark.parametrize("provider", ["chatgpt", "claude"])
+@pytest.mark.parametrize("path", ["/api/v1/import/chats/preview", "/api/v1/import/chats"])
+def test_all_unreadable_export_returns_400_without_message_content(
+    client: TestClient, headers, provider: str, path: str
+):
+    secret = f"{provider.upper()}_ALL_BROKEN_MESSAGE_DO_NOT_ECHO"
+    if provider == "chatgpt":
+        export = [
+            {
+                "id": "broken-chatgpt",
+                "title": "Broken ChatGPT conversation",
+                "current_node": "absent",
+                "mapping": {
+                    "detached": {
+                        "parent": None,
+                        "message": {
+                            "author": {"role": "user"},
+                            "content": {"content_type": "text", "parts": [secret]},
+                        },
+                    }
+                },
+            }
+        ]
+    else:
+        export = [
+            {
+                "uuid": "broken-claude",
+                "name": "Broken Claude conversation",
+                "chat_messages": secret,
+            }
+        ]
+
+    response = client.post(
+        path,
+        headers=headers,
+        files={"file": ("all-broken.json", json.dumps(export).encode(), "application/json")},
+        data={"all": "true"} if path == "/api/v1/import/chats" else {},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "No readable conversations in this export."
+    assert secret not in response.text
+
+
 def test_preview_reports_conversations_without_creating_sources(client: TestClient, headers):
     response = client.post(
         "/api/v1/import/chats/preview",
@@ -276,6 +475,7 @@ def test_preview_reports_conversations_without_creating_sources(client: TestClie
     body = response.json()
     assert body["provider"] == "claude"
     assert body["total"] == 1
+    assert body["unreadable"] == []
     assert body["conversations"][0]["external_id"] == "claude-conversation-1"
     assert body["conversations"][0]["user_turns"] == 1
     assert body["conversations"][0]["assistant_turns"] == 2
@@ -444,7 +644,7 @@ def test_import_all_rejects_more_than_500_conversations(client: TestClient, head
     monkeypatch.setattr(
         brain_main,
         "read_export",
-        lambda _raw: ("claude", [conversation] * 501),
+        lambda _raw: ("claude", [conversation] * 501, []),
     )
     response = client.post(
         "/api/v1/import/chats",
