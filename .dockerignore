@@ -11,6 +11,7 @@
 node_modules/
 **/node_modules/
 web/dist/
+/api/brain/_console/
 web/*.tsbuildinfo
 data/
 **/*.db

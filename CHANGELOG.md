@@ -3,12 +3,14 @@
 ## Unreleased
 
 - **ChatGPT and Claude chat imports**: Preview or import selected provider exports as private transcript sources and review proposals through `openbrain import-chats`; assistant turns are excluded by default, duplicate source content is skipped, and imports never auto-approve.
+- **Personal install**: Build an installable wheel with `make wheel`; `open-brain serve` runs a private, offline-capable local Brain with a bundled console and generated owner token.
+- **Backup passphrase transport**: Passphrase exports use a Unicode-safe JSON body on `POST /api/v1/export`; `GET /api/v1/export` retains the `X-Brain-Encryption-Passphrase` header for ASCII/Latin-1 values. Requests using a `passphrase` query parameter are rejected with HTTP 400.
 - **Workspace transfer**: `POST /api/v1/transfer/preview` and `POST /api/v1/transfer` import a backup (plain or encrypted) from another workspace into a new, empty one. An owner or admin must confirm the empty target and type back the source workspace id. Every row gets a fresh id and every reference is rewritten, so source excerpts, proposal evidence and knowledge revision history stay linked while the source workspace can stay on the same deployment. Grants, API keys, members, sessions, connections and audit actor ids are dropped and listed in the preview; no credential is created. `POST /api/v1/restore` still refuses a backup from another workspace.
 
 ## 2.4.0 — Schema v4 Encrypted Backups & Ecosystem Ingestion (GitHub + Slack)
 
 - **Schema Version 4 Backups**: Backups now preserve all bi-temporal fields (`valid_from`, `valid_to`, `superseded_by`) and proposal conflict radar metadata (`conflict_with_id`, `conflict_note`).
-- **Passphrase-Encrypted Backups**: Optional authenticated Fernet encryption (AES-128-CBC + HMAC-SHA256), with keys derived using PBKDF2-HMAC-SHA256 (100,000 iterations and a random 16-byte salt). Available via `GET /api/v1/export?passphrase=...` and `POST /api/v1/restore`.
+- **Passphrase-Encrypted Backups**: Optional authenticated Fernet encryption (AES-128-CBC + HMAC-SHA256), with keys derived using PBKDF2-HMAC-SHA256 (100,000 iterations and a random 16-byte salt). Available via `POST /api/v1/export` with a JSON passphrase body or `GET /api/v1/export` with the `X-Brain-Encryption-Passphrase` header and `POST /api/v1/restore`.
 - **Backward-Compatible Disaster Recovery**: Full backward compatibility for Schema Version 3 backups.
 - **GitHub Content Connector**: Fetches issues, pull requests, comments, and repository markdown files via `POST /api/v1/connectors/github/ingest`.
 - **Slack Content Connector**: Ingests channel conversation history and message threads via `POST /api/v1/connectors/slack/ingest`.
