@@ -1,0 +1,41 @@
+[
+  {
+    "uuid": "claude-conversation-1",
+    "name": "Project notes",
+    "created_at": "2024-03-09T15:20:00Z",
+    "chat_messages": [
+      {
+        "sender": "human",
+        "text": "Fallback human text.",
+        "content": [
+          {"type": "text", "text": "We agreed to keep the project local."},
+          {"type": "image", "text": "IGNORE_IMAGE_TEXT"}
+        ],
+        "created_at": "2024-03-09T15:20:01Z"
+      },
+      {
+        "sender": "assistant",
+        "text": "Fallback assistant response.",
+        "content": [
+          {"type": "text", "text": "The local design protects customer data."},
+          {"type": "text", "text": "The team can work offline."}
+        ],
+        "created_at": "2024-03-09T15:20:02Z"
+      },
+      {
+        "sender": "assistant",
+        "text": "The fallback preserves this assistant turn.",
+        "content": [
+          {"type": "text", "text": " "},
+          {"type": "image", "text": "IGNORE_NON_TEXT"}
+        ],
+        "created_at": "2024-03-09T15:20:03Z"
+      },
+      {
+        "sender": "system",
+        "text": "SYSTEM_SECRET",
+        "content": [{"type": "text", "text": "SYSTEM_SECRET"}]
+      }
+    ]
+  }
+]

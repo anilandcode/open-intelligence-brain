@@ -101,7 +101,7 @@ const titleMap: Record<View, { title: string; description: string }> = {
     title: "Playground",
     description: "Ask a question across approved knowledge and inspect the original evidence behind the response.",
   },
-  import: { title: "Import", description: "Add original material to your Brain. Text capture is available now." },
+  import: { title: "Import", description: "Capture original text or import ChatGPT and Claude conversations as reviewable proposals." },
   workspaces: { title: "Workspaces", description: "Browse spaces for different teams and projects." },
   "working-memory": { title: "Working Memory", description: "Agents' expiring notes, and a search through source text nobody has reviewed yet." },
   graph: { title: "Brain Graph", description: "Explore the relationships between evidence, proposals, memory, and approved knowledge." },
@@ -829,6 +829,9 @@ export default function App() {
           onRestored={async () => {
             setShowBackup(false);
             setNotice("Workspace restored from backup.");
+            await refresh();
+          }}
+          onTransferred={async () => {
             await refresh();
           }}
         />

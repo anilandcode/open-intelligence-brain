@@ -154,6 +154,9 @@ if pending:
     print(f"Approved {res['approved']} proposals.")
 ```
 
+For ChatGPT and Claude export imports, see
+[Import ChatGPT and Claude conversations](docs/import-chats.md).
+
 ### TypeScript SDK (`@openbrain/sdk`)
 
 Install the TypeScript client:

@@ -284,6 +284,73 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_import_chats(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    try:
+        if args.all or args.conversation_ids:
+            result = client.import_chats(
+                args.file,
+                conversation_ids=args.conversation_ids,
+                all=args.all,
+                include_assistant=args.include_assistant,
+                sensitivity=args.sensitivity,
+            )
+            if args.json:
+                print(json.dumps(result, indent=2))
+                return 0
+            print(
+                f"{green('✔ Chat import complete:')} "
+                f"{len(result.get('created', []))} source part(s) created, "
+                f"{len(result.get('skipped', []))} skipped."
+            )
+            for source in result.get("created", []):
+                print(
+                    f"  {cyan(source.get('source_id', ''))} — "
+                    f"{_safe_chat_label(source.get('title', ''))} "
+                    f"({source.get('proposals', 0)} proposals)"
+                )
+            for skipped in result.get("skipped", []):
+                print(
+                    f"  {yellow('Skipped')} "
+                    f"{_safe_chat_label(skipped.get('external_id', ''))}: "
+                    f"{skipped.get('reason', '')}"
+                )
+            return 0
+
+        preview = client.preview_chat_import(args.file)
+        if args.json:
+            print(json.dumps(preview, indent=2))
+            return 0
+        print(f"{bold('Chat export preview')} — {preview.get('provider', 'unknown')}")
+        print("ID | TITLE | CREATED | USER TURNS | ASSISTANT TURNS | CHARS")
+        for row in preview.get("conversations", []):
+            values = [
+                row.get("external_id", ""),
+                row.get("title", ""),
+                row.get("created_at") or "",
+                row.get("user_turns", 0),
+                row.get("assistant_turns", 0),
+                row.get("chars", 0),
+            ]
+            safe = [_safe_chat_label(value) for value in values]
+            print(" | ".join(safe))
+        print(
+            f"\n{preview.get('total', 0)} conversation(s) found. "
+            "Nothing was imported. Rerun with --select ID or --all."
+        )
+        return 0
+    except (BrainError, OSError) as exc:
+        print(f"{red('Chat import failed')}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _safe_chat_label(value: Any) -> str:
+    printable = "".join(
+        character for character in str(value) if character.isprintable()
+    )
+    return " ".join(printable.split())
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     client = get_client(args)
 
@@ -649,6 +716,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sensitivity ceiling (public, internal, restricted)",
     )
     p_ingest.set_defaults(func=cmd_ingest)
+
+    p_import_chats = sub.add_parser(
+        "import-chats",
+        parents=[common],
+        help="Preview or import ChatGPT and Claude conversation exports",
+    )
+    p_import_chats.add_argument("file", help="ChatGPT or Claude JSON/ZIP export")
+    selection = p_import_chats.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--all", action="store_true", help="Import every conversation"
+    )
+    selection.add_argument(
+        "--select",
+        nargs="+",
+        dest="conversation_ids",
+        metavar="ID",
+        help="Import the listed conversation IDs",
+    )
+    p_import_chats.add_argument(
+        "--include-assistant",
+        action="store_true",
+        help="Include assistant text as attributed transcript turns",
+    )
+    p_import_chats.add_argument(
+        "--sensitivity",
+        choices=("private", "internal", "public"),
+        default="private",
+        help="Source sensitivity (default: private)",
+    )
+    p_import_chats.set_defaults(func=cmd_import_chats)
 
     # review
     p_review = sub.add_parser(

@@ -531,6 +531,12 @@ export function createDemoClient(): BrainClient {
       embedded: knowledge.length,
       fts_synced: knowledge.length,
     }),
+    previewChatImport: async () => {
+      throw new Error("Chat import is available in the live workspace only.");
+    },
+    importChats: async () => {
+      throw new Error("Chat import is available in the live workspace only.");
+    },
     exportWorkspace: async () => ({
       blob: new Blob([JSON.stringify({ schema_version: 4, demo: true })], { type: "application/json" }),
       filename: `brain-demo-export-${new Date().toISOString().slice(0, 10)}.json`,
@@ -543,6 +549,12 @@ export function createDemoClient(): BrainClient {
     }),
     restoreWorkspace: async () => {
       throw new Error("Restore is not available in the sample workspace.");
+    },
+    previewTransfer: async () => {
+      throw new Error("Workspace transfer is not available in the sample workspace.");
+    },
+    transfer: async () => {
+      throw new Error("Workspace transfer is not available in the sample workspace.");
     },
     interviews: async()=>copy(interviews), interview: async key=>copy(find(interviews,key)),
     mcpConnections: async()=>copy(connections),

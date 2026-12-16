@@ -340,6 +340,7 @@ def add_source_version(
     change_note: str,
     *,
     create_proposals: bool = True,
+    allow_auto_approval: bool = True,
     actor: WorkspaceAccess | None = None,
 ) -> SourceVersion:
     if source.kind == "transcript":
@@ -548,7 +549,8 @@ def add_source_version(
             )
         )
         db.flush()
-        evaluate_auto_approval(db, source.workspace_id, source, proposal, actor=actor)
+        if allow_auto_approval:
+            evaluate_auto_approval(db, source.workspace_id, source, proposal, actor=actor)
     intake = f"{len(selected)} proposed" + (" by model" if claims is not None else "")
     for count, label in (
         (skipped_unchanged, "unchanged"),
@@ -570,7 +572,12 @@ def add_source_version(
 
 
 def create_source_with_proposals(
-    db: Session, payload: SourceCreate, workspace_id: str, actor: WorkspaceAccess | None = None
+    db: Session,
+    payload: SourceCreate,
+    workspace_id: str,
+    actor: WorkspaceAccess | None = None,
+    *,
+    allow_auto_approval: bool = True,
 ) -> Source:
     data = payload.model_dump()
     if payload.kind == "transcript":
@@ -578,7 +585,14 @@ def create_source_with_proposals(
     source = Source(id=new_id("src"), workspace_id=workspace_id, **data)
     db.add(source)
     db.flush()
-    add_source_version(db, source, source.content, "Initial capture", actor=actor)
+    add_source_version(
+        db,
+        source,
+        source.content,
+        "Initial capture",
+        allow_auto_approval=allow_auto_approval,
+        actor=actor,
+    )
     audit(
         db,
         workspace_id,

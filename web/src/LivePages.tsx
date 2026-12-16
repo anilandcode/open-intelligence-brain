@@ -1,7 +1,7 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUpDown, ArrowUp, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Maximize2, MessageSquareText, Mic2, Network, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
-import type { ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction } from "./api";
+import type { ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, dateInput, fromDateInput, shortDate } from "./dates";
@@ -2226,19 +2226,238 @@ export function CaptureDialog({ onClose, onCreated, onError }: { onClose: () => 
   );
 }
 
+function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }) {
+  const client = useBrainClient();
+  const [backup, setBackup] = useState<unknown>(null);
+  const [fileName, setFileName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [preview, setPreview] = useState<TransferPreview | null>(null);
+  const [result, setResult] = useState<TransferPreview | null>(null);
+  const [confirmation, setConfirmation] = useState("");
+  const [previewing, setPreviewing] = useState(false);
+  const [transferring, setTransferring] = useState(false);
+  const [error, setError] = useState("");
+
+  function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setBackup(null);
+    setPreview(null);
+    setResult(null);
+    setConfirmation("");
+    setPassphrase("");
+    setError("");
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        setBackup(JSON.parse(String(reader.result)));
+      } catch {
+        setError("Select a valid JSON or .oib backup file.");
+      }
+    };
+    reader.onerror = () => setError("Could not read the selected backup file.");
+    reader.readAsText(file);
+  }
+
+  async function handlePreview() {
+    if (backup === null) return;
+    setPreviewing(true);
+    setError("");
+    setResult(null);
+    try {
+      const response = await client.previewTransfer(backup, passphrase || undefined);
+      setPreview(response);
+      setConfirmation("");
+      if (!response.valid) {
+        setError(response.blockers?.join("; ") || "This backup cannot be transferred.");
+        setPassphrase("");
+      }
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error ? requestError.message : "Transfer preview failed.",
+      );
+      setPassphrase("");
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function handleTransfer() {
+    const sourceWorkspaceId = preview?.source_workspace_id;
+    if (
+      backup === null ||
+      !preview?.valid ||
+      !sourceWorkspaceId ||
+      confirmation !== sourceWorkspaceId
+    ) {
+      return;
+    }
+    setTransferring(true);
+    setError("");
+    try {
+      const response = await client.transfer(
+        backup,
+        passphrase || undefined,
+        sourceWorkspaceId,
+      );
+      setResult(response);
+      setPreview(response);
+      setPassphrase("");
+      await onTransferred();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Transfer failed.");
+    } finally {
+      setTransferring(false);
+      setPassphrase("");
+    }
+  }
+
+  const needsEmptyWorkspace =
+    preview?.blockers?.some((blocker) => blocker.toLowerCase().includes("empty workspace")) ??
+    error.toLowerCase().includes("empty workspace");
+  const displayPreview = result ?? preview;
+
+  return (
+    <div className="transfer-panel">
+      <p>
+        Move a backup from another Brain into this empty workspace. Only owners and admins can
+        transfer; credentials, members, grants, and sessions are left behind.
+      </p>
+      <div className="form-field">
+        <label htmlFor="transfer-file">Select Backup File (.oib or .json)</label>
+        <input
+          id="transfer-file"
+          type="file"
+          accept=".oib,.json,application/json"
+          onChange={handleFileChange}
+        />
+        {fileName && <span className="field-help">Selected: {fileName}</span>}
+      </div>
+      <div className="form-field">
+        <label htmlFor="transfer-passphrase">Passphrase (if the backup is encrypted)</label>
+        <input
+          id="transfer-passphrase"
+          type="password"
+          autoComplete="off"
+          value={passphrase}
+          onChange={(event) => setPassphrase(event.currentTarget.value)}
+        />
+        <span className="field-help">The passphrase is sent only in the request body.</span>
+      </div>
+      {error && <p role="alert" className="inline-error">{error}</p>}
+      {needsEmptyWorkspace && (
+        <p className="field-help">
+          Create a new empty workspace first, then select it and preview this transfer again.
+        </p>
+      )}
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={previewing || transferring || backup === null}
+        onClick={handlePreview}
+      >
+        {previewing ? "Previewing…" : "Preview transfer"}
+      </button>
+
+      {displayPreview && (
+        <section className="transfer-preview" aria-label="Transfer preview">
+          <h3>{result ? "Transfer complete" : "Backup preview"}</h3>
+          <p>
+            Source workspace:{" "}
+            <code>{displayPreview.source_workspace_id ?? "Not available"}</code>
+          </p>
+          <p>
+            Schema v{displayPreview.schema_version} · {displayPreview.valid ? "Ready to transfer" : "Blocked"}
+            {" · "}Target {displayPreview.empty_workspace ? "is empty" : "is not empty"}
+          </p>
+          <h4>{result ? "Transferred counts" : "Backup counts"}</h4>
+          <dl className="transfer-counts">
+            {Object.entries(displayPreview.counts).map(([name, count]) => (
+              <div key={name}>
+                <dt>{name.replaceAll("_", " ")}</dt>
+                <dd>{count}</dd>
+              </div>
+            ))}
+          </dl>
+          {!result && (
+            <>
+              <h4>Left behind</h4>
+              {displayPreview.dropped.length ? (
+                <ul className="transfer-dropped">
+                  {displayPreview.dropped.map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              ) : (
+                <p>Nothing is left behind.</p>
+              )}
+              {displayPreview.blockers?.length ? (
+                <ul className="transfer-blockers">
+                  {displayPreview.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
+                </ul>
+              ) : null}
+              {displayPreview.valid && displayPreview.source_workspace_id && (
+                <div className="form-field">
+                  <label htmlFor="transfer-confirmation">
+                    Type the source workspace ID to confirm
+                  </label>
+                  <input
+                    id="transfer-confirmation"
+                    value={confirmation}
+                    onChange={(event) => setConfirmation(event.currentTarget.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+            </>
+          )}
+          {result && (
+            <p role="status">
+              {result.remapped_ids} records received new IDs. Source excerpts and review history
+              were preserved.
+            </p>
+          )}
+          {needsEmptyWorkspace && (
+            <p className="field-help">
+              Create a new empty workspace first, then select it and preview this transfer again.
+            </p>
+          )}
+        </section>
+      )}
+
+      {preview && !result && (
+        <button
+          type="button"
+          className="primary-button"
+          disabled={
+            transferring ||
+            !preview.valid ||
+            !preview.source_workspace_id ||
+            confirmation !== preview.source_workspace_id
+          }
+          onClick={handleTransfer}
+        >
+          {transferring ? "Moving Brain…" : "Move a Brain here"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ExportRestoreDialog({
   onClose,
   onNotice,
   onError,
   onRestored,
+  onTransferred,
 }: {
   onClose: () => void;
   onNotice: (value: string) => void;
   onError: (value: string) => void;
   onRestored: () => Promise<void>;
+  onTransferred: () => Promise<void>;
 }) {
   const client = useBrainClient();
-  const [tab, setTab] = useState<"export" | "restore">("export");
+  const [tab, setTab] = useState<"export" | "restore" | "transfer">("export");
   const [passphrase, setPassphrase] = useState("");
   const [exporting, setExporting] = useState(false);
   const [restorePassphrase, setRestorePassphrase] = useState("");
@@ -2336,7 +2555,7 @@ export function ExportRestoreDialog({
         <div>
           <span className="eyebrow">Workspace Persistence</span>
           <h1 id="backup-title">Backup & Restore</h1>
-          <p>Export portable snapshots or restore into an empty workspace.</p>
+          <p>Export portable snapshots, restore, or move a Brain into this workspace.</p>
         </div>
         <button className="ghost-icon" type="button" onClick={onClose} aria-label="Close dialog">
           <X size={20} />
@@ -2359,6 +2578,14 @@ export function ExportRestoreDialog({
           onClick={() => setTab("restore")}
         >
           Restore
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "transfer"}
+          className={tab === "transfer" ? "active" : ""}
+          onClick={() => setTab("transfer")}
+        >
+          Move a Brain here
         </button>
       </div>
 
@@ -2399,7 +2626,7 @@ export function ExportRestoreDialog({
             </button>
           </footer>
         </div>
-      ) : (
+      ) : tab === "restore" ? (
         <div style={{ display: "grid", gap: "1rem" }}>
           <p style={{ margin: 0, fontSize: "13px", color: "var(--muted)" }}>
             Restore imports a backup archive into an empty workspace. Existing records cannot be overwritten.
@@ -2476,6 +2703,8 @@ export function ExportRestoreDialog({
             )}
           </footer>
         </div>
+      ) : (
+        <TransferPanel onTransferred={onTransferred} />
       )}
     </dialog>
   );
