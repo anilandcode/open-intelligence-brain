@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import sys
@@ -140,6 +141,8 @@ def _bind_listener(host: str, port: int) -> socket.socket:
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     listener = socket.socket(family, socket.SOCK_STREAM)
     try:
+        if os.name == "posix" and sys.platform != "cygwin":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((host, port))
         listener.listen(2048)
     except Exception:
@@ -152,37 +155,47 @@ def _run_uvicorn(
     host: str,
     port: int,
     listener: socket.socket,
-    on_started=None,
+    open_url: str | None = None,
 ) -> bool:
     import uvicorn
 
-    server = uvicorn.Server(
+    class PersonalServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            if self.should_exit and sig == signal.SIGINT:
+                self.force_exit = True
+            else:
+                self.should_exit = True
+
+    server = PersonalServer(
         uvicorn.Config("brain.main:app", host=host, port=port, log_level="info")
     )
 
-    def run_server() -> None:
-        server.run(sockets=[listener])
+    opener_finished = threading.Event()
+    if open_url is not None:
 
-    thread = threading.Thread(target=run_server, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 30
-    while not server.started and thread.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if not server.started:
-        server.should_exit = True
-        thread.join(timeout=5)
-        return False
-    if on_started is not None:
-        try:
-            on_started()
-        except Exception:
-            pass
+        def open_when_started() -> None:
+            deadline = time.monotonic() + 30
+            while (
+                not server.started
+                and not server.should_exit
+                and not opener_finished.is_set()
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            if server.started and not server.should_exit:
+                try:
+                    webbrowser.open(open_url)
+                except Exception:
+                    pass
+
+        threading.Thread(target=open_when_started, daemon=True).start()
+
     try:
-        thread.join()
-    except KeyboardInterrupt:
-        server.should_exit = True
-        thread.join()
-    return True
+        server.run(sockets=[listener])
+    finally:
+        opener_finished.set()
+
+    return bool(server.started)
 
 
 def _initialize_storage() -> None:
@@ -258,21 +271,16 @@ def _serve(args: argparse.Namespace) -> int:
     print(f"Data directory: {data_dir}")
     print(f"Your data stays in {data_dir}. Run `open-brain token` to see your access token.")
     claim_code = None
-    on_started = None
+    open_url = None
     if not args.no_open:
         from .local_claim import clear_claim_code, register_claim_code
 
         claim_code = secrets.token_urlsafe(24)
         register_claim_code(claim_code, CLAIM_CODE_TTL_SECONDS)
         browser_host = _format_url_host(_browser_host(args.host))
-        local_url = f"http://{browser_host}:{args.port}/#claim={quote(claim_code, safe='')}"
-
-        def open_browser() -> None:
-            webbrowser.open(local_url)
-
-        on_started = open_browser
+        open_url = f"http://{browser_host}:{args.port}/#claim={quote(claim_code, safe='')}"
     try:
-        started = _run_uvicorn(args.host, args.port, listener, on_started)
+        started = _run_uvicorn(args.host, args.port, listener, open_url)
     finally:
         listener.close()
         if claim_code is not None:

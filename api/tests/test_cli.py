@@ -5,10 +5,15 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import signal
 import socket
 import stat
 import subprocess
 import sys
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -453,6 +458,7 @@ def test_local_claim_rejects_expired_and_unregistered_codes(client):
 
 def test_uvicorn_opens_browser_only_after_server_started(monkeypatch):
     events = []
+    browser_opened = threading.Event()
 
     class FakeServer:
         started = False
@@ -462,19 +468,51 @@ def test_uvicorn_opens_browser_only_after_server_started(monkeypatch):
             self.config = config
 
         def run(self, sockets):
-            events.append("started")
+            events.append("server.run")
             self.started = True
+
+    def open_browser(url):
+        events.append(("browser", url))
+        browser_opened.set()
 
     monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: (args, kwargs))
     monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(personal_cli.webbrowser, "open", open_browser)
 
     assert personal_cli._run_uvicorn(
         "127.0.0.1",
         8765,
         SimpleNamespace(),
-        lambda: events.append("browser"),
+        "http://127.0.0.1:8765/#claim=claim-code",
     )
-    assert events == ["started", "browser"]
+    assert browser_opened.wait(timeout=1)
+    assert events == ["server.run", ("browser", "http://127.0.0.1:8765/#claim=claim-code")]
+
+
+def test_uvicorn_does_not_open_browser_when_startup_fails(monkeypatch):
+    opened_urls = []
+
+    class FakeServer:
+        started = False
+        should_exit = False
+
+        def __init__(self, config):
+            self.config = config
+
+        def run(self, sockets):
+            self.should_exit = True
+
+    monkeypatch.setattr(uvicorn, "Config", lambda *args, **kwargs: (args, kwargs))
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(personal_cli.webbrowser, "open", opened_urls.append)
+
+    assert not personal_cli._run_uvicorn(
+        "127.0.0.1",
+        8765,
+        SimpleNamespace(),
+        "http://127.0.0.1:8765/#claim=claim-code",
+    )
+    assert opened_urls == []
 
 
 def test_serve_prints_no_token_and_opens_claim_after_server_start(tmp_path, monkeypatch, capsys):
@@ -495,11 +533,12 @@ def test_serve_prints_no_token_and_opens_claim_after_server_start(tmp_path, monk
 
     monkeypatch.setattr(personal_cli.secrets, "token_urlsafe", token_urlsafe)
     monkeypatch.setattr(personal_cli.webbrowser, "open", opened_urls.append)
+    passed_urls = []
 
-    def run_server(host, port, server_listener, on_started):
+    def run_server(host, port, server_listener, open_url):
         assert (host, port, server_listener) == ("127.0.0.1", 8765, listener)
         assert opened_urls == []
-        on_started()
+        passed_urls.append(open_url)
         return True
 
     monkeypatch.setattr(personal_cli, "_run_uvicorn", run_server)
@@ -513,9 +552,84 @@ def test_serve_prints_no_token_and_opens_claim_after_server_start(tmp_path, monk
     assert "Open Brain is running at http://127.0.0.1:8765" in output
     assert f"Your data stays in {data_dir}" in output
     assert token not in output
-    assert opened_urls == ["http://127.0.0.1:8765/#claim=one-time-claim-code"]
-    assert token not in opened_urls[0]
+    assert opened_urls == []
+    assert passed_urls == ["http://127.0.0.1:8765/#claim=one-time-claim-code"]
+    assert token not in passed_urls[0]
     assert registered_codes == [("one-time-claim-code", 120)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGTERM handling is unavailable on Windows")
+def test_serve_shuts_down_cleanly_after_sigterm(tmp_path):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    api_dir = Path(__file__).resolve().parents[1]
+    script = Path(sys.executable).with_name("open-brain")
+    command = (
+        [str(script)]
+        if script.is_file() and os.access(script, os.X_OK)
+        else [sys.executable, "-m", "brain.cli"]
+    )
+    command.extend(
+        [
+            "serve",
+            "--no-open",
+            "--port",
+            str(port),
+            "--data-dir",
+            str(tmp_path / "brain"),
+        ]
+    )
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(
+        value for value in (str(api_dir), environment.get("PYTHONPATH", "")) if value
+    )
+    log_path = tmp_path / "server.log"
+
+    with log_path.open("w+") as logs:
+        process = subprocess.Popen(
+            command,
+            cwd=tmp_path,
+            env=environment,
+            stdout=logs,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            ready = False
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/health/live", timeout=0.5
+                    ) as response:
+                        ready = response.status == 200
+                except (OSError, urllib.error.URLError):
+                    pass
+                if ready:
+                    break
+                time.sleep(0.05)
+            if not ready:
+                logs.flush()
+                logs.seek(0)
+                pytest.fail(f"Server did not become ready. Output:\n{logs.read()}")
+
+            process.send_signal(signal.SIGTERM)
+            try:
+                return_code = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                logs.flush()
+                logs.seek(0)
+                pytest.fail(f"Server did not shut down within 10 seconds. Output:\n{logs.read()}")
+            assert return_code == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
 
 def test_serve_port_in_use_exits_without_opening_browser_or_creating_data(
@@ -546,6 +660,37 @@ def test_serve_port_in_use_exits_without_opening_browser_or_creating_data(
     assert "port in use" in capsys.readouterr().err
     assert opened_urls == []
     assert not data_dir.exists()
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or sys.platform == "cygwin",
+    reason="SO_REUSEADDR setup applies to POSIX sockets outside Cygwin",
+)
+def test_bind_listener_sets_reuseaddr_before_bind(monkeypatch):
+    events = []
+
+    class FakeListener:
+        def setsockopt(self, level, option, value):
+            events.append(("setsockopt", level, option, value))
+
+        def bind(self, address):
+            events.append(("bind", address))
+
+        def listen(self, backlog):
+            events.append(("listen", backlog))
+
+        def close(self):
+            events.append(("close",))
+
+    listener = FakeListener()
+    monkeypatch.setattr(personal_cli.socket, "socket", lambda *_: listener)
+
+    assert personal_cli._bind_listener("127.0.0.1", 8765) is listener
+    assert events == [
+        ("setsockopt", socket.SOL_SOCKET, socket.SO_REUSEADDR, 1),
+        ("bind", ("127.0.0.1", 8765)),
+        ("listen", 2048),
+    ]
 
 
 def test_serve_formats_ipv6_loopback_startup_url(tmp_path, monkeypatch, capsys):
