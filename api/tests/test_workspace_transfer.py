@@ -26,7 +26,7 @@ from brain.models import (
     Workspace,
     WorkspaceGrant,
 )
-from brain.services import encrypt_backup_data
+from brain.services import encrypt_backup_data, restore_preview
 
 ACME = {"X-Brain-Token": "token-a", "X-Brain-Workspace": "acme"}
 NOVA = {"X-Brain-Token": "token-n", "X-Brain-Workspace": "nova"}
@@ -274,3 +274,86 @@ def test_transfer_refuses_a_backup_with_dangling_evidence(client):
     preview = client.post("/api/v1/transfer/preview", headers=NOVA, json={"backup": backup}).json()
     assert preview["valid"] is False
     assert any("does not contain" in blocker for blocker in preview["blockers"])
+
+
+def test_token_audit_rows_do_not_block_restore_or_transfer(client):
+    _seed()
+    backup = _acme_backup(client)
+    created = client.post(
+        "/api/v1/workspaces/nova/tokens",
+        headers=NOVA,
+        json={"name": "temporary agent", "role": "member", "scopes": ["brain:read"]},
+    )
+    assert created.status_code == 201, created.text
+    credential_id = created.json()["id"]
+    revoked = client.delete(f"/api/v1/workspaces/nova/tokens/{credential_id}", headers=NOVA)
+    assert revoked.status_code == 204, revoked.text
+
+    empty_restore = {
+        "schema_version": 4,
+        "workspace": {"id": "ws_nova"},
+        "sources": [],
+        "source_versions": [],
+        "source_spans": [],
+        "proposals": [],
+        "proposal_evidence": [],
+        "knowledge": [],
+        "knowledge_revisions": [],
+        "audit_events": [],
+    }
+    with Session(engine) as db:
+        preview = restore_preview(db, empty_restore, "ws_nova")
+        assert preview["empty_workspace"] is True
+        assert preview["valid"] is True
+        token_audit_ids = set(
+            db.scalars(
+                select(AuditEvent.id).where(
+                    AuditEvent.workspace_id == "ws_nova",
+                    AuditEvent.action.in_(("token.created", "token.revoked")),
+                )
+            ).all()
+        )
+        assert len(token_audit_ids) == 2
+
+    preview_response = client.post(
+        "/api/v1/transfer/preview", headers=NOVA, json={"backup": backup}
+    )
+    assert preview_response.status_code == 200, preview_response.text
+    assert preview_response.json()["empty_workspace"] is True
+    transferred = client.post("/api/v1/transfer", headers=NOVA, json=_confirmed(backup))
+    assert transferred.status_code == 200, transferred.text
+
+    with Session(engine) as db:
+        retained_token_audit_ids = set(
+            db.scalars(
+                select(AuditEvent.id).where(
+                    AuditEvent.workspace_id == "ws_nova",
+                    AuditEvent.action.in_(("token.created", "token.revoked")),
+                )
+            ).all()
+        )
+        assert token_audit_ids <= retained_token_audit_ids
+        audit_workspace = Workspace(id="ws_audit", slug="audit", name="Audit only")
+        db.add(audit_workspace)
+        db.flush()
+        grant_workspace(db, audit_workspace, "token-audit", role="owner")
+        db.add(
+            AuditEvent(
+                id="evt_source_created",
+                workspace_id="ws_audit",
+                action="source.created",
+                resource_type="source",
+                resource_id="src_missing",
+                detail="",
+                actor_kind="system",
+            )
+        )
+        db.commit()
+
+    other_preview = client.post(
+        "/api/v1/transfer/preview",
+        headers={"X-Brain-Token": "token-audit", "X-Brain-Workspace": "audit"},
+        json={"backup": backup},
+    )
+    assert other_preview.status_code == 200, other_preview.text
+    assert other_preview.json()["empty_workspace"] is False

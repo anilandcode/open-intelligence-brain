@@ -40,6 +40,7 @@ from sqlalchemy import DateTime, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .access import AccessDenied, resolve_workspace, token_preview
+from .credentials import api_credential_is_active
 from .database import Base, SessionLocal
 from .models import new_id, now_utc
 
@@ -84,6 +85,8 @@ class McpOAuthPending(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     client_id: Mapped[str] = mapped_column(String(64), index=True)
     params_json: Mapped[str] = mapped_column(Text)
+    credential_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    max_sensitivity: Mapped[str | None] = mapped_column(String(20), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
@@ -102,6 +105,8 @@ class McpOAuthCode(Base):
     role: Mapped[str] = mapped_column(String(20), default="member")
     principal_preview: Mapped[str] = mapped_column(String(80))
     scopes_ops_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    credential_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    max_sensitivity: Mapped[str | None] = mapped_column(String(20), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
@@ -118,6 +123,8 @@ class McpOAuthTokenRow(Base):
     role: Mapped[str] = mapped_column(String(20), default="member")
     principal_preview: Mapped[str] = mapped_column(String(80))
     scopes_ops_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    credential_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    max_sensitivity: Mapped[str | None] = mapped_column(String(20), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     refresh_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -209,6 +216,8 @@ class BrainPrincipal:
     role: str
     principal_preview: str
     scopes_ops: list[str] | None  # hashed credential ops; None = unrestricted legacy
+    max_sensitivity: str | None = None
+    credential_id: str | None = None
 
 
 def resolve_brain_principal(db: Session, brain_token: str) -> BrainPrincipal:
@@ -222,6 +231,8 @@ def resolve_brain_principal(db: Session, brain_token: str) -> BrainPrincipal:
         role=access.role,
         principal_preview=preview,
         scopes_ops=list(access.scopes) if access.scopes is not None else None,
+        max_sensitivity=access.max_sensitivity,
+        credential_id=access.credential_id,
     )
 
 
@@ -246,6 +257,8 @@ def access_token_from_principal(
             "role": principal.role,
             "principal_preview": principal.principal_preview,
             "scopes_ops": principal.scopes_ops,
+            "max_sensitivity": principal.max_sensitivity,
+            "credential_id": principal.credential_id,
             "iss": "open-brain",
         },
     )
@@ -267,6 +280,8 @@ class BrainTokenVerifier:
         with SessionLocal() as db:
             row = db.get(McpOAuthTokenRow, th)
             if row is not None:
+                if row.credential_id and not api_credential_is_active(db, row.credential_id):
+                    return None
                 if (
                     row.expires_at.replace(tzinfo=UTC)
                     if row.expires_at.tzinfo is None
@@ -284,6 +299,8 @@ class BrainTokenVerifier:
                     role=row.role,
                     principal_preview=row.principal_preview,
                     scopes_ops=scopes_ops,
+                    max_sensitivity=row.max_sensitivity,
+                    credential_id=row.credential_id,
                 )
                 exp_ts = int(
                     (
@@ -449,11 +466,17 @@ class BrainOAuthProvider(
                 raise TokenError(
                     error="invalid_grant", error_description="Unknown authorization code"
                 )
+            if row.credential_id and not api_credential_is_active(db, row.credential_id):
+                raise TokenError(
+                    error="invalid_grant", error_description="Credential is no longer active"
+                )
             principal = BrainPrincipal(
                 workspace_id=row.workspace_id,
                 role=row.role,
                 principal_preview=row.principal_preview,
                 scopes_ops=json.loads(row.scopes_ops_json) if row.scopes_ops_json else None,
+                max_sensitivity=row.max_sensitivity,
+                credential_id=row.credential_id,
             )
             scopes = json.loads(row.scopes_json or "[]")
             resource = row.resource
@@ -477,6 +500,8 @@ class BrainOAuthProvider(
         with SessionLocal() as db:
             row = db.scalar(select(McpOAuthTokenRow).where(McpOAuthTokenRow.refresh_hash == rh))
             if row is None or row.client_id != client.client_id:
+                return None
+            if row.credential_id and not api_credential_is_active(db, row.credential_id):
                 return None
             if row.refresh_expires_at is not None:
                 exp = (
@@ -509,11 +534,17 @@ class BrainOAuthProvider(
             row = db.scalar(select(McpOAuthTokenRow).where(McpOAuthTokenRow.refresh_hash == rh))
             if row is None or row.client_id != client.client_id:
                 raise TokenError(error="invalid_grant", error_description="Unknown refresh token")
+            if row.credential_id and not api_credential_is_active(db, row.credential_id):
+                raise TokenError(
+                    error="invalid_grant", error_description="Credential is no longer active"
+                )
             principal = BrainPrincipal(
                 workspace_id=row.workspace_id,
                 role=row.role,
                 principal_preview=row.principal_preview,
                 scopes_ops=json.loads(row.scopes_ops_json) if row.scopes_ops_json else None,
+                max_sensitivity=row.max_sensitivity,
+                credential_id=row.credential_id,
             )
             use_scopes = scopes or json.loads(row.scopes_json or "[]")
             resource = row.resource
@@ -576,6 +607,8 @@ class BrainOAuthProvider(
                 scopes_ops_json=json.dumps(principal.scopes_ops)
                 if principal.scopes_ops is not None
                 else None,
+                credential_id=principal.credential_id,
+                max_sensitivity=principal.max_sensitivity,
                 expires_at=expires,
                 refresh_expires_at=refresh_exp,
             )
@@ -599,6 +632,8 @@ class BrainOAuthProvider(
                 raise AccessDenied("Authorization request expired")
             params = json.loads(pending.params_json)
             principal = resolve_brain_principal(db, brain_token)
+            pending.credential_id = principal.credential_id
+            pending.max_sensitivity = principal.max_sensitivity
             code = secrets.token_urlsafe(32)
             db.add(
                 McpOAuthCode(
@@ -617,6 +652,8 @@ class BrainOAuthProvider(
                     scopes_ops_json=json.dumps(principal.scopes_ops)
                     if principal.scopes_ops is not None
                     else None,
+                    credential_id=principal.credential_id,
+                    max_sensitivity=principal.max_sensitivity,
                     expires_at=datetime.now(UTC) + timedelta(seconds=AUTH_CODE_TTL_SECONDS),
                 )
             )

@@ -1,4 +1,4 @@
-import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, GraphView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
+import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, GraphView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, Menu, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
@@ -43,7 +43,7 @@ const operationsNav: NavItem[] = [
 const developerNav: NavItem[] = [
   { id: "connectors", label: "Connectors", icon: Boxes },
   { id: "connections", label: "Connections", icon: Link2 },
-  { id: "api-keys", label: "API Keys", icon: KeyRound, future: true },
+  { id: "api-keys", label: "Agent access", icon: KeyRound },
   { id: "agents", label: "Agents & MCP", icon: Brain },
   { id: "requests", label: "Requests", icon: Activity, future: true },
   { id: "audit", label: "Audit", icon: Activity },
@@ -107,7 +107,7 @@ const titleMap: Record<View, { title: string; description: string }> = {
   graph: { title: "Brain Graph", description: "Explore the relationships between evidence, proposals, memory, and approved knowledge." },
   connectors: { title: "Connectors", description: "See providers that may bring content into the Brain." },
   connections: { title: "Connections", description: "Connected LinkedIn and X accounts, with staged actions awaiting approval." },
-  "api-keys": { title: "API Keys", description: "Inspect how scoped, expiring access will be managed." },
+  "api-keys": { title: "Agent access", description: "Create scoped agent keys and review what they read." },
   agents: { title: "Agents & MCP", description: "Connect coding tools to your own Brain deployment." },
   requests: { title: "Requests", description: "Inspect API operations and latency separately from domain events." },
   insights: { title: "Insights", description: "Preview how usage patterns could be reported." },
@@ -774,7 +774,7 @@ export default function App() {
           </div>
         </header>
 
-        <main id="main-content" data-layout={["import", "connectors", "connections", "agents", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
+        <main id="main-content" data-layout={["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
           <header className="page-heading">
             <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
             {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
@@ -803,7 +803,8 @@ export default function App() {
               {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "connections" && <ConnectionsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {(["import", "workspaces", "api-keys", "requests", "insights", "turns", "proactivity", "settings"] as View[]).includes(view) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
+              {view === "api-keys" && route.screen === "console" && <AgentAccessView onNotice={setNotice} onError={setError} />}
+              {(["import", "workspaces", "requests", "insights", "turns", "proactivity", "settings"].includes(view) || (view === "api-keys" && route.screen === "demo")) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
             </>
           )}
         </main>

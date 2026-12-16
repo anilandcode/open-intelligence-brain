@@ -149,11 +149,14 @@ class TestHostedMcpToolsWithBearer:
         try:
             scope = _caller_scope()
             # Live search finds it
-            res_live = _call_tool("search_brain", {"query": "hosted MCP"}, scope)
+            res_live = _call_tool("search_brain", {"query": "hosted MCP"}, scope, "owner")
             assert res_live["count"] >= 1
             # Time travel to 2020 finds nothing
             res_past = _call_tool(
-                "search_brain", {"query": "hosted MCP", "as_of": "2020-01-01T00:00:00Z"}, scope
+                "search_brain",
+                {"query": "hosted MCP", "as_of": "2020-01-01T00:00:00Z"},
+                scope,
+                "owner",
             )
             assert res_past["count"] == 0
         finally:

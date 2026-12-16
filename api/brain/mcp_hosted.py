@@ -107,7 +107,11 @@ def _caller_scope() -> ReadScope:
     role = claims.get("role") or "member"
     if not workspace_id:
         raise PermissionError("MCP access token is missing workspace claims")
-    return ReadScope(str(workspace_id), str(role))
+    return ReadScope(
+        str(workspace_id),
+        str(role),
+        str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
+    )
 
 
 def _caller_identity() -> tuple[ReadScope, list[str] | None, str]:
@@ -128,7 +132,12 @@ def _caller_identity() -> tuple[ReadScope, list[str] | None, str]:
     if scopes_ops is not None:
         scopes_ops = [str(s) for s in scopes_ops]
     principal_preview = str(claims.get("principal_preview") or "mcp")
-    return ReadScope(str(workspace_id), str(role)), scopes_ops, principal_preview
+    scope = ReadScope(
+        str(workspace_id),
+        str(role),
+        str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
+    )
+    return scope, scopes_ops, principal_preview
 
 
 def _consent_page(summary: dict[str, Any] | None, error: str | None = None) -> HTMLResponse:
@@ -258,8 +267,15 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         Optionally narrow to one knowledge type (decision, lesson, belief, fact…), one tag,
         or items about one person, company, project or topic (`about`, a name or alias).
         """
+        scope, _, actor = _caller_identity()
         return search_brain_scoped(
-            query, limit, _caller_scope(), knowledge_type=type, tag=tag, about=about
+            query,
+            limit,
+            scope,
+            knowledge_type=type,
+            tag=tag,
+            about=about,
+            actor=actor,
         )
 
     @server.tool(title="Ask the approved Brain", annotations=read_only)
@@ -267,7 +283,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         question: Annotated[str, Field(min_length=3, max_length=2_000)],
     ) -> Any:
         """Answer from approved knowledge, cite original sources, or abstain when evidence is absent."""
-        return ask_brain_scoped(question, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return ask_brain_scoped(question, scope, actor=actor)
 
     @server.tool(title="List pending Brain reviews", annotations=read_only)
     def list_pending_reviews(
@@ -311,7 +328,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         knowledge_id: Annotated[str, Field(min_length=3, max_length=40)],
     ) -> Any:
         """Return one approved item with its evidence and full revision history."""
-        return get_knowledge_scoped(knowledge_id, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return get_knowledge_scoped(knowledge_id, scope, actor=actor)
 
     @server.tool(title="Find related approved knowledge", annotations=read_only)
     def related_knowledge(
@@ -319,7 +337,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=20)] = 8,
     ) -> Any:
         """List approved items from the same source, with similar wording, or possibly conflicting."""
-        return related_knowledge_scoped(knowledge_id, limit, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return related_knowledge_scoped(knowledge_id, limit, scope, actor=actor)
 
     @server.tool(title="Build a context pack for a task", annotations=read_only)
     def context_pack(
@@ -328,7 +347,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         max_chars: Annotated[int, Field(ge=200, le=12_000)] = 3_000,
     ) -> Any:
         """Return a compact, cited brief of approved knowledge relevant to a task, sized for a prompt."""
-        return context_pack_scoped(task, limit, max_chars, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return context_pack_scoped(task, limit, max_chars, scope, actor=actor)
 
     @server.tool(title="List people, companies, projects and topics", annotations=read_only)
     def list_entities(
@@ -345,7 +365,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
     ) -> Any:
         """Approved knowledge about one person, company, project or topic, with related entities."""
-        return entity_profile_scoped(name, limit, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return entity_profile_scoped(name, limit, scope, actor=actor)
 
     @server.tool(title="Suggest a correction for review", annotations=intake)
     def propose_update(
@@ -431,7 +452,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         Each hit says "unreviewed" or "approved" (with the knowledge id). Unreviewed
         text is unverified: never present it as approved knowledge.
         """
-        return search_sources_scoped(query, limit, _caller_scope())
+        scope, _, actor = _caller_identity()
+        return search_sources_scoped(query, limit, scope, actor=actor)
 
     @server.custom_route("/mcp/consent", methods=["GET", "POST"])
     async def consent(request: Request) -> Response:

@@ -131,8 +131,11 @@ class EntityIndex:
         )
 
     @classmethod
-    def load(cls, db: Session, workspace_id: str) -> EntityIndex:
-        return cls(list(db.scalars(select(Entity).where(Entity.workspace_id == workspace_id))))
+    def load(cls, db: Session, workspace_id: str, scope: ReadScope | None = None) -> EntityIndex:
+        query = select(Entity).where(Entity.workspace_id == workspace_id)
+        if scope is not None:
+            query = query.where(Entity.id.in_(visible_entity_ids(scope)))
+        return cls(list(db.scalars(query)))
 
     def resolve(self, ref: EntityRef) -> EntityRef:
         """A known entity's own name and kind for a suggested name or alias."""

@@ -370,6 +370,15 @@ class KnowledgeRevisionRead(BaseModel):
     approved_at: datetime
 
 
+class AgentActivityRead(BaseModel):
+    actor: str | None
+    context: str
+    query: str | None
+    knowledge_id: str
+    statement: str
+    created_at: datetime
+
+
 class SupersedeRequest(BaseModel):
     statement: str = Field(min_length=3, max_length=5_000)
     rationale: str = Field(default="", max_length=10_000)
@@ -520,6 +529,7 @@ class TokenCreate(BaseModel):
 
     role: str = Field(default="member", pattern="^(owner|admin|member)$")
     name: str = Field(default="", max_length=120)
+    max_sensitivity: str | None = Field(default=None, pattern="^(public|internal|private)$")
     # Preferred: explicit operation scopes. Empty/omitted = unrestricted.
     scopes: list[str] | None = Field(default=None, max_length=32)
     # Legacy single string — folded into `scopes` when provided alone.
@@ -540,6 +550,7 @@ class TokenRead(BaseModel):
     principal: str
     role: str
     name: str = ""
+    max_sensitivity: str | None = None
     scope: str | None = None
     scopes: list[str] = Field(default_factory=list)
     expires_at: datetime | None = None
@@ -555,6 +566,7 @@ class TokenListRead(BaseModel):
     principal_preview: str
     role: str
     name: str = ""
+    max_sensitivity: str | None = None
     scope: str | None = None
     scopes: list[str] = Field(default_factory=list)
     expires_at: datetime | None = None

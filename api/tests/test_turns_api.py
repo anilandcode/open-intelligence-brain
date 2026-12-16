@@ -6,10 +6,13 @@ trust: the decision is explained, the budget is honest, and the approval gate
 cannot be crossed by a turn.
 """
 
+import pytest
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from brain.access import ensure_default_workspace, grant_workspace
 from brain.database import engine
+from brain.harness import BrainEvent, Turn
 from brain.models import Workspace
 
 HEADERS = {"X-Brain-Token": "test-token"}
@@ -56,6 +59,124 @@ def test_turn_detail_carries_the_transcript_and_the_plan(client):
 
     listed = client.get("/api/v1/turns", headers=HEADERS).json()
     assert [row["id"] for row in listed] == [turn_id]
+
+
+@pytest.mark.parametrize("ceiling", ["public", "internal"])
+def test_ceilinged_key_cannot_read_private_turns(client, ceiling):
+    turn_id = _intake(client, text="PRIVATE_TURN_TEXT_DO_NOT_EXPOSE").json()["turn"]["id"]
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={
+            "name": f"{ceiling} ceiling admin",
+            "role": "admin",
+            "max_sensitivity": ceiling,
+            "scopes": ["admin", "brain:read"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    restricted = {"X-Brain-Token": created.json()["principal"]}
+
+    listed = client.get("/api/v1/turns", headers=restricted)
+    assert listed.status_code == 200
+    assert listed.json() == []
+    detail = client.get(f"/api/v1/turns/{turn_id}", headers=restricted)
+    assert detail.status_code == 404
+    assert "PRIVATE_TURN_TEXT_DO_NOT_EXPOSE" not in detail.text
+    stopped = client.post(
+        f"/api/v1/turns/{turn_id}/stop",
+        headers=restricted,
+        json={"reason": "not visible"},
+    )
+    assert stopped.status_code == 404
+
+
+def test_member_grant_can_still_read_and_continue_turns(client):
+    turn_id = _intake(client, text="MEMBER_TURN_TEXT").json()["turn"]["id"]
+    with Session(engine) as db:
+        workspace = ensure_default_workspace(db)
+        grant_workspace(db, workspace, "member-turn-reader", role="member")
+        db.commit()
+    member = {"X-Brain-Token": "member-turn-reader"}
+
+    listed = client.get("/api/v1/turns", headers=member)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == [turn_id]
+    detail = client.get(f"/api/v1/turns/{turn_id}", headers=member)
+    assert detail.status_code == 200
+    stopped = client.post(
+        f"/api/v1/turns/{turn_id}/stop",
+        headers=member,
+        json={"reason": "member stop"},
+    )
+    assert stopped.status_code == 200
+
+
+def test_member_key_with_private_ceiling_cannot_read_turns(client):
+    turn_id = _intake(client, text="MEMBER_CEILING_TURN_TEXT").json()["turn"]["id"]
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={
+            "name": "member with private setting",
+            "role": "member",
+            "max_sensitivity": "private",
+            "scopes": ["admin"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    restricted = {"X-Brain-Token": created.json()["principal"]}
+    assert client.get("/api/v1/turns", headers=restricted).json() == []
+    assert client.get(f"/api/v1/turns/{turn_id}", headers=restricted).status_code == 404
+
+
+def test_member_key_with_private_ceiling_cannot_intake_or_create_rows(client):
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={
+            "name": "member private ceiling intake",
+            "role": "member",
+            "max_sensitivity": "private",
+            "scopes": ["brain:read"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    restricted = {"X-Brain-Token": created.json()["principal"]}
+
+    with Session(engine) as db:
+        event_count = db.scalar(select(func.count()).select_from(BrainEvent))
+        turn_count = db.scalar(select(func.count()).select_from(Turn))
+
+    response = client.post(
+        "/api/v1/events",
+        headers=restricted,
+        json={"channel": "#eng", "text": QUESTION, "addressed": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "This credential is not permitted to create harness turns"
+
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(BrainEvent)) == event_count
+        assert db.scalar(select(func.count()).select_from(Turn)) == turn_count
+
+
+def test_member_key_without_ceiling_can_intake(client):
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={"name": "member without ceiling", "role": "member", "scopes": ["brain:read"]},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["max_sensitivity"] is None
+
+    response = client.post(
+        "/api/v1/events",
+        headers={"X-Brain-Token": created.json()["principal"]},
+        json={"channel": "#eng", "text": QUESTION, "addressed": True},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["turn"]["status"] == "pending"
 
 
 def test_an_answer_turn_spends_two_steps_and_then_stops(client):

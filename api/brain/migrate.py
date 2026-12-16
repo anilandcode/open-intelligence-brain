@@ -9,7 +9,8 @@ provenance-bearing data.
 Migrations are additive and idempotent: running one twice is a no-op.
 """
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
+from sqlalchemy.orm import Session
 
 from .database import engine
 
@@ -312,6 +313,92 @@ def add_grant_scope_and_expiry() -> list[str]:
                 connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
                 added.append(f"{table}.{column}")
     return added
+
+
+def add_agent_access_columns() -> list[str]:
+    """Add credential ceilings, OAuth credential links, and usage actors."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    wanted = {
+        "api_credentials": [("max_sensitivity", "VARCHAR(20)")],
+        "mcp_oauth_pending": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "mcp_oauth_codes": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "mcp_oauth_tokens": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "usage_events": [("actor", "VARCHAR(80)")],
+    }
+    with engine.begin() as connection:
+        for table, cols in wanted.items():
+            if table not in columns:
+                continue
+            for column, definition in cols:
+                if column in columns[table]:
+                    continue
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                added.append(f"{table}.{column}")
+    return added
+
+
+def backfill_mcp_oauth_credential_links() -> int:
+    """Link unique OAuth matches and discard rows with ambiguous credentials."""
+    from .access import token_preview
+    from .mcp_oauth import McpOAuthCode, McpOAuthTokenRow
+    from .models import ApiCredential
+
+    columns = _existing_columns(engine)
+    required = {
+        "api_credentials": {"workspace_id", "key_prefix", "max_sensitivity"},
+        "mcp_oauth_codes": {
+            "workspace_id",
+            "principal_preview",
+            "credential_id",
+            "max_sensitivity",
+        },
+        "mcp_oauth_tokens": {
+            "workspace_id",
+            "principal_preview",
+            "credential_id",
+            "max_sensitivity",
+        },
+    }
+    if any(
+        table not in columns or not expected.issubset(columns[table])
+        for table, expected in required.items()
+    ):
+        return 0
+
+    linked = 0
+    changed = False
+    with Session(engine) as db:
+        credentials_by_preview: dict[tuple[str, str], list[ApiCredential]] = {}
+        for credential in db.scalars(select(ApiCredential)).all():
+            key = (credential.workspace_id, token_preview(credential.key_prefix))
+            credentials_by_preview.setdefault(key, []).append(credential)
+
+        for model in (McpOAuthTokenRow, McpOAuthCode):
+            rows = db.scalars(select(model).where(model.credential_id.is_(None))).all()
+            for row in rows:
+                matches = credentials_by_preview.get((row.workspace_id, row.principal_preview), [])
+                if len(matches) == 1:
+                    row.credential_id = matches[0].id
+                    row.max_sensitivity = matches[0].max_sensitivity
+                    linked += 1
+                    changed = True
+                elif len(matches) > 1:
+                    db.delete(row)
+                    changed = True
+
+        if changed:
+            db.commit()
+    return linked
 
 
 def add_turn_lease_columns() -> list[str]:

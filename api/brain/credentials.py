@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 
 from .models import ApiCredential, ApiCredentialScope, Workspace, new_id, now_utc
 
+_SENSITIVITIES = frozenset({"public", "internal", "private"})
+
 # Displayable product scopes. Unknown values are refused at mint time so a typo
 # cannot silently mint an unrestricted credential.
 KNOWN_SCOPES: frozenset[str] = frozenset(
@@ -87,11 +89,14 @@ def create_api_credential(
     name: str = "",
     role: str = "member",
     scopes: list[str] | None = None,
+    max_sensitivity: str | None = None,
     expires_at: datetime | None = None,
     owner_user_id: str | None = None,
 ) -> tuple[str, ApiCredential]:
     """Mint a credential. Returns (raw_secret, row). Raw is never written."""
     normalised = validate_scopes(scopes)
+    if max_sensitivity is not None and max_sensitivity not in _SENSITIVITIES:
+        raise ValueError("max_sensitivity must be public, internal, or private")
     cred_id = new_id("key")
     raw = _new_raw_key(cred_id.replace("key_", ""))
     cred = ApiCredential(
@@ -102,6 +107,7 @@ def create_api_credential(
         key_prefix=_key_prefix_from_raw(raw),
         key_hash=hash_api_key(raw),
         role=role,
+        max_sensitivity=max_sensitivity,
         expires_at=expires_at,
         created_at=now_utc(),
     )
@@ -136,6 +142,11 @@ def resolve_api_credential(db: Session, raw: str) -> ApiCredential | None:
     return cred
 
 
+def api_credential_is_active(db: Session, credential_id: str) -> bool:
+    cred = db.get(ApiCredential, credential_id)
+    return cred is not None and cred.revoked_at is None and not _is_expired(cred.expires_at)
+
+
 def credential_scopes(db: Session, credential_id: str) -> frozenset[str] | None:
     """The scopes attached to a credential. None means unrestricted (no rows)."""
     rows = list(
@@ -163,6 +174,13 @@ def revoke_api_credential(db: Session, credential_id: str, workspace_id: str) ->
     if cred.revoked_at is not None:
         return False
     cred.revoked_at = datetime.now(UTC)
+    from .mcp_oauth import McpOAuthCode, McpOAuthPending, McpOAuthTokenRow
+
+    for model in (McpOAuthCode, McpOAuthPending, McpOAuthTokenRow):
+        for oauth_row in db.scalars(
+            select(model).where(model.credential_id == credential_id)
+        ).all():
+            db.delete(oauth_row)
     db.flush()
     return True
 

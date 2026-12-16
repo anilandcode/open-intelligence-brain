@@ -1,7 +1,8 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUpDown, ArrowUp, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Maximize2, MessageSquareText, Mic2, Network, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
-import type { ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
+import { KNOWN_SCOPES, mcpServerUrl } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, dateInput, fromDateInput, shortDate } from "./dates";
@@ -2119,6 +2120,309 @@ export function GraphView() {
     </div>
     {selectedNode && <Detail title={selectedNode.label} onClose={() => setSelected(null)}><span className="status-pill">{selectedNode.type}</span><p>{selectedNode.detail}</p><h3>Connected records</h3>{edges.filter((e) => e.source === selectedNode.id || e.target === selectedNode.id).map((e) => byId.get(e.source === selectedNode.id ? e.target : e.source)!).map((n) => <button key={n.id} className="preview-row" onClick={() => setSelected(n.id)}><span>{n.label}</span><ArrowRight size={16} /></button>)}</Detail>}
   </>;
+}
+
+const AGENT_READ_SCOPES = KNOWN_SCOPES.filter(scope => scope.endsWith(":read") || scope === "brain:ask");
+
+function agentTokenStatus(token: AgentToken): "active" | "revoked" | "expired" {
+  if (token.revoked_at) return "revoked";
+  if (token.expires_at && Date.parse(token.expires_at) <= Date.now()) return "expired";
+  return "active";
+}
+
+function readableCeiling(token: AgentToken): string {
+  type Sensitivity = NonNullable<AgentToken["max_sensitivity"]>;
+  const roleCeiling: Sensitivity = token.role === "owner" || token.role === "admin" ? "private" : "internal";
+  const rank: Record<Sensitivity, number> = { public: 0, internal: 1, private: 2 };
+  const ceiling: Sensitivity = token.max_sensitivity ?? roleCeiling;
+  const effectiveCeiling = rank[ceiling] <= rank[roleCeiling] ? ceiling : roleCeiling;
+  return effectiveCeiling[0].toUpperCase() + effectiveCeiling.slice(1);
+}
+
+export function AgentAccessView({
+  onNotice,
+  onError,
+}: {
+  onNotice: (value: string) => void;
+  onError: (value: string) => void;
+}) {
+  const client = useBrainClient();
+  const [workspaceSlug, setWorkspaceSlug] = useState("");
+  const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [activity, setActivity] = useState<AgentActivity[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [ceiling, setCeiling] = useState<"public" | "internal" | "private" | "role">("public");
+  const [canAddNotes, setCanAddNotes] = useState(false);
+  const [expiry, setExpiry] = useState("2160");
+  const [actorInput, setActorInput] = useState("");
+  const [actorFilter, setActorFilter] = useState("");
+  const [confirming, setConfirming] = useState<AgentToken | null>(null);
+  const [issuedToken, setIssuedToken] = useState<{ name: string; principal: string } | null>(null);
+  const [copyState, setCopyState] = useState("");
+
+  const load = useCallback((filter = actorFilter) => {
+    return Promise.resolve()
+      .then(() => client.workspaces())
+      .then(workspaces => {
+        if (workspaces.length !== 1) {
+          setWorkspaceSlug("");
+          throw new Error(
+            workspaces.length
+              ? "Select the active workspace before managing agent keys."
+              : "No active workspace is available for agent keys.",
+          );
+        }
+        const slug = workspaces[0].slug;
+        setWorkspaceSlug(slug);
+        return Promise.all([
+          client.agentTokens(slug),
+          client.agentActivity(filter || undefined, 100),
+        ] as const);
+      })
+      .then(([listedTokens, events]) => {
+        setTokens(listedTokens);
+        setActivity(events);
+      })
+      .catch((requestError: unknown) => {
+        onError(requestError instanceof Error ? requestError.message : "Agent access could not be loaded.");
+      })
+      .finally(() => setLoading(false));
+  }, [actorFilter, client, onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function createToken(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const scopes: string[] = [...AGENT_READ_SCOPES];
+      if (canAddNotes) scopes.push("sources:write");
+      const created = await client.createAgentToken({
+        name: name.trim(),
+        role: "member",
+        scopes,
+        max_sensitivity: ceiling === "role" ? null : ceiling,
+        ...(expiry === "never" ? {} : { expires_in_hours: Number(expiry) }),
+      }, workspaceSlug);
+      setIssuedToken({ name: created.name, principal: created.principal });
+      setName("");
+      onNotice("Agent key created. Copy it now; it cannot be shown again.");
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Agent key could not be created.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeToken() {
+    if (!confirming) return;
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.revokeAgentToken(confirming.id, workspaceSlug);
+      onNotice(`${confirming.name || confirming.principal_preview} was revoked.`);
+      setConfirming(null);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Agent key could not be revoked.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyText(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyState(`${label} copied`);
+    } catch {
+      onError(`Copy failed. Select the ${label.toLowerCase()} and copy it manually.`);
+    }
+  }
+
+  const mcpConfig = issuedToken
+    ? JSON.stringify({
+        mcpServers: {
+          "open-brain": {
+            url: mcpServerUrl(),
+            headers: { Authorization: `Bearer ${issuedToken.principal}` },
+          },
+        },
+      }, null, 2)
+    : "";
+
+  return (
+    <div className="agent-access-page">
+      <section className="panel-card">
+        <div className="card-heading">
+          <div>
+            <span className="section-kicker">Credentials</span>
+            <h2>Agent keys</h2>
+            <p className="section-sub">Keys are shown only once. Each key can read no more than its role and privacy ceiling allow.</p>
+          </div>
+          <Badge tone="neutral">{tokens.length} total</Badge>
+        </div>
+        {loading ? <p role="status">Loading agent keys…</p> : tokens.length ? (
+          <ul className="connection-list">
+            {tokens.map(token => {
+              const state = agentTokenStatus(token);
+              const scopes = token.scopes.length ? token.scopes.join(", ") : token.scope || "All operation scopes";
+              return (
+                <li className="connection-row agent-key-row" key={token.id}>
+                  <div className="agent-key-heading">
+                    <strong>{token.name || token.principal_preview}</strong>
+                    <span className={`status-pill status-${state}`}>{state}</span>
+                  </div>
+                  <small className="connection-meta">{token.principal_preview}</small>
+                  <div className="agent-key-details">
+                    <span><strong>Role</strong> {token.role}</span>
+                    <span><strong>Privacy ceiling</strong> {readableCeiling(token)}</span>
+                    <span><strong>Scopes</strong> {scopes}</span>
+                    <span><strong>Last used</strong> {token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Never"}</span>
+                    <span><strong>Expires</strong> {token.expires_at ? new Date(token.expires_at).toLocaleDateString() : "Never"}</span>
+                  </div>
+                  {state === "active" && (
+                    <button
+                      className="text-button"
+                      type="button"
+                      aria-label={`Revoke ${token.name || token.principal_preview}`}
+                      onClick={() => setConfirming(token)}
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <EmptyState icon={<KeyRound />} title="No agent keys">Create a scoped key to connect an agent to approved knowledge.</EmptyState>
+        )}
+      </section>
+
+      <section className="panel-card">
+        <div className="card-heading">
+          <div>
+            <span className="section-kicker">Least privilege</span>
+            <h2>Connect an agent</h2>
+            <p className="section-sub">Start with read-only access. Notes are filed for review and never become canonical automatically.</p>
+          </div>
+        </div>
+        <form className="ingest-form" onSubmit={createToken}>
+          <div className="field-heading"><label htmlFor="agent-key-name">Key name</label></div>
+          <input id="agent-key-name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required placeholder="Research assistant" />
+          <div className="field-heading"><label htmlFor="agent-key-ceiling">Privacy ceiling</label></div>
+          <select id="agent-key-ceiling" value={ceiling} onChange={event => setCeiling(event.target.value as typeof ceiling)}>
+            <option value="public">Public only</option>
+            <option value="internal">Public + internal</option>
+            <option value="role">Everything I can see</option>
+          </select>
+          <div className="field-heading"><label htmlFor="agent-key-expiry">Expiry</label></div>
+          <select id="agent-key-expiry" value={expiry} onChange={event => setExpiry(event.target.value)}>
+            <option value="720">30 days</option>
+            <option value="2160">90 days</option>
+            <option value="8760">365 days</option>
+            <option value="never">Never</option>
+          </select>
+          <label className="toggle-row">
+            <span><strong>Can add notes for review</strong><small>Allows source capture; a person still approves every proposal.</small></span>
+            <input
+              type="checkbox"
+              checked={canAddNotes}
+              onChange={event => setCanAddNotes(event.target.checked)}
+            />
+          </label>
+          <p className="connection-meta">Included read-only scopes: {AGENT_READ_SCOPES.join(", ")}.</p>
+          <button className="primary-button" disabled={busy || !name.trim() || !workspaceSlug}>{busy ? "Creating key…" : "Create agent key"}</button>
+        </form>
+      </section>
+
+      <section className="panel-card" aria-labelledby="agent-activity-title">
+        <div className="card-heading">
+          <div>
+            <span className="section-kicker">Read audit</span>
+            <h2 id="agent-activity-title">What agents read</h2>
+            <p className="section-sub">Recent searches and cited knowledge, scoped to what this credential may see.</p>
+          </div>
+        </div>
+        <form
+          className="agent-activity-filter"
+          onSubmit={event => {
+            event.preventDefault();
+            setActorFilter(actorInput.trim());
+          }}
+        >
+          <label htmlFor="agent-activity-actor">Filter by actor</label>
+          <input
+            id="agent-activity-actor"
+            value={actorInput}
+            onChange={event => setActorInput(event.target.value)}
+            placeholder="Key preview or local-mcp"
+          />
+          <button className="secondary-button" type="submit">Filter</button>
+          {actorFilter && <button className="text-button" type="button" onClick={() => { setActorInput(""); setActorFilter(""); }}>Clear filter</button>}
+        </form>
+        {loading ? <p role="status">Loading agent activity…</p> : activity.length ? (
+          <ul className="agent-activity-list">
+            {activity.map((event, index) => (
+              <li key={`${event.knowledge_id}-${event.created_at}-${index}`}>
+                <div className="agent-activity-meta">
+                  <strong>{event.actor || "Unknown actor"}</strong>
+                  <span>{event.context}</span>
+                  <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time>
+                </div>
+                <p><strong>Query:</strong> {event.query || "—"}</p>
+                <p>{event.statement}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState icon={<Activity />} title="No agent reads yet">Searches and cited knowledge will appear here.</EmptyState>
+        )}
+      </section>
+
+      {issuedToken && (
+        <section className="panel-card agent-issued-key" aria-labelledby="issued-key-title">
+          <h2 id="issued-key-title">Copy your new key</h2>
+          <p role="alert"><strong>This key cannot be shown again.</strong> Copy it now, then close this panel to clear it from the page.</p>
+          <label htmlFor="issued-agent-key">One-time key</label>
+          <div className="agent-key-copy-row">
+            <code id="issued-agent-key">{issuedToken.principal}</code>
+            <button className="secondary-button" type="button" onClick={() => void copyText(issuedToken.principal, "Key")}><Copy size={15}/> Copy key</button>
+          </div>
+          <label htmlFor="issued-agent-config">Hosted MCP configuration</label>
+          <pre id="issued-agent-config">{mcpConfig}</pre>
+          <div className="agent-issued-actions">
+            <button className="secondary-button" type="button" onClick={() => void copyText(mcpConfig, "MCP config")}><Copy size={15}/> Copy config</button>
+            <button className="text-button" type="button" onClick={() => { setIssuedToken(null); setCopyState(""); }}>Close and clear key</button>
+          </div>
+          {copyState && <p role="status">{copyState}</p>}
+        </section>
+      )}
+
+      {confirming && (
+        <section className="panel-card agent-revoke-confirm" role="alertdialog" aria-modal="true" tabIndex={-1} aria-labelledby="revoke-agent-title" aria-describedby="revoke-agent-description">
+          <h2 id="revoke-agent-title">Revoke this key?</h2>
+          <p id="revoke-agent-description">Revoking {confirming.name || confirming.principal_preview} immediately stops API and linked hosted MCP access.</p>
+          <div className="agent-issued-actions">
+            <button className="text-button" type="button" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button>
+            <button className="primary-button" type="button" disabled={busy} onClick={() => void revokeToken()}>{busy ? "Revoking…" : "Confirm revoke"}</button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
 }
 
 export function AgentsView({ connections }: { connections: McpConnection[] }) {

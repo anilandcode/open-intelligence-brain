@@ -356,6 +356,72 @@ class Brain:
             "PUT", f"/api/v1/workspaces/{workspace_slug}/policy", data=kwargs
         )
 
+    def _token_workspace_slug(self) -> str:
+        """Resolve a configured workspace id to the slug required by token routes."""
+        try:
+            workspaces = self._request("GET", "/api/v1/workspaces")
+        except BrainError as exc:
+            if not self.workspace_id and "several workspaces" in str(exc).lower():
+                raise BrainError(
+                    "This credential reaches multiple workspaces; pass --workspace to choose one."
+                ) from exc
+            raise
+        if not self.workspace_id:
+            if len(workspaces) == 1:
+                return str(workspaces[0]["slug"])
+            if len(workspaces) > 1:
+                raise BrainError(
+                    "This credential reaches multiple workspaces; pass --workspace to choose one."
+                )
+            raise BrainError("No reachable workspace; pass --workspace to choose one.")
+        for workspace in workspaces:
+            if self.workspace_id in (workspace.get("id"), workspace.get("slug")):
+                return str(workspace["slug"])
+        raise BrainError("The selected workspace is not reachable; check --workspace.")
+
+    def create_token(
+        self,
+        name: str,
+        role: str = "member",
+        scopes: list[str] | None = None,
+        max_sensitivity: str | None = None,
+        expires_in_hours: int | None = None,
+    ) -> dict[str, Any]:
+        """Create an API key; the returned raw principal is shown only once."""
+        workspace = urllib.parse.quote(self._token_workspace_slug(), safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/workspaces/{workspace}/tokens",
+            data={
+                "name": name,
+                "role": role,
+                "scopes": scopes,
+                "max_sensitivity": max_sensitivity,
+                "expires_in_hours": expires_in_hours,
+            },
+        )
+
+    def list_tokens(self) -> list[dict[str, Any]]:
+        """List credential previews and their access settings."""
+        workspace = urllib.parse.quote(self._token_workspace_slug(), safe="")
+        return self._request("GET", f"/api/v1/workspaces/{workspace}/tokens")
+
+    def revoke_token(self, credential_id: str) -> None:
+        """Revoke a credential and its linked hosted MCP OAuth tokens."""
+        workspace = urllib.parse.quote(self._token_workspace_slug(), safe="")
+        credential = urllib.parse.quote(credential_id, safe="")
+        self._request("DELETE", f"/api/v1/workspaces/{workspace}/tokens/{credential}")
+
+    def agent_activity(
+        self, actor: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """List recent agent reads (requires owner/admin credentials)."""
+        return self._request(
+            "GET",
+            "/api/v1/agents/activity",
+            params={"actor": actor, "limit": limit},
+        )
+
     def export_backup(self, passphrase: str | None = None) -> dict[str, Any]:
         """Export a full workspace backup, optionally encrypted with a passphrase."""
         if passphrase is not None:

@@ -16,13 +16,23 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - Knowledge revisions are append-only; supersession is an explicit owner action.
 - Restore refuses to overwrite a non-empty workspace, and both restore endpoints require an owner or admin.
 - Transfer (import of another workspace's backup) requires an owner or admin, an empty target, and the source workspace id typed back. It never carries or creates grants, API keys, members, sessions or audit actor ids.
+- Empty-workspace checks ignore only `token.*` access-management audit actions; those audit rows remain in place after restore or transfer. Any other audit event still makes a target non-empty.
 - Source deletion is preview-only and reports blocking canonical dependencies.
 - The SPA static fallback containment-checks every resolved path inside `web/dist`; encoded traversal (`%2f`) cannot reach files outside it.
-- The sensitivity ceiling applies to every read path, including export and usage analytics: a member's export and usage counts exclude private material exactly like the list endpoints.
+- Every boundary above is pinned by a regression test in `api/tests/test_security_regressions.py`, each proven to fail when its fix is reverted.
+- Each hashed API credential may set a `public`, `internal`, or `private` sensitivity ceiling. It intersects the role ceiling and can only reduce access. The ceiling applies across collections, direct reads, search, chat, MCP, exports, and activity; `null` preserves the role default.
+- Credentials whose effective permitted scope excludes private cannot list, read, or continue Studio interviews, drafts or harness turns; role-based access for members without a ceiling is unchanged.
+- Studio mutations require `sources:write`; credentials whose effective ceiling cannot reopen private Studio records are refused, while unrestricted owner and member grants retain their access.
+- Auto-approval is disabled when the read scope used for conflict and deduplication checks cannot inspect all sensitivity levels.
 - MCP over HTTP binds every tool to the resolved caller's workspace and role; a member token reads as a member, and a token granted only to another workspace cannot read the default one.
 - Token listings return a non-recoverable preview; a raw token string is shown exactly once, in the creation response.
+- OAuth access, refresh, pending, and authorization-code rows stay bound to their originating API credential and inherit its read ceiling. Revoking a key deletes its linked OAuth rows in the same transaction; verification and refresh also reject missing, expired, or revoked credentials.
+- `UsageEvent.actor` stores only a safe credential preview, `"owner"`, a user id, or `"local-mcp"`. Owner/admin `GET /api/v1/agents/activity` is workspace-scoped, ceiling-filtered, and joins statements through readable knowledge; query text is returned only when the effective permitted scope includes private.
+- API-key minting cannot exceed the caller's role, effective sensitivity ceiling, or explicit operation scopes; omitted sensitivity ceilings inherit the caller's explicit ceiling.
 - Outbound URLs (Jev evaluation) come from server configuration only — no endpoint accepts a caller-supplied destination URL.
-- Every boundary above is pinned by a regression test in `api/tests/test_security_regressions.py`, each proven to fail when its fix is reverted.
+- Agent access ceilings, OAuth links and revocation, and activity visibility are covered by regression tests in `api/tests/test_agent_access.py`.
+- Role-preserving access to Studio records and harness turns is covered by regression tests in `api/tests/test_studio.py` and `api/tests/test_turns_api.py`.
+- Scratch notes require at least internal sensitivity; public-only credentials cannot write them.
 
 ## Known gaps (deliberate, documented)
 
@@ -65,7 +75,7 @@ restart release gate on both dialects.
 ## Before remote deployment
 
 - Replace the long-lived owner token with a hosted identity provider (Google/Firebase) behind the existing `IdentityProvider` protocol; short-lived sessions already exist for humans.
-- Enforce or remove token `scope` — a field that promises restriction and delivers none is worse than no field.
+- Retire the legacy free-form `workspace_grants.scope` path and bootstrap token after the v1.1 transition; hashed credential scopes and sensitivity ceilings are enforced.
 - Enforce TLS, strict host/origin policy, rate limits, and secure headers.
 - Add workspace-scoped grants and PostgreSQL row-level security as defense in depth.
 - Store original uploaded files outside the database with malware-safe parsing.
@@ -77,4 +87,4 @@ restart release gate on both dialects.
 
 ## Agent integrations
 
-The first MCP server must expose read-only search, knowledge, evidence, and context tools. Proposal tools can be added after workspace grants. Approval, policy changes, deletion, publication, and unrestricted execution must remain unavailable to ordinary agent tokens.
+MCP exposes read tools under the same workspace, role, and per-credential sensitivity ceilings as the API. Agent reads are attributed without storing raw credentials. Proposal tools remain proposal-only; approval, policy changes, deletion, publication, and unrestricted execution stay unavailable to ordinary agent tokens.

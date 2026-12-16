@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .access import ReadScope, WorkspaceAccess, resolve_request_access
+from .access import ReadScope, WorkspaceAccess, require_in_workspace, resolve_request_access
 from .database import get_db
 from .models import Knowledge, Proposal, now_utc
 from .schemas import SourceCreate
@@ -189,7 +189,7 @@ def search_memories(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> list[dict[str, Any]]:
     """Search memories with hybrid BM25 and vector retrieval."""
-    scope = ReadScope(workspace_id=actor.workspace_id, role=actor.role)
+    scope = ReadScope.of(actor)
     items = search_knowledge(db, scope, payload.query, limit=payload.limit)
     return [
         _format_memory(item, user_id=payload.user_id or "default_user", score=0.9) for item in items
@@ -205,7 +205,7 @@ def list_memories(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> list[dict[str, Any]]:
     """List memories for a user or agent."""
-    scope = ReadScope(workspace_id=actor.workspace_id, role=actor.role)
+    scope = ReadScope.of(actor)
     items = search_knowledge(db, scope, "", limit=limit)
     return [_format_memory(item, user_id=user_id) for item in items]
 
@@ -217,9 +217,12 @@ def get_memory(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
     """Retrieve a single memory by ID."""
-    item = db.get(Knowledge, memory_id)
-    if item is None or item.workspace_id != actor.workspace_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+    try:
+        item = require_in_workspace(db, actor, Knowledge, memory_id)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found"
+        ) from None
     return _format_memory(item)
 
 
@@ -230,9 +233,12 @@ def delete_memory(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
     """Soft delete / supersede a memory."""
-    item = db.get(Knowledge, memory_id)
-    if item is None or item.workspace_id != actor.workspace_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+    try:
+        item = require_in_workspace(db, actor, Knowledge, memory_id)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found"
+        ) from None
     supersede_knowledge(
         db,
         item,

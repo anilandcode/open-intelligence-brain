@@ -318,6 +318,8 @@ def search_brain_scoped(
     knowledge_type: str | None = None,
     tag: str | None = None,
     about: str | None = None,
+    actor: str = "local-mcp",
+    activity_context: str | None = "search",
 ) -> BrainSearchResult:
     as_of_dt: datetime | None = None
     if as_of:
@@ -345,6 +347,15 @@ def search_brain_scoped(
             entity_id=entity_id,
         )
         items = _hits(db, scope, matches)
+        if matches and activity_context:
+            track_batch(
+                db,
+                scope.workspace_id,
+                [item.id for item in matches],
+                context=activity_context,
+                query=query,
+                actor=actor,
+            )
         return BrainSearchResult(query=query, count=len(items), items=items)
 
 
@@ -392,7 +403,9 @@ def list_entities_scoped(kind: str | None, query: str, limit: int, scope: ReadSc
         return EntityList(count=len(items), items=items)
 
 
-def entity_profile_scoped(name: str, limit: int, scope: ReadScope) -> EntityProfile:
+def entity_profile_scoped(
+    name: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
+) -> EntityProfile:
     with SessionLocal() as db:
         entity = find_readable(db, scope, name)
         if entity is None:
@@ -401,7 +414,14 @@ def entity_profile_scoped(name: str, limit: int, scope: ReadScope) -> EntityProf
         matches = entity_items(db, scope, entity.id, limit=limit)
         related = co_mentioned(db, scope, entity.id, [match.id for match in matches])
         items = _hits(db, scope, matches)
-        track_batch(db, scope.workspace_id, [match.id for match in matches], "entity_profile", name)
+        track_batch(
+            db,
+            scope.workspace_id,
+            [match.id for match in matches],
+            "entity_profile",
+            name,
+            actor,
+        )
         return EntityProfile(
             name=entity.name,
             kind=entity.kind,
@@ -415,10 +435,19 @@ def entity_profile_scoped(name: str, limit: int, scope: ReadScope) -> EntityProf
         )
 
 
-def ask_brain_scoped(question: str, scope: ReadScope) -> GroundedAnswer:
+def ask_brain_scoped(question: str, scope: ReadScope, actor: str = "local-mcp") -> GroundedAnswer:
     with SessionLocal() as db:
         result = answer_question(db, scope, question)
         record_answer(db, scope.workspace_id, question, result, via="agent")
+        if result.citations:
+            track_batch(
+                db,
+                scope.workspace_id,
+                [item.knowledge_id for item in result.citations],
+                context="answer",
+                query=question,
+                actor=actor,
+            )
         return GroundedAnswer(
             answer=result.answer,
             grounded=result.grounded,
@@ -451,6 +480,18 @@ def list_pending_reviews_scoped(limit: int, scope: ReadScope) -> ReviewQueue:
             .order_by(Proposal.created_at.desc())
             .limit(limit)
         ).all()
+        conflict_ids = {
+            proposal.conflict_with_id for proposal, _ in rows if proposal.conflict_with_id
+        }
+        readable_conflicts = set()
+        if conflict_ids:
+            readable_conflicts = set(
+                db.scalars(
+                    scope.apply(
+                        select(Knowledge.id).where(Knowledge.id.in_(conflict_ids)), Knowledge
+                    )
+                ).all()
+            )
         items = [
             ReviewItem(
                 proposal_id=proposal.id,
@@ -459,8 +500,16 @@ def list_pending_reviews_scoped(limit: int, scope: ReadScope) -> ReviewQueue:
                 source_id=proposal.source_id,
                 source_title=source_title,
                 source_excerpt=proposal.source_excerpt,
-                conflict_with_id=proposal.conflict_with_id,
-                conflict_note=proposal.conflict_note,
+                conflict_with_id=(
+                    proposal.conflict_with_id
+                    if proposal.conflict_with_id in readable_conflicts
+                    else None
+                ),
+                conflict_note=(
+                    proposal.conflict_note
+                    if proposal.conflict_with_id in readable_conflicts
+                    else None
+                ),
             )
             for proposal, source_title in rows
         ]
@@ -485,24 +534,36 @@ def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
     return item
 
 
-def get_knowledge_scoped(knowledge_id: str, scope: ReadScope) -> KnowledgeDetail:
+def get_knowledge_scoped(
+    knowledge_id: str, scope: ReadScope, actor: str = "local-mcp"
+) -> KnowledgeDetail:
     with SessionLocal() as db:
         item = _readable_knowledge(db, scope, knowledge_id)
+        track_batch(
+            db,
+            scope.workspace_id,
+            [item.id],
+            context="get_knowledge",
+            query=knowledge_id,
+            actor=actor,
+        )
         revisions = list(
             db.scalars(
                 select(KnowledgeRevision)
-                .where(KnowledgeRevision.knowledge_id == item.id)
+                .join(Source, Source.id == KnowledgeRevision.source_id)
+                .where(
+                    KnowledgeRevision.knowledge_id == item.id,
+                    Source.id.in_(scope.source_ids()),
+                )
                 .order_by(KnowledgeRevision.revision.desc())
             ).all()
         )
         titles = {
             row.id: row.title
             for row in db.scalars(
-                scope.apply(
-                    select(Source).where(
-                        Source.id.in_({item.source_id, *(r.source_id for r in revisions)})
-                    ),
-                    Source,
+                select(Source).where(
+                    Source.id.in_({item.source_id, *(r.source_id for r in revisions)}),
+                    Source.id.in_(scope.source_ids()),
                 )
             ).all()
         }
@@ -537,7 +598,9 @@ def get_knowledge_scoped(knowledge_id: str, scope: ReadScope) -> KnowledgeDetail
         )
 
 
-def related_knowledge_scoped(knowledge_id: str, limit: int, scope: ReadScope) -> RelatedResult:
+def related_knowledge_scoped(
+    knowledge_id: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
+) -> RelatedResult:
     """Approved items connected to one item: same source, similar wording, or conflicting."""
     with SessionLocal() as db:
         item = _readable_knowledge(db, scope, knowledge_id)
@@ -580,12 +643,27 @@ def related_knowledge_scoped(knowledge_id: str, limit: int, scope: ReadScope) ->
             )
             for relation, score, other in ranked
         ]
+        if items:
+            track_batch(
+                db,
+                scope.workspace_id,
+                [item.knowledge_id for item in items],
+                context="related_knowledge",
+                query=knowledge_id,
+                actor=actor,
+            )
         return RelatedResult(knowledge_id=item.id, count=len(items), items=items)
 
 
-def context_pack_scoped(task: str, limit: int, max_chars: int, scope: ReadScope) -> ContextPack:
+def context_pack_scoped(
+    task: str,
+    limit: int,
+    max_chars: int,
+    scope: ReadScope,
+    actor: str = "local-mcp",
+) -> ContextPack:
     """The approved knowledge most relevant to a task, as a cited brief."""
-    result = search_brain_scoped(task, limit, scope)
+    result = search_brain_scoped(task, limit, scope, actor=actor, activity_context=None)
     lines = [
         f"Approved knowledge relevant to: {task}",
         "Human-approved positions. Cite the [id] of any item you rely on.",
@@ -619,7 +697,12 @@ def context_pack_scoped(task: str, limit: int, max_chars: int, scope: ReadScope)
     if used:
         with SessionLocal() as db:
             track_batch(
-                db, scope.workspace_id, [h.knowledge_id for h in used], "context_pack", task
+                db,
+                scope.workspace_id,
+                [h.knowledge_id for h in used],
+                "context_pack",
+                task,
+                actor,
             )
     return ContextPack(task=task, count=len(used), brief="\n".join(lines), items=used)
 
@@ -646,6 +729,7 @@ def propose_update_scoped(
             actor_kind="token",
             actor_id=None,
             scopes=frozenset(scopes_ops) if scopes_ops is not None else None,
+            max_sensitivity=scope.max_sensitivity,
         )
         if not actor.has_scope("sources:write"):
             raise PermissionError("This credential lacks scope sources:write")
@@ -684,6 +768,7 @@ def _intake_actor(
         actor_kind="token",
         actor_id=None,
         scopes=frozenset(scopes_ops) if scopes_ops is not None else None,
+        max_sensitivity=scope.max_sensitivity,
     )
     if not actor.has_scope(needed):
         raise PermissionError(f"This credential lacks scope {needed}")
@@ -700,10 +785,15 @@ def scratch_write_scoped(
     principal_preview: str = "mcp",
 ) -> ScratchNote:
     """Keep a short-lived working note for this agent (never knowledge)."""
+    if scope.may_read("private"):
+        sensitivity = "private"
+    elif scope.may_read("internal"):
+        sensitivity = "internal"
+    else:
+        raise ValueError("Scratch notes need at least an internal ceiling")
+
     with SessionLocal() as db:
         _intake_actor(db, scope, scopes_ops, principal_preview, "memory:write")
-        # The most restrictive level the caller can still read back.
-        sensitivity = "private" if scope.may_read("private") else "internal"
         try:
             note = write_note(
                 db,
@@ -760,9 +850,21 @@ def scratch_promote_scoped(
         )
 
 
-def search_sources_scoped(query: str, limit: int, scope: ReadScope) -> SourceSearchResult:
+def search_sources_scoped(
+    query: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
+) -> SourceSearchResult:
     with SessionLocal() as db:
         hits = _search_sources(db, scope, query, limit=limit)
+        approved_ids = list(dict.fromkeys(hit.knowledge_id for hit in hits if hit.knowledge_id))
+        if approved_ids:
+            track_batch(
+                db,
+                scope.workspace_id,
+                approved_ids,
+                context="search_sources",
+                query=query,
+                actor=actor,
+            )
         return SourceSearchResult(hits=[SourceSearchHit(**hit.__dict__) for hit in hits])
 
 
@@ -813,6 +915,7 @@ def capture_source_scoped(
             actor_kind="token",
             actor_id=None,
             scopes=frozenset(scopes_ops) if scopes_ops is not None else None,
+            max_sensitivity=scope.max_sensitivity,
         )
         if not actor.has_scope("sources:write"):
             raise PermissionError("This credential lacks scope sources:write")

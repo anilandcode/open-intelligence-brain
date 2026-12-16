@@ -4,6 +4,10 @@
 const API_URL =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:8000" : window.location.origin);
+
+export function mcpServerUrl(apiBase = API_URL): string {
+  return `${apiBase.replace(/\/+$/, "")}/mcp`;
+}
 /* The access token is deliberately NOT a build input. Vite inlines every
    `VITE_*` variable into the bundle at build time, so a `VITE_API_TOKEN` would
    hand the owner token of this Brain to anyone who opens the page and reads the
@@ -429,6 +433,58 @@ export type AuthUser = {
   display_name: string;
 };
 
+export const KNOWN_SCOPES = [
+  "brain:read",
+  "brain:ask",
+  "sources:read",
+  "sources:write",
+  "reviews:read",
+  "reviews:write",
+  "memory:read",
+  "memory:write",
+  "imports:create",
+  "graph:read",
+  "skills:read",
+  "skills:execute",
+  "connectors:read",
+  "connectors:manage",
+  "turns:read",
+  "turns:execute",
+  "admin",
+] as const;
+
+export type AgentToken = {
+  id: string;
+  workspace_id: string;
+  principal_preview: string;
+  role: string;
+  name: string;
+  max_sensitivity: "public" | "internal" | "private" | null;
+  scope: string | null;
+  scopes: string[];
+  expires_at: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  kind: "api_key" | "legacy_grant";
+};
+
+export type Workspace = {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: string;
+};
+
+export type AgentActivity = {
+  actor: string | null;
+  context: string;
+  query: string | null;
+  knowledge_id: string;
+  statement: string;
+  created_at: string;
+};
+
 export type ConnectedAccount = {
   connected_account_id: string;
   toolkit_slug: string;
@@ -606,7 +662,46 @@ export const api = {
   me: () => request<{ user: AuthUser; memberships: unknown[] }>("/api/v1/auth/me"),
   bootstrap: () =>
     request<{ user: AuthUser; memberships: unknown[] }>("/api/v1/auth/bootstrap", { method: "POST" }),
+  workspaces: () => request<Workspace[]>("/api/v1/workspaces"),
   mcpConnections: () => request<McpConnection[]>("/api/v1/mcp/connections"),
+  agentTokens: (workspaceSlug: string) =>
+    request<AgentToken[]>(`/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens`),
+  createAgentToken: (
+    payload: {
+      name: string;
+      role: string;
+      scopes: string[];
+      max_sensitivity: AgentToken["max_sensitivity"];
+      expires_in_hours?: number;
+    },
+    workspaceSlug: string,
+  ) =>
+    request<{
+      id: string;
+      workspace_id: string;
+      principal: string;
+      role: string;
+      name: string;
+      max_sensitivity: AgentToken["max_sensitivity"];
+      scopes: string[];
+      expires_at: string | null;
+      created_at: string;
+    }>(`/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  revokeAgentToken: (credentialId: string, workspaceSlug: string) =>
+    request<void>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens/${encodeURIComponent(credentialId)}`,
+      { method: "DELETE" },
+    ),
+  agentActivity: (actor?: string, limit = 100) =>
+    request<AgentActivity[]>(
+      `/api/v1/agents/activity?${new URLSearchParams({
+        ...(actor ? { actor } : {}),
+        limit: String(limit),
+      })}`,
+    ),
   connectedAccounts: () => request<ConnectedAccount[]>("/api/v1/connections"),
   startConnectionLink: (toolkitSlug: string, alias: string) =>
     request<LinkStart>("/api/v1/connections/link", {

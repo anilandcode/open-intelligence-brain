@@ -48,15 +48,24 @@ _MEMBER_CEILING = "internal"
 _ADMIN_CEILING = "private"
 
 
-def allowed_sensitivities(role: str) -> set[str]:
-    """The sensitivity values a role may read inside a workspace."""
-    ceiling = _ADMIN_CEILING if role in ("owner", "admin") else _MEMBER_CEILING
-    return {value for value, rank in SENSITIVITY_RANK.items() if rank <= SENSITIVITY_RANK[ceiling]}
+def allowed_sensitivities(role: str, max_sensitivity: str | None = None) -> set[str]:
+    """The sensitivity values a role and credential may read inside a workspace."""
+    role_ceiling = _ADMIN_CEILING if role in ("owner", "admin") else _MEMBER_CEILING
+    if max_sensitivity is not None and max_sensitivity not in SENSITIVITY_RANK:
+        return set()
+    rank = SENSITIVITY_RANK[role_ceiling]
+    if max_sensitivity is not None:
+        rank = min(rank, SENSITIVITY_RANK[max_sensitivity])
+    return {
+        value for value, sensitivity_rank in SENSITIVITY_RANK.items() if sensitivity_rank <= rank
+    }
 
 
-def visible_source_ids(role: str):
-    """A subquery of source ids this role may read, for use in a WHERE clause."""
-    return select(Source.id).where(Source.sensitivity.in_(allowed_sensitivities(role)))
+def visible_source_ids(role: str, max_sensitivity: str | None = None):
+    """A subquery of source ids this role and credential may read."""
+    return select(Source.id).where(
+        Source.sensitivity.in_(allowed_sensitivities(role, max_sensitivity))
+    )
 
 
 class ReadScope:
@@ -69,14 +78,15 @@ class ReadScope:
     `workspace_id` string is what let `sensitivity` sit unenforced.
     """
 
-    def __init__(self, workspace_id: str, role: str) -> None:
+    def __init__(self, workspace_id: str, role: str, max_sensitivity: str | None = None) -> None:
         self.workspace_id = workspace_id
         self.role = role
-        self.permitted = allowed_sensitivities(role)
+        self.max_sensitivity = max_sensitivity
+        self.permitted = allowed_sensitivities(role, max_sensitivity)
 
     @classmethod
     def of(cls, access: "WorkspaceAccess") -> "ReadScope":
-        return cls(access.workspace_id, access.role)
+        return cls(access.workspace_id, access.role, access.max_sensitivity)
 
     def may_read(self, sensitivity: str) -> bool:
         return sensitivity in self.permitted
@@ -134,6 +144,8 @@ class WorkspaceAccess:
     # (humans, bootstrap owner token, legacy grants, or credentials minted
     # without an explicit scope list). A frozenset means only those ops.
     scopes: frozenset[str] | None = None
+    max_sensitivity: str | None = None
+    credential_id: str | None = None
 
     @property
     def workspace_id(self) -> str:
@@ -149,7 +161,7 @@ class WorkspaceAccess:
 
     @property
     def permitted(self) -> set[str]:
-        return allowed_sensitivities(self.role)
+        return allowed_sensitivities(self.role, self.max_sensitivity)
 
     def can_read_source(self, source_id: str, sensitivity: str) -> bool:
         return sensitivity in self.permitted
@@ -305,6 +317,8 @@ def resolve_workspace(
             actor_kind="token",
             actor_id=token_preview(hashed.key_prefix),
             scopes=scopes,
+            max_sensitivity=hashed.max_sensitivity,
+            credential_id=hashed.id,
         )
 
     grants = list(db.scalars(select(WorkspaceGrant).where(WorkspaceGrant.principal == token)).all())
@@ -401,6 +415,17 @@ def token_preview(principal: str) -> str:
     if len(principal) <= 12:
         return principal[:4] + "…"
     return f"{principal[:8]}…{principal[-4:]}"
+
+
+def read_actor(access: WorkspaceAccess) -> str:
+    """Return a safe activity label for the resolved caller."""
+    if access.actor_kind == "user":
+        return (access.actor_id or access.principal)[:80]
+    if access.actor_id:
+        return access.actor_id[:80]
+    if access.role == "owner":
+        return "owner"
+    return token_preview(access.principal)[:80]
 
 
 def actor_ref(access: "WorkspaceAccess | None") -> tuple[str, str | None]:

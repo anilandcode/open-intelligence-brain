@@ -21,7 +21,7 @@ from brain.mcp_server import (
     scratch_write_scoped,
     search_sources_scoped,
 )
-from brain.models import DEFAULT_WORKSPACE_ID, AgentNote, Knowledge, Workspace
+from brain.models import DEFAULT_WORKSPACE_ID, AgentNote, Knowledge, Source, Workspace
 from brain.retrieval import vector_search
 from brain.vectors import ensure_pgvector, forget, pgvector_ready
 
@@ -31,9 +31,9 @@ RENEWAL = "Renewal discounts for annual contracts are capped at fifteen percent 
 ONBOARDING = "Onboarding calls with enterprise customers are scheduled within two working days."
 
 
-def _scope(role: str = "owner") -> ReadScope:
+def _scope(role: str = "owner", max_sensitivity: str | None = None) -> ReadScope:
     with SessionLocal() as db:
-        return ReadScope(ensure_default_workspace(db).id, role)
+        return ReadScope(ensure_default_workspace(db).id, role, max_sensitivity)
 
 
 def _capture(client, headers, content, title="Note", sensitivity="internal"):
@@ -53,6 +53,35 @@ def _member():
 
 
 class TestScratchpad:
+    def test_public_write_is_refused_and_internal_ceiling_round_trips(self, client):
+        public_scope = _scope("owner", "public")
+        public_principal = "public-only-agent"
+        with pytest.raises(ValueError, match="Scratch notes need at least an internal ceiling"):
+            scratch_write_scoped(public_scope, content=NOTE, principal_preview=public_principal)
+        assert scratch_read_scoped(public_scope, principal_preview=public_principal).notes == []
+
+        scope = _scope("owner", "internal")
+        principal = "internal-ceiling-agent"
+        written = scratch_write_scoped(scope, content=NOTE, principal_preview=principal)
+        with SessionLocal() as db:
+            stored = db.get(AgentNote, written.note_id)
+            assert stored is not None
+            assert stored.sensitivity == "internal"
+
+        listed = scratch_read_scoped(scope, principal_preview=principal)
+        assert [note.note_id for note in listed.notes] == [written.note_id]
+
+        promoted = scratch_promote_scoped(
+            scope,
+            note_id=written.note_id,
+            principal_preview=principal,
+        )
+        assert promoted.status == "awaiting_review"
+        with SessionLocal() as db:
+            source = db.get(Source, promoted.source_id)
+            assert source is not None
+            assert source.sensitivity == "internal"
+
     @pytest.mark.asyncio
     async def test_agent_writes_reads_and_promotes_a_note(self, client, headers):
         async with Client(mcp, raise_exceptions=True) as agent:
