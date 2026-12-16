@@ -257,7 +257,7 @@ _RESTRICTED_REQUESTS = [
         "PUT",
         "/api/v1/connections/app-credentials",
         {"json": {"toolkit_slug": "x", "client_id": "client-id"}},
-        "connectors:manage",
+        "admin",
         id="connection-app-credentials",
     ),
     pytest.param(

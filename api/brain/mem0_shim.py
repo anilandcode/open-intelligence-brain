@@ -138,7 +138,7 @@ def create_memories(
     results: list[dict[str, Any]] = []
 
     # 3. If auto_approve is True (standard for Mem0 parity), approve proposals to canonical
-    if payload.auto_approve and proposals:
+    if payload.auto_approve and actor.has_scope("reviews:write") and proposals:
         for prop in proposals:
             try:
                 # If Conflict Radar detected a conflict, resolve or supersede

@@ -1138,8 +1138,13 @@ def delete_scratch_note(
     db: Session = Depends(get_db),
 ):
     require_scope(access, "memory:write")
+    author = (
+        None
+        if access.actor_kind == "user" and access.can_administer
+        else token_preview(access.principal)
+    )
     try:
-        note = readable_note(db, ReadScope.of(access), note_id, author=None)
+        note = readable_note(db, ReadScope.of(access), note_id, author=author)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     db.delete(note)
