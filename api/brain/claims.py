@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .access import ReadScope
 from .config import get_settings
 from .entities import EntityRef, clean_refs
 from .extraction import is_near_duplicate, looks_time_sensitive, statement_terms
@@ -198,12 +199,11 @@ class CanonIndex:
         self.items = [(item, statement_terms(item.statement)) for item in items]
 
     @classmethod
-    def load(cls, db: Session, workspace_id: str) -> CanonIndex:
-        rows = db.scalars(
-            select(Knowledge).where(
-                Knowledge.workspace_id == workspace_id, Knowledge.status == "canonical"
-            )
-        ).all()
+    def load(cls, db: Session, workspace_id: str, scope: ReadScope | None = None) -> CanonIndex:
+        query = select(Knowledge).where(
+            Knowledge.workspace_id == workspace_id, Knowledge.status == "canonical"
+        )
+        rows = db.scalars(scope.apply(query, Knowledge) if scope else query).all()
         return cls(list(rows))
 
     def relate(self, statement: str) -> tuple[str, str | None]:

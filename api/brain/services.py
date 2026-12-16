@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import DateTime, func, or_, select
+from sqlalchemy import DateTime, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, actor_ref, workspace_counts
@@ -247,20 +247,18 @@ def check_proposal_conflict(
     workspace_id: str,
     statement: str,
     prop_type: str,
+    scope: ReadScope | None = None,
 ) -> tuple[str | None, str | None]:
     """Conflict Radar: detects potential contradictions with active canonical knowledge.
 
     Returns (conflicting_knowledge_id, conflict_note) or (None, None).
     """
-    active_knowledge = list(
-        db.scalars(
-            select(Knowledge).where(
-                Knowledge.workspace_id == workspace_id,
-                Knowledge.status == "canonical",
-                Knowledge.valid_to.is_(None),
-            )
-        ).all()
+    query = select(Knowledge).where(
+        Knowledge.workspace_id == workspace_id,
+        Knowledge.status == "canonical",
+        Knowledge.valid_to.is_(None),
     )
+    active_knowledge = list(db.scalars(scope.apply(query, Knowledge) if scope else query).all())
     if not active_knowledge:
         return None, None
 
@@ -308,12 +306,16 @@ class KnownStatements:
             self.add(statement)
 
     @classmethod
-    def load(cls, db: Session, workspace_id: str) -> "KnownStatements":
+    def load(
+        cls, db: Session, workspace_id: str, scope: ReadScope | None = None
+    ) -> "KnownStatements":
+        proposal_query = select(Proposal.statement).where(Proposal.workspace_id == workspace_id)
+        knowledge_query = select(Knowledge.statement).where(Knowledge.workspace_id == workspace_id)
         proposals = db.scalars(
-            select(Proposal.statement).where(Proposal.workspace_id == workspace_id)
+            scope.apply(proposal_query, Proposal) if scope else proposal_query
         ).all()
         canonical = db.scalars(
-            select(Knowledge.statement).where(Knowledge.workspace_id == workspace_id)
+            scope.apply(knowledge_query, Knowledge) if scope else knowledge_query
         ).all()
         return cls([*proposals, *canonical])
 
@@ -474,7 +476,8 @@ def add_source_version(
             )
     db.flush()
 
-    known = KnownStatements.load(db, source.workspace_id) if candidates else None
+    read_scope = ReadScope.of(actor) if actor else ReadScope(source.workspace_id, "owner")
+    known = KnownStatements.load(db, source.workspace_id, read_scope) if candidates else None
     selected: list[_Candidate] = []
     skipped_duplicate = 0
     for candidate in sorted(candidates, key=lambda row: (-row.score, row.order)):
@@ -493,13 +496,13 @@ def add_source_version(
     skipped_over_cap = max(len(selected) - cap, 0) if cap > 0 else 0
     if skipped_over_cap:
         selected = selected[:cap]
-    canon = CanonIndex.load(db, source.workspace_id) if selected else None
-    known_entities = EntityIndex.load(db, source.workspace_id) if selected else None
+    canon = CanonIndex.load(db, source.workspace_id, read_scope) if selected else None
+    known_entities = EntityIndex.load(db, source.workspace_id, read_scope) if selected else None
     # Back into reading order, so the queue follows the source.
     for candidate in sorted(selected, key=lambda row: row.order):
         relation, target = canon.relate(candidate.statement) if canon else ("new", None)
         conflict_id, conflict_note = check_proposal_conflict(
-            db, source.workspace_id, candidate.statement, candidate.kind
+            db, source.workspace_id, candidate.statement, candidate.kind, read_scope
         )
         proposal = Proposal(
             id=new_id("prop"),
@@ -766,7 +769,7 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
         return 0
 
     created = 0
-    known = KnownStatements.load(db, source.workspace_id)
+    known = KnownStatements.load(db, source.workspace_id, scope)
     for fact in facts:
         # One engine fact, one proposal: re-syncing must not duplicate the
         # queue, and a fact the workspace already holds (from this source or
@@ -790,7 +793,7 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
             else classify_statement(fact.text)
         )
         conflict_id, conflict_note = check_proposal_conflict(
-            db, source.workspace_id, fact.text, fact_type
+            db, source.workspace_id, fact.text, fact_type, scope
         )
         proposal = Proposal(
             id=new_id("prop"),
@@ -1948,12 +1951,7 @@ def seed_demo(db: Session, workspace_id: str) -> None:
 
 def overview(db: Session, scope: ReadScope) -> dict:
     events = list(
-        db.scalars(
-            select(AuditEvent)
-            .where(AuditEvent.workspace_id == scope.workspace_id)
-            .order_by(AuditEvent.created_at.desc())
-            .limit(6)
-        ).all()
+        db.scalars(_audit_events_query(scope).order_by(AuditEvent.created_at.desc()).limit(6)).all()
     )
     status = engine_status(scope.workspace_id)
     return {
@@ -1975,6 +1973,30 @@ def overview(db: Session, scope: ReadScope) -> dict:
             "degraded": status.degraded,
         },
     }
+
+
+def _audit_events_query(scope: ReadScope):
+    stmt = select(AuditEvent).where(AuditEvent.workspace_id == scope.workspace_id)
+    if {"public", "internal", "private"} <= scope.permitted:
+        return stmt
+    readable_proposals = scope.apply(select(Proposal.id), Proposal)
+    readable_knowledge = scope.apply(select(Knowledge.id), Knowledge)
+    return stmt.where(
+        or_(
+            and_(
+                AuditEvent.resource_type == "source",
+                AuditEvent.resource_id.in_(scope.source_ids()),
+            ),
+            and_(
+                AuditEvent.resource_type == "proposal",
+                AuditEvent.resource_id.in_(readable_proposals),
+            ),
+            and_(
+                AuditEvent.resource_type == "knowledge",
+                AuditEvent.resource_id.in_(readable_knowledge),
+            ),
+        )
+    )
 
 
 def export_workspace_data(db: Session, scope: ReadScope) -> dict:
@@ -2021,7 +2043,12 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
     knowledge_ids = {row.id for row in knowledge}
     revisions = sorted(
         db.scalars(
-            select(KnowledgeRevision).where(KnowledgeRevision.knowledge_id.in_(knowledge_ids))
+            select(KnowledgeRevision)
+            .join(Source, Source.id == KnowledgeRevision.source_id)
+            .where(
+                KnowledgeRevision.knowledge_id.in_(knowledge_ids),
+                Source.id.in_(scope.source_ids()),
+            )
         ).all(),
         key=lambda row: (row.knowledge_id, row.revision),
     )
@@ -2057,11 +2084,7 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
         else []
     )
     events = sorted(
-        db.scalars(
-            select(AuditEvent)
-            .where(AuditEvent.workspace_id == workspace_id)
-            .order_by(AuditEvent.created_at)
-        ).all(),
+        db.scalars(_audit_events_query(scope).order_by(AuditEvent.created_at)).all(),
         key=lambda row: row.created_at,
     )
 
@@ -2121,10 +2144,20 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 "critic_notes": row.critic_notes or "",
                 "summary": row.summary or "",
                 "tags": row.tags or "[]",
-                "conflict_with_id": row.conflict_with_id,
-                "conflict_note": row.conflict_note,
-                "relation": row.relation or "new",
-                "target_knowledge_id": row.target_knowledge_id,
+                "conflict_with_id": (
+                    row.conflict_with_id if row.conflict_with_id in knowledge_ids else None
+                ),
+                "conflict_note": (
+                    row.conflict_note if row.conflict_with_id in knowledge_ids else None
+                ),
+                "relation": (
+                    "new"
+                    if row.target_knowledge_id and row.target_knowledge_id not in knowledge_ids
+                    else row.relation or "new"
+                ),
+                "target_knowledge_id": (
+                    row.target_knowledge_id if row.target_knowledge_id in knowledge_ids else None
+                ),
                 "confidence": row.confidence,
                 "entities": row.entities or "[]",
                 "time_sensitive": bool(row.time_sensitive),
@@ -2219,6 +2252,20 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
     }
 
 
+def _has_non_token_audit_event(db: Session, workspace_id: str) -> bool:
+    return (
+        db.scalar(
+            select(AuditEvent.id)
+            .where(
+                AuditEvent.workspace_id == workspace_id,
+                func.substr(AuditEvent.action, 1, 6) != "token.",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     required = {
         "sources",
@@ -2263,8 +2310,8 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     empty_workspace = all(
         (db.scalar(select(func.count(model.id)).where(model.workspace_id == workspace_id)) or 0)
         == 0
-        for model in (Source, Proposal, Knowledge, AuditEvent)
-    )
+        for model in (Source, Proposal, Knowledge)
+    ) and not _has_non_token_audit_event(db, workspace_id)
     if not empty_workspace:
         blockers.append("Restore requires an empty workspace; existing data is never overwritten")
     counts = {
@@ -2560,8 +2607,8 @@ def transfer_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     empty_workspace = all(
         (db.scalar(select(func.count(model.id)).where(model.workspace_id == workspace_id)) or 0)
         == 0
-        for model in (Source, Proposal, Knowledge, Entity, EvalQuestion, AuditEvent)
-    )
+        for model in (Source, Proposal, Knowledge, Entity, EvalQuestion)
+    ) and not _has_non_token_audit_event(db, workspace_id)
     if not empty_workspace:
         blockers.append("Transfer requires an empty workspace; existing data is never overwritten")
     counts = {

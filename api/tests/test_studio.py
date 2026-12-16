@@ -178,6 +178,66 @@ class TestInterviews:
         resp = client.post(f"/api/v1/studio/interviews/{sid}/complete", headers=headers)
         assert resp.status_code == 409
 
+    def test_public_ceiling_cannot_read_interviews(self, client, headers):
+        interview = client.post(
+            "/api/v1/studio/interviews",
+            json={"title": "PRIVATE_INTERVIEW_DO_NOT_EXPOSE"},
+            headers=headers,
+        ).json()
+        question = client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions",
+            json={"question_text": "What is the confidential plan?"},
+            headers=headers,
+        ).json()
+        client.post(
+            f"/api/v1/studio/interviews/{interview['id']}/questions/{question['id']}/respond",
+            json={"response_text": "PRIVATE_INTERVIEW_RESPONSE_DO_NOT_EXPOSE"},
+            headers=headers,
+        )
+        created = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={
+                "name": "Public ceiling admin",
+                "role": "admin",
+                "max_sensitivity": "public",
+                "scopes": ["admin", "brain:read"],
+            },
+        )
+        assert created.status_code == 201, created.text
+        restricted = {"X-Brain-Token": created.json()["principal"]}
+
+        assert client.get("/api/v1/studio/interviews", headers=restricted).json() == []
+        detail = client.get(
+            f"/api/v1/studio/interviews/{interview['id']}",
+            headers=restricted,
+        )
+        assert detail.status_code == 404
+        assert "PRIVATE_INTERVIEW_RESPONSE_DO_NOT_EXPOSE" not in detail.text
+        assert (
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions",
+                json={"question_text": "Hidden question?"},
+                headers=restricted,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/questions/{question['id']}/respond",
+                json={"response_text": "Hidden response"},
+                headers=restricted,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/v1/studio/interviews/{interview['id']}/complete",
+                headers=restricted,
+            ).status_code
+            == 404
+        )
+
 
 class TestDrafts:
     def test_create_draft(self, client, headers):

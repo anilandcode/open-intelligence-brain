@@ -178,7 +178,7 @@ def build_today(
             )
         )
 
-    if can_administer:
+    if can_administer and "private" in scope.permitted:
         open_rows = list_unanswered(db, scope.workspace_id, limit=5)
         open_count = db.scalar(
             select(func.count(UnansweredQuestion.id)).where(

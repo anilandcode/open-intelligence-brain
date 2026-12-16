@@ -314,6 +314,38 @@ def add_grant_scope_and_expiry() -> list[str]:
     return added
 
 
+def add_agent_access_columns() -> list[str]:
+    """Add credential ceilings, OAuth credential links, and usage actors."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    wanted = {
+        "api_credentials": [("max_sensitivity", "VARCHAR(20)")],
+        "mcp_oauth_pending": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "mcp_oauth_codes": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "mcp_oauth_tokens": [
+            ("credential_id", "VARCHAR(32)"),
+            ("max_sensitivity", "VARCHAR(20)"),
+        ],
+        "usage_events": [("actor", "VARCHAR(80)")],
+    }
+    with engine.begin() as connection:
+        for table, cols in wanted.items():
+            if table not in columns:
+                continue
+            for column, definition in cols:
+                if column in columns[table]:
+                    continue
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                added.append(f"{table}.{column}")
+    return added
+
+
 def add_turn_lease_columns() -> list[str]:
     """Add `leased_by` and `lease_expires_at` columns to turns.
 

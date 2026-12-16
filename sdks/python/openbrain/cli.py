@@ -476,6 +476,90 @@ def cmd_reindex(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_agents_list(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    try:
+        tokens = client.list_tokens()
+    except BrainError as exc:
+        print(f"{red('Agent token listing failed')}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(tokens, indent=2))
+        return 0
+    if not tokens:
+        print("No agent tokens.")
+        return 0
+    for token in tokens:
+        label = token.get("name") or token.get("principal_preview", token.get("id", ""))
+        ceiling = token.get("max_sensitivity") or "role default"
+        state = "revoked" if token.get("revoked_at") else "active"
+        print(
+            f"{bold(label)} [{token.get('role', 'member')}, {ceiling}, {state}] "
+            f"{dim(token.get('principal_preview', ''))}"
+        )
+    return 0
+
+
+def cmd_agents_create(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    scopes = (
+        [scope.strip() for scope in args.scopes.split(",") if scope.strip()]
+        if args.scopes
+        else None
+    )
+    try:
+        token = client.create_token(
+            name=args.name,
+            role=args.role,
+            scopes=scopes,
+            max_sensitivity=args.max_sensitivity,
+            expires_in_hours=args.expires_in_hours,
+        )
+    except BrainError as exc:
+        print(f"{red('Agent token creation failed')}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(token, indent=2))
+    else:
+        print("Save this token now; it cannot be shown again.")
+        print(f"Name: {token.get('name', args.name)}")
+        print(f"Token: {token.get('principal', '')}")
+    return 0
+
+
+def cmd_agents_revoke(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    try:
+        client.revoke_token(args.credential_id)
+    except BrainError as exc:
+        print(f"{red('Agent token revocation failed')}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"revoked": args.credential_id}))
+    else:
+        print(f"{green('✔ Revoked agent token:')} {bold(args.credential_id)}")
+    return 0
+
+
+def cmd_agents_activity(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    try:
+        activity = client.agent_activity(actor=args.actor, limit=args.limit)
+    except BrainError as exc:
+        print(f"{red('Agent activity fetch failed')}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(activity, indent=2))
+    else:
+        for event in activity:
+            print(
+                f"{event.get('created_at', '')} {event.get('actor') or 'unknown'} "
+                f"[{event.get('context', '')}] {event.get('query', '')}"
+            )
+            print(f"  {event.get('statement', '')}")
+    return 0
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     client = get_client(args)
     try:
@@ -683,6 +767,44 @@ def build_parser() -> argparse.ArgumentParser:
         "reindex", parents=[common], help="Reindex vector embeddings and FTS"
     )
     p_reindex.set_defaults(func=cmd_reindex)
+
+    # agent access
+    p_agents = sub.add_parser(
+        "agents", parents=[common], help="Manage agent access and read activity"
+    )
+    agents_sub = p_agents.add_subparsers(dest="agents_action", required=True)
+    p_agents_list = agents_sub.add_parser(
+        "list", parents=[common], help="List credential previews"
+    )
+    p_agents_list.set_defaults(func=cmd_agents_list)
+    p_agents_create = agents_sub.add_parser(
+        "create", parents=[common], help="Create an API credential"
+    )
+    p_agents_create.add_argument("--name", required=True, help="Credential name")
+    p_agents_create.add_argument(
+        "--role", choices=["member", "admin", "owner"], default="member"
+    )
+    p_agents_create.add_argument("--scopes", help="Comma-separated operation scopes")
+    p_agents_create.add_argument(
+        "--max-sensitivity",
+        choices=["public", "internal", "private"],
+        help="Optional read ceiling",
+    )
+    p_agents_create.add_argument(
+        "--expires-in-hours", type=int, help="Credential lifetime (1–8760 hours)"
+    )
+    p_agents_create.set_defaults(func=cmd_agents_create)
+    p_agents_revoke = agents_sub.add_parser(
+        "revoke", parents=[common], help="Revoke a credential by ID"
+    )
+    p_agents_revoke.add_argument("credential_id")
+    p_agents_revoke.set_defaults(func=cmd_agents_revoke)
+    p_agents_activity = agents_sub.add_parser(
+        "activity", parents=[common], help="Show recent agent reads"
+    )
+    p_agents_activity.add_argument("--actor", help="Filter by actor label")
+    p_agents_activity.add_argument("--limit", type=int, default=100)
+    p_agents_activity.set_defaults(func=cmd_agents_activity)
 
     # export
     p_export = sub.add_parser(

@@ -40,6 +40,7 @@ class UsageEvent(Base):
         String(40), default="search"
     )  # search, answer, draft, export
     query: Mapped[str] = mapped_column(Text, default="")
+    actor: Mapped[str | None] = mapped_column(String(80), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -51,6 +52,7 @@ def track_usage(
     knowledge_id: str,
     context: str = "search",
     query: str = "",
+    actor: str | None = None,
 ) -> UsageEvent:
     """Record that a knowledge atom was used."""
     event = UsageEvent(
@@ -59,6 +61,7 @@ def track_usage(
         workspace_id=workspace_id,
         context=context,
         query=query[:500],
+        actor=actor[:80] if actor else None,
     )
     db.add(event)
     db.flush()
@@ -71,10 +74,11 @@ def track_batch(
     knowledge_ids: list[str],
     context: str = "search",
     query: str = "",
+    actor: str | None = None,
 ) -> int:
     """Record usage for multiple knowledge atoms at once."""
     for kid in knowledge_ids:
-        track_usage(db, workspace_id, kid, context, query)
+        track_usage(db, workspace_id, kid, context, query, actor)
     db.commit()
     return len(knowledge_ids)
 

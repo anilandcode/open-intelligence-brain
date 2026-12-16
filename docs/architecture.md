@@ -40,6 +40,17 @@ external retrieval engine's metadata filter narrows a query but does not
 authorise it, so this check is applied on our read path, after the engine
 answers.
 
+Hashed API credentials may add a nullable `max_sensitivity` ceiling. The
+effective read ceiling is the lower of the role ceiling and credential ceiling;
+it never elevates a member to private access. `ReadScope.of(access)` carries
+that intersection through REST, Mem0, and MCP reads. OAuth rows retain the
+originating credential id and ceiling, and both token verification and refresh
+check that the credential is still active.
+
+Records without source-backed sensitivity labels that contain conversational
+text, such as Studio interviews and harness turns, are treated as private and
+hidden from callers whose effective ceiling excludes private.
+
 `workspace_id` is stored on the root tables only — `sources`, `proposals`,
 `knowledge`, `audit_events`. Child tables (`source_versions`, `source_spans`,
 `proposal_evidence`, `knowledge_revisions`) are reached through their parent, so
@@ -61,6 +72,10 @@ into the caller's. Moving a Brain is an explicit transfer instead: an owner or
 admin of a new, empty workspace confirms the source workspace id, every row is
 re-keyed with its citations, evidence and revisions intact, and grants, keys,
 members, sessions and audit actor ids stay behind.
+
+Restore and transfer treat only `token.*` audit actions as empty-workspace
+metadata. Those access-management audit rows are retained; any other audit
+action still blocks a restore or transfer into that workspace.
 
 ## Current components
 
@@ -88,6 +103,7 @@ members, sessions and audit actor ids stay behind.
 - **Content connectors** (`connectors.py`): `POST /api/v1/connectors/{provider}/ingest` fetches documents from Google Drive, Notion, OneDrive, GitHub (`owner/repo/blob/branch/path` or Issue/PR), and Slack (`channel_id` / thread `ts`) and hands them to `create_source_with_proposals`, so external content becomes a source + proposals for human review — never canonical.
 - **Encrypted backups & reviewed source deletion** (`services.py`): [Schema v4 workspace backups](export-format.md) support optional Fernet (AES-128-CBC + HMAC-SHA256) passphrase encryption with PBKDF2-HMAC-SHA256 (`GET /api/v1/export?passphrase=...`, `POST /api/v1/restore/preview`, `POST /api/v1/restore`). Reviewed source deletion (`DELETE /api/v1/sources/{id}`) fails closed with HTTP 409 whenever canonical knowledge or revision history references the source.
 - **Ecosystem SDKs, CLI & Mem0 shim** (`mem0_shim.py`, `sdks/python`, `sdks/typescript`): Drop-in `/v1/memories` compatibility router, Python SDK + `openbrain` CLI (`openbrain status|search|ask|ingest|review|policy|reindex|export|graph|delete-source`), and TypeScript SDK.
+- **Agent access** (`credentials.py`, `usage.py`): per-key sensitivity ceilings intersect role access; OAuth credentials are bound to their originating API key and are invalidated on revoke. `GET /api/v1/agents/activity` returns workspace-scoped, ceiling-filtered reads with non-secret actor labels. The Python SDK and `openbrain agents list|create|revoke|activity` manage keys and activity.
 - MCP HTTP adapter (`mcp_http.py`) exposing read-only tools (`search_brain` with `as_of`, `list_pending_reviews`, `get_knowledge`, `get_evidence`, `get_profile`, `build_context_package`, `list_entities`, `entity_profile`) over HTTP for remote agents. Every tool implementation takes an explicit `ReadScope` (`*_scoped` functions in `mcp_server.py`); the HTTP transport passes the resolved caller's scope, the stdio server passes the local owner scope.
 - Hosted Streamable HTTP MCP (`mcp_hosted.py` + `mcp_oauth.py`) at `/mcp` with OAuth 2.1 (dynamic registration, paste-token consent, PKCE) and dual Bearer auth (OAuth tokens or raw Brain API keys). Read tools query canonical knowledge; `capture_source` is proposal-only intake (never canonical/approving). Approval stays in the console. DB-backed tokens survive Cloud Run scale-to-zero. A `mcp_connections` telemetry table records each client that authenticates (OAuth **or** direct bearer, labelled by user-agent) and `GET /api/v1/mcp/connections` exposes it to owners/admins — always with `token_preview`-masked principals, never a credential.
 - Intelligence Studio (`studio.py`, `studio_api.py`) with guided interview sessions and draft builder.
@@ -96,6 +112,7 @@ members, sessions and audit actor ids stay behind.
 - Critic pass (`critic.py`) for evidence gap detection and quality signals on proposals.
 - Daily routines (`routines.py`) for scheduled digest delivery.
 - Usage tracking (`usage.py`) for knowledge citation and reuse analytics.
+- Agent read activity (`UsageEvent.actor`) records a safe key preview, owner/user identity, or local MCP label; raw credentials are never stored.
 - Held-out evaluation (`evaluation.py`) for Jev promotion decisions.
 - Hermes messaging (`messaging.py`) for digest and alert delivery.
 - Database migration support (`migrate.py`) for workspace, engine-link, and grant columns.
@@ -151,6 +168,8 @@ optional and offline by default (`BRAIN_MAB_BRIDGE_URL` empty means 503).
 29. An audit event names a caller, and never a raw credential. `actor_kind` is `user`, `token`, or `system`; a `token` is recorded only as a non-recoverable preview, so an audit table can never become a store of live credentials. Work nobody asked for (engine derivation, startup backfill) records `system` rather than borrowing a human or a token that did not act.
 30. Nothing may claim an actor it cannot name. Rows written before attribution existed resolve to `system`, not to a plausible person.
 31. Machine credential scopes are real. Hashed `api_credentials` may carry a scope set; write and admin routes call `require_scope`. Empty/unrestricted means owner-class ops for that principal. Legacy `workspace_grants` remain operation-unrestricted for the bootstrap owner token only.
+32. A hashed credential's optional `max_sensitivity` intersects, never raises, its role ceiling, and the same ceiling follows linked OAuth access and refresh tokens until revocation or expiry.
+33. Read activity records only a non-secret actor label and is returned to owners/admins within the same workspace and readable sensitivity scope.
 
 ## Data model
 

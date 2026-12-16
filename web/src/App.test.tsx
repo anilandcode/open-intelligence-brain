@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { clearToken, SESSION_KEY, TOKEN_KEY } from "./api";
+import type { AgentToken } from "./api";
 
 const overview = {
   sources: 1,
@@ -24,21 +25,76 @@ const source = { id: "src_1", title: "Interview", kind: "interview", sensitivity
 const proposal = { id: "prop_1", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Approved context makes generated work more distinctive.", rationale: "Candidate extracted from source.", source_excerpt: "Approved context makes generated work more distinctive.", status: "proposed", critic_notes: "", summary: "Candidate extracted from source.", tags: '["context"]', created_at: new Date().toISOString() };
 const knowledge = { id: "know_1", proposal_id: "prop_0", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Proprietary context improves generated work.", rationale: "Grounded in experience.", source_excerpt: "Proprietary context improves generated work.", status: "canonical", version: 1, approved_at: new Date().toISOString(), revision_count: 1, stale: false, conflict_ids: [] };
 const revision = { id: "rev_1", knowledge_id: knowledge.id, revision: 1, statement: knowledge.statement, rationale: knowledge.rationale, source_id: source.id, source_version_id: "srcv_1", source_span_id: "span_1", source_excerpt: knowledge.source_excerpt, change_note: "Initial approval", approved_at: knowledge.approved_at };
+const agentKey: AgentToken = {
+  id: "cred_agent_1",
+  workspace_id: "ws_1",
+  principal_preview: "brn_live_…9af3",
+  role: "member",
+  name: "Research agent",
+  max_sensitivity: "public",
+  scope: "brain:read,brain:ask",
+  scopes: ["brain:read", "brain:ask"],
+  expires_at: null,
+  created_at: "2026-01-01T00:00:00Z",
+  last_used_at: "2026-01-02T00:00:00Z",
+  revoked_at: null,
+  kind: "api_key",
+};
+const agentActivity = [{
+  actor: agentKey.principal_preview,
+  context: "search",
+  query: "launch milestones",
+  knowledge_id: knowledge.id,
+  statement: knowledge.statement,
+  created_at: "2026-01-02T00:00:00Z",
+}];
+const createdAgentKey = {
+  id: "cred_agent_new",
+  workspace_id: "ws_1",
+  principal: "brn_live_one-time-secret",
+  role: "member",
+  name: "New agent",
+  max_sensitivity: "public",
+  scopes: ["brain:read", "brain:ask"],
+  expires_at: "2026-02-01T00:00:00Z",
+  created_at: "2026-01-02T00:00:00Z",
+};
 
 function mockJson(value: unknown) {
   return Promise.resolve({ ok: true, json: () => Promise.resolve(value) } as Response);
 }
 
 describe("App", () => {
+  let currentAgentTokens: AgentToken[];
+
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
     vi.stubGlobal("scrollTo", vi.fn());
+    currentAgentTokens = [agentKey];
     // The bundle carries no token of its own, so the page meets every visitor —
     // including this test — with the access gate. A presented token is what
     // gets the workspace to render at all.
     window.sessionStorage.setItem(TOKEN_KEY, "test-token");
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.includes("/api/v1/agents/activity")) return mockJson(agentActivity);
+      if (url.endsWith("/tokens") && init?.method === "POST") {
+        currentAgentTokens = [...currentAgentTokens, {
+          ...agentKey,
+          id: createdAgentKey.id,
+          name: createdAgentKey.name,
+          principal_preview: "brn_live_…c1ae",
+        }];
+        return mockJson(createdAgentKey);
+      }
+      if (url.endsWith("/tokens")) return mockJson(currentAgentTokens);
+      if (url.includes("/tokens/") && init?.method === "DELETE") {
+        const id = url.split("/").at(-1);
+        currentAgentTokens = currentAgentTokens.map(token =>
+          token.id === id ? { ...token, revoked_at: new Date().toISOString() } : token,
+        );
+        return Promise.resolve({ ok: true, status: 204 } as Response);
+      }
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/integrity")) return mockJson(integrity);
       if (url.includes("/sources")) return mockJson([source]);
@@ -124,6 +180,78 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
     await user.click(screen.getByText(/1 revision · inspect or supersede/i));
     expect(await screen.findByText("Initial approval")).toBeInTheDocument();
+  });
+
+  it("renders agent keys and read activity with an actor filter", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "Agent access" }));
+
+    expect(await screen.findByRole("heading", { name: "Agent keys" })).toBeInTheDocument();
+    expect(screen.getByText("Research agent")).toBeInTheDocument();
+    expect(screen.getAllByText("brn_live_…9af3").length).toBeGreaterThan(0);
+    expect(screen.getByText("Public")).toBeInTheDocument();
+    expect(screen.getByText("brain:read, brain:ask")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "What agents read" })).toBeInTheDocument();
+    expect(screen.getByText("launch milestones")).toBeInTheDocument();
+    expect(screen.getByText(knowledge.statement)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Filter by actor"), agentKey.principal_preview);
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining(`actor=${encodeURIComponent(agentKey.principal_preview)}`),
+      expect.any(Object),
+    ));
+  });
+
+  it("shows a new agent key once and clears it when the panel closes", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "Agent access" }));
+    await screen.findByRole("heading", { name: "Agent keys" });
+
+    await user.type(screen.getByLabelText("Key name"), "New agent");
+    await user.selectOptions(screen.getByLabelText("Privacy ceiling"), "public");
+    await user.selectOptions(screen.getByLabelText("Expiry"), "720");
+    await user.click(screen.getByRole("checkbox", { name: /Can add notes for review/ }));
+    await user.click(screen.getByRole("button", { name: "Create agent key" }));
+
+    expect(await screen.findByText(createdAgentKey.principal)).toBeInTheDocument();
+    expect(screen.getByText(/This key cannot be shown again/)).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).not.toContain(createdAgentKey.principal);
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+
+    const post = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/tokens") && init?.method === "POST",
+    );
+    expect(post).toBeDefined();
+    const body = JSON.parse(String(post?.[1]?.body));
+    expect(body.max_sensitivity).toBe("public");
+    expect(body.expires_in_hours).toBe(720);
+    expect(body.scopes).toContain("sources:write");
+
+    await user.click(screen.getByRole("button", { name: "Close and clear key" }));
+    expect(screen.queryByText(createdAgentKey.principal)).not.toBeInTheDocument();
+  });
+
+  it("requires confirmation before revoking an agent key", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "Agent access" }));
+    await screen.findByRole("heading", { name: "Agent keys" });
+
+    await user.click(screen.getByRole("button", { name: "Revoke Research agent" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Revoking Research agent");
+    await user.click(screen.getByRole("button", { name: "Confirm revoke" }));
+
+    await waitFor(() => expect(screen.getByText("revoked")).toBeInTheDocument());
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith(`/tokens/${agentKey.id}`) && init?.method === "DELETE",
+    )).toBe(true);
   });
 
   it("shows the public landing and token gate without a workspace request", async () => {

@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .access import ReadScope, WorkspaceAccess, resolve_request_access
+from .access import ReadScope, WorkspaceAccess, require_in_workspace, resolve_request_access
 from .database import get_db
 from .models import Knowledge, new_id
 from .schemas import SourceCreate
@@ -67,6 +67,11 @@ def _read_scope(access: WorkspaceAccess = Depends(_resolve_access)) -> ReadScope
     return ReadScope.of(access)
 
 
+def _require_private_read(access: WorkspaceAccess) -> None:
+    if "private" not in access.permitted:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 # --- Interview endpoints ---
 
 
@@ -76,6 +81,8 @@ def list_interviews(
     db: Session = Depends(get_db),
 ):
     """List interview sessions in the workspace."""
+    if "private" not in access.permitted:
+        return []
     sessions = list(
         db.scalars(
             select(InterviewSession)
@@ -159,6 +166,7 @@ def get_interview(
     db: Session = Depends(get_db),
 ):
     """Get an interview session with all questions and responses."""
+    _require_private_read(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -198,6 +206,7 @@ def add_question(
     db: Session = Depends(get_db),
 ):
     """Add a question to an interview session."""
+    _require_private_read(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -234,6 +243,7 @@ def submit_response(
     db: Session = Depends(get_db),
 ):
     """Submit a response to an interview question."""
+    _require_private_read(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -258,6 +268,7 @@ def complete_interview(
     proposals from each response. All proposals enter the normal review
     queue — nothing becomes canonical without human approval.
     """
+    _require_private_read(access)
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -346,6 +357,8 @@ def list_drafts(
     db: Session = Depends(get_db),
 ):
     """List drafts in the workspace."""
+    if "private" not in access.permitted:
+        return []
     drafts = list(
         db.scalars(
             select(Draft)
@@ -418,6 +431,7 @@ def get_draft(
     db: Session = Depends(get_db),
 ):
     """Get a draft with all sections and citations."""
+    _require_private_read(access)
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -438,7 +452,10 @@ def get_draft(
         # Load knowledge items for each citation
         knowledge_items = []
         for c in citations:
-            k = db.get(Knowledge, c.knowledge_id)
+            try:
+                k = require_in_workspace(db, access, Knowledge, c.knowledge_id)
+            except HTTPException:
+                continue
             if k:
                 knowledge_items.append(
                     {
@@ -503,15 +520,14 @@ def add_section(
     # Add citations
     citations = []
     for kid in payload.knowledge_ids:
-        k = db.get(Knowledge, kid)
-        if k and k.workspace_id == access.workspace_id:
-            citation = DraftCitation(
-                id=new_id("dcit"),
-                section_id=section.id,
-                knowledge_id=kid,
-            )
-            db.add(citation)
-            citations.append(citation)
+        require_in_workspace(db, access, Knowledge, kid)
+        citation = DraftCitation(
+            id=new_id("dcit"),
+            section_id=section.id,
+            knowledge_id=kid,
+        )
+        db.add(citation)
+        citations.append(citation)
 
     db.commit()
     db.refresh(section)
@@ -535,6 +551,7 @@ def update_section(
     db: Session = Depends(get_db),
 ):
     """Update a draft section's content and citations."""
+    _require_private_read(access)
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -556,9 +573,8 @@ def update_section(
             db.delete(old)
         # Add new
         for kid in payload.knowledge_ids:
-            k = db.get(Knowledge, kid)
-            if k and k.workspace_id == access.workspace_id:
-                db.add(DraftCitation(id=new_id("dcit"), section_id=section_id, knowledge_id=kid))
+            require_in_workspace(db, access, Knowledge, kid)
+            db.add(DraftCitation(id=new_id("dcit"), section_id=section_id, knowledge_id=kid))
 
     db.commit()
     db.refresh(section)
@@ -567,7 +583,10 @@ def update_section(
     )
     knowledge_items = []
     for c in citations:
-        k = db.get(Knowledge, c.knowledge_id)
+        try:
+            k = require_in_workspace(db, access, Knowledge, c.knowledge_id)
+        except HTTPException:
+            continue
         if k:
             knowledge_items.append({"id": k.id, "statement": k.statement, "type": k.type})
     return DraftSectionRead(
@@ -617,11 +636,12 @@ def assemble_draft(
     # Validate all knowledge IDs belong to this workspace
     items = []
     for kid in payload.knowledge_ids:
-        k = db.get(Knowledge, kid)
-        if k is None or k.workspace_id != access.workspace_id:
-            raise HTTPException(status_code=404, detail=f"Knowledge item {kid} not found")
+        try:
+            k = require_in_workspace(db, access, Knowledge, kid)
+        except HTTPException as exc:
+            raise HTTPException(status_code=404, detail="Knowledge item not found") from exc
         if k.status != "canonical":
-            raise HTTPException(status_code=409, detail=f"Item {kid} is not canonical")
+            raise HTTPException(status_code=409, detail="Knowledge item is not canonical")
         items.append(k)
 
     # Create draft
@@ -695,9 +715,11 @@ def assemble_draft(
         total_citations += len(citations)
         knowledge_items = []
         for c in citations:
-            k = db.get(Knowledge, c.knowledge_id)
-            if k:
-                knowledge_items.append({"id": k.id, "statement": k.statement, "type": k.type})
+            try:
+                k = require_in_workspace(db, access, Knowledge, c.knowledge_id)
+            except HTTPException:
+                continue
+            knowledge_items.append({"id": k.id, "statement": k.statement, "type": k.type})
         section_reads.append(
             DraftSectionRead(
                 id=s.id,

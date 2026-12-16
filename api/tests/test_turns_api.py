@@ -58,6 +58,35 @@ def test_turn_detail_carries_the_transcript_and_the_plan(client):
     assert [row["id"] for row in listed] == [turn_id]
 
 
+def test_public_ceiling_cannot_read_private_turns(client):
+    turn_id = _intake(client, text="PRIVATE_TURN_TEXT_DO_NOT_EXPOSE").json()["turn"]["id"]
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=HEADERS,
+        json={
+            "name": "Public ceiling admin",
+            "role": "admin",
+            "max_sensitivity": "public",
+            "scopes": ["admin", "brain:read"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    restricted = {"X-Brain-Token": created.json()["principal"]}
+
+    listed = client.get("/api/v1/turns", headers=restricted)
+    assert listed.status_code == 200
+    assert listed.json() == []
+    detail = client.get(f"/api/v1/turns/{turn_id}", headers=restricted)
+    assert detail.status_code == 404
+    assert "PRIVATE_TURN_TEXT_DO_NOT_EXPOSE" not in detail.text
+    stopped = client.post(
+        f"/api/v1/turns/{turn_id}/stop",
+        headers=restricted,
+        json={"reason": "not visible"},
+    )
+    assert stopped.status_code == 404
+
+
 def test_an_answer_turn_spends_two_steps_and_then_stops(client):
     turn_id = _intake(client, model_output="ANSWER conf=0.95", evidence_strength=0.95).json()[
         "turn"

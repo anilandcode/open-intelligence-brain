@@ -1185,6 +1185,176 @@
   margin-top: var(--space-1);
 }
 
+.agent-access-page {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.agent-access-page .panel-card {
+  margin: 0;
+}
+
+.agent-key-row {
+  align-items: stretch;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.agent-key-heading,
+.agent-issued-actions,
+.agent-key-copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-key-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+  width: 100%;
+  font-size: var(--text-xs);
+}
+
+.agent-key-details span {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.agent-key-details strong {
+  display: block;
+  color: var(--foreground);
+  margin-bottom: 3px;
+}
+
+.agent-activity-filter {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.agent-activity-filter label,
+.agent-issued-key > label {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.agent-activity-filter input {
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--foreground);
+}
+
+.agent-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.agent-activity-list li {
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.agent-activity-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.agent-activity-meta strong {
+  color: var(--foreground);
+}
+
+.agent-activity-meta time {
+  margin-left: auto;
+}
+
+.agent-activity-list p {
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.agent-issued-key > h2,
+.agent-issued-key > p,
+.agent-issued-key > label,
+.agent-issued-key > pre,
+.agent-issued-key > .agent-key-copy-row,
+.agent-issued-key > .agent-issued-actions,
+.agent-issued-key > [role="status"] {
+  margin-left: var(--space-5);
+  margin-right: var(--space-5);
+}
+
+.agent-issued-key > h2 {
+  margin-top: var(--space-5);
+}
+
+.agent-key-copy-row {
+  margin-top: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.agent-key-copy-row code,
+.agent-issued-key pre {
+  max-width: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: var(--surface-muted);
+  border-radius: var(--radius-control);
+  padding: var(--space-3);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+}
+
+.agent-key-copy-row code {
+  flex: 1;
+}
+
+.agent-issued-key > pre {
+  margin-top: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.agent-issued-actions {
+  justify-content: flex-end;
+  margin-bottom: var(--space-5);
+}
+
+.agent-revoke-confirm {
+  position: fixed;
+  z-index: 110;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(480px, calc(100vw - 32px));
+  box-shadow: var(--shadow-lg);
+}
+
+.agent-revoke-confirm > h2,
+.agent-revoke-confirm > p,
+.agent-revoke-confirm > .agent-issued-actions {
+  margin: var(--space-4);
+}
+
 /* Graph: nodes clipped their labels, legend and filters were dim. */
 .graph-inner {
   position: relative;

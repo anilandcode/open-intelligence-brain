@@ -574,6 +574,7 @@ class ApiCredential(Base):
     key_prefix: Mapped[str] = mapped_column(String(40), index=True)
     key_hash: Mapped[str] = mapped_column(String(64), index=True)
     role: Mapped[str] = mapped_column(String(20), default="member")
+    max_sensitivity: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )

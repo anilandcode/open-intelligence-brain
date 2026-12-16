@@ -17,6 +17,7 @@ from .access import (
     audit_access,
     ensure_default_workspace,
     grant_workspace,
+    read_actor,
     require_in_workspace,
     require_scope,
     resolve_request_access,
@@ -62,6 +63,7 @@ from .middleware import (
     SecurityHeadersMiddleware,
 )
 from .migrate import (
+    add_agent_access_columns,
     add_audit_actor_columns,
     add_engine_link_columns,
     add_grant_scope_and_expiry,
@@ -94,6 +96,7 @@ from .models import (
 )
 from .retrieval import SEARCH_INDEX_VERSION, dialect_name, ensure_fts, rebuild_fts
 from .schemas import (
+    AgentActivityRead,
     AgentNoteRead,
     ApprovalRequest,
     BatchApprovalRequest,
@@ -214,7 +217,7 @@ from .unanswered import build_today, list_unanswered, record_answer
 # Imported at module level on purpose: UsageEvent must be registered on Base
 # before lifespan's create_all runs, or usage_events never exists on a fresh
 # database and every /api/v1/usage* route 500s. Do not make this lazy.
-from .usage import top_used, track_batch, unused_knowledge, usage_summary
+from .usage import UsageEvent, top_used, track_batch, unused_knowledge, usage_summary
 from .vectors import ensure_pgvector
 
 settings = get_settings()
@@ -230,6 +233,11 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(error_msg)
 
     Base.metadata.create_all(engine)
+    agent_access_columns = add_agent_access_columns()
+    if agent_access_columns:
+        logging.getLogger(__name__).info(
+            "Added agent access columns: %s", ", ".join(agent_access_columns)
+        )
     # create_all does not alter existing tables, so an existing deployment needs
     # the columns added before any query that selects them.
     migrated = add_workspace_columns()
@@ -442,15 +450,19 @@ def proposal_view(
     """
     view = ProposalRead.model_validate(proposal).model_copy(update={"source_title": source_title})
     target = proposal.target_knowledge_id
+    updates = {}
     if target and targets is not None and target in targets:
-        return view.model_copy(update={"target_statement": targets[target]})
-    if target:
-        return view.model_copy(update={"relation": "new", "target_knowledge_id": None})
-    return view
+        updates["target_statement"] = targets[target]
+    elif target:
+        updates.update(relation="new", target_knowledge_id=None)
+    if proposal.conflict_with_id and (targets is None or proposal.conflict_with_id not in targets):
+        updates.update(conflict_with_id=None, conflict_note=None)
+    return view.model_copy(update=updates) if updates else view
 
 
 def readable_targets(db: Session, scope: ReadScope, proposals: list[Proposal]) -> dict[str, str]:
     ids = {p.target_knowledge_id for p in proposals if p.target_knowledge_id}
+    ids.update(p.conflict_with_id for p in proposals if p.conflict_with_id)
     if not ids:
         return {}
     rows = db.execute(
@@ -672,6 +684,7 @@ def create_workspace_token(
         name=payload.name,
         role=payload.role,
         scopes=normalised,
+        max_sensitivity=payload.max_sensitivity,
         expires_at=expires_at,
         owner_user_id=owner_user_id,
     )
@@ -682,6 +695,7 @@ def create_workspace_token(
         "token.created",
         f"Created {payload.role} credential"
         + (f" scoped to {scope_label}" if scope_label else "")
+        + f" (max sensitivity: {payload.max_sensitivity or 'role default'})"
         + (f" ({payload.name})" if payload.name else ""),
     )
     db.commit()
@@ -692,6 +706,7 @@ def create_workspace_token(
         principal=raw,
         role=cred.role,
         name=cred.name,
+        max_sensitivity=cred.max_sensitivity,
         scope=scope_label,
         scopes=list(normalised or []),
         expires_at=cred.expires_at,
@@ -732,6 +747,7 @@ def list_workspace_tokens(
                 principal_preview=token_preview(cred.key_prefix + "xxxx"),
                 role=cred.role,
                 name=cred.name,
+                max_sensitivity=cred.max_sensitivity,
                 scope=",".join(scopes) if scopes else None,
                 scopes=scopes,
                 expires_at=cred.expires_at,
@@ -1347,7 +1363,8 @@ def reject(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     source = db.get(Source, proposal.source_id)
-    return proposal_view(proposal, source.title if source else "")
+    targets = readable_targets(db, ReadScope.of(access), [proposal])
+    return proposal_view(proposal, source.title if source else "", targets)
 
 
 @app.post("/api/v1/proposals/batch-approve", response_model=BatchApprovalResponse)
@@ -1362,12 +1379,12 @@ def batch_approve(
     failed_ids: list[str] = []
 
     for prop_id in payload.proposal_ids:
-        proposal = db.get(Proposal, prop_id)
-        if (
-            proposal is None
-            or proposal.workspace_id != access.workspace_id
-            or proposal.status != "proposed"
-        ):
+        try:
+            proposal = require_in_workspace(db, access, Proposal, prop_id)
+        except HTTPException:
+            failed_ids.append(prop_id)
+            continue
+        if proposal.status != "proposed":
             failed_ids.append(prop_id)
             continue
         try:
@@ -1402,12 +1419,11 @@ def batch_reject(
     declined: list[str] = []
 
     for prop_id in payload.proposal_ids:
-        proposal = db.get(Proposal, prop_id)
-        if (
-            proposal is None
-            or proposal.workspace_id != access.workspace_id
-            or proposal.status != "proposed"
-        ):
+        try:
+            proposal = require_in_workspace(db, access, Proposal, prop_id)
+        except HTTPException:
+            continue
+        if proposal.status != "proposed":
             continue
         proposal.status = "rejected"
         record_review_with_engine(proposal, "decline", proposal.engine_memory_id)
@@ -1507,6 +1523,7 @@ def list_knowledge(
     knowledge_type: str | None = Query(default=None, alias="type", max_length=40),
     tag: str | None = Query(default=None, max_length=40),
     entity: str | None = Query(default=None, max_length=32),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
@@ -1523,6 +1540,15 @@ def list_knowledge(
         tag=tag,
         entity_id=entity,
     )
+    if q.strip() and items:
+        track_batch(
+            db,
+            scope.workspace_id,
+            [item.id for item in items],
+            context="search",
+            query=q,
+            actor=read_actor(access),
+        )
     return knowledge_views(db, scope, items)
 
 
@@ -1533,10 +1559,15 @@ def list_knowledge_revisions(
     db: Session = Depends(get_db),
 ):
     require_in_workspace(db, access, Knowledge, knowledge_id)
+    scope = ReadScope.of(access)
     return list(
         db.scalars(
             select(KnowledgeRevision)
-            .where(KnowledgeRevision.knowledge_id == knowledge_id)
+            .join(Source, Source.id == KnowledgeRevision.source_id)
+            .where(
+                KnowledgeRevision.knowledge_id == knowledge_id,
+                Source.id.in_(scope.source_ids()),
+            )
             .order_by(KnowledgeRevision.revision.desc())
         ).all()
     )
@@ -1740,6 +1771,7 @@ def chat(
             [c.knowledge_id for c in result.citations],
             context="answer",
             query=payload.question,
+            actor=read_actor(access),
         )
     return result
 
@@ -1937,6 +1969,8 @@ def turn_detail(db: Session, turn: TurnRow) -> TurnDetail:
 
 def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> TurnRow:
     """A turn outside the caller's workspace is 404, like every other record."""
+    if "private" not in access.permitted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     try:
         return harness_turns.load_turn(db, access, turn_id)
     except harness_turns.TurnNotFound as exc:
@@ -1955,6 +1989,8 @@ def list_turns(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    if "private" not in scope.permitted:
+        return []
     return harness_turns.list_turns(
         db, scope, status_filter=status_filter, channel=channel, limit=limit
     )
@@ -2101,7 +2137,7 @@ def get_routine_digest(
     from .access import ReadScope
     from .routines import build_digest, format_digest
 
-    scope = ReadScope(access.workspace_id, access.role)
+    scope = ReadScope.of(access)
     digest = build_digest(db, scope, since_hours=hours)
     return {
         "pending_proposals": digest.pending_proposals,
@@ -2179,6 +2215,55 @@ def get_usage_unused(
     return unused_knowledge(db, scope, limit=limit)
 
 
+@app.get("/api/v1/agents/activity", response_model=list[AgentActivityRead])
+def agent_activity(
+    actor: str | None = Query(default=None, max_length=80),
+    limit: int = Query(default=100, ge=1, le=500),
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    require_scope(access, "admin")
+    if not access.can_administer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an owner or admin can view agent activity",
+        )
+    stmt = (
+        select(
+            UsageEvent.actor,
+            UsageEvent.context,
+            UsageEvent.query,
+            UsageEvent.knowledge_id,
+            Knowledge.statement,
+            UsageEvent.created_at,
+        )
+        .join(Knowledge, Knowledge.id == UsageEvent.knowledge_id)
+        .where(
+            UsageEvent.workspace_id == access.workspace_id,
+            Knowledge.workspace_id == access.workspace_id,
+        )
+    )
+    if actor is not None:
+        stmt = stmt.where(UsageEvent.actor == actor)
+    rows = db.execute(
+        ReadScope.of(access)
+        .apply(stmt, Knowledge)
+        .order_by(UsageEvent.created_at.desc(), UsageEvent.id.desc())
+        .limit(limit)
+    ).all()
+    return [
+        AgentActivityRead(
+            actor=row.actor,
+            context=row.context,
+            query=row.query,
+            knowledge_id=row.knowledge_id,
+            statement=row.statement,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
 @app.get("/api/v1/evaluation")
 def run_jev_evaluation(
     access: WorkspaceAccess = Depends(resolve_access),
@@ -2206,10 +2291,16 @@ def run_jev_evaluation(
 def _require_admin(access: WorkspaceAccess) -> None:
     # Questions name approved items and the runner reads with its own scope,
     # so the set is managed by those who can read everything it may cite.
+    require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an owner or admin can manage the question set",
+        )
+    if "private" not in access.permitted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The credential sensitivity ceiling does not allow private evaluation data",
         )
 
 

@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .access import WorkspaceAccess, resolve_request_access
+from .access import WorkspaceAccess, read_actor, resolve_request_access
 from .database import get_db
 
 log = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ TOOL_DEFS = [
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
 
-def _call_tool(name: str, params: dict, scope: ReadScope) -> Any:
+def _call_tool(name: str, params: dict, scope: ReadScope, actor: str) -> Any:
     """Dispatch an MCP tool call to the matching implementation.
 
     `scope` is the resolved caller's read scope — every implementation is
@@ -124,9 +124,12 @@ def _call_tool(name: str, params: dict, scope: ReadScope) -> Any:
             scope=scope,
             as_of=params.get("as_of"),
             include_superseded=params.get("include_superseded", False),
+            actor=actor,
         ).model_dump()
     elif name == "ask_brain":
-        return ask_brain_scoped(question=params.get("question", ""), scope=scope).model_dump()
+        return ask_brain_scoped(
+            question=params.get("question", ""), scope=scope, actor=actor
+        ).model_dump()
     elif name == "list_pending_reviews":
         return list_pending_reviews_scoped(limit=params.get("limit", 10), scope=scope).model_dump()
     elif name == "inspect_brain_integrity":
@@ -147,6 +150,7 @@ def list_tools(
 async def call_tool(
     request: Request,
     access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
 ):
     """Call an MCP tool by name with parameters.
 
@@ -165,8 +169,10 @@ async def call_tool(
         return {"error": f"Unknown tool: {tool_name}. Available: {sorted(TOOL_NAMES)}"}
 
     scope = ReadScope.of(access)
+    actor = read_actor(access)
     try:
-        result = _call_tool(tool_name, params, scope)
+        db.commit()
+        result = _call_tool(tool_name, params, scope, actor)
         return {"tool": tool_name, "result": result}
     except Exception as exc:
         log.warning("MCP tool %s failed: %s", tool_name, exc)
