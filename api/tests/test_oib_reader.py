@@ -12,7 +12,7 @@ import pytest
 from brain.services import encrypt_backup_data
 
 READER = Path(__file__).resolve().parents[2] / "scripts" / "oib_reader.py"
-PASSPHRASE = "test-only cafe passphrase"
+PASSPHRASE = "test-only café passphrase"
 
 
 @pytest.fixture
@@ -30,9 +30,10 @@ def real_export(client, headers, tmp_path):
     assert source.is_success, source.text
     plaintext = client.get("/api/v1/export", headers=headers)
     assert plaintext.is_success, plaintext.text
-    encrypted = client.get(
+    encrypted = client.post(
         "/api/v1/export",
-        headers={**headers, "X-Brain-Encryption-Passphrase": PASSPHRASE},
+        headers=headers,
+        json={"passphrase": PASSPHRASE},
     )
     assert encrypted.is_success, encrypted.text
     backup = tmp_path / "backup.oib"

@@ -124,6 +124,7 @@ from .schemas import (
     EventCreate,
     EventIntake,
     EventRead,
+    ExportRequest,
     IntegrityRead,
     KnowledgeRead,
     KnowledgeRevisionRead,
@@ -1775,16 +1776,33 @@ def export_workspace(
     if passphrase is not None:
         raise HTTPException(
             status_code=400,
-            detail="Send the backup passphrase in the X-Brain-Encryption-Passphrase header, not the URL.",
+            detail="Send the backup passphrase in the request body (POST /api/v1/export) or the X-Brain-Encryption-Passphrase header, not the URL.",
         )
+    return _workspace_export(x_brain_encryption_passphrase, scope, db)
+
+
+@app.post("/api/v1/export")
+def export_workspace_post(
+    payload: ExportRequest,
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    return _workspace_export(payload.passphrase, scope, db)
+
+
+def _workspace_export(
+    passphrase: str | None,
+    scope: ReadScope,
+    db: Session,
+):
     # Scoped read: a member's export excludes private material exactly like
     # every list endpoint does. Passing a bare workspace_id here is what let
     # a member export sources above their ceiling.
     data = export_workspace_data(db, scope)
-    if x_brain_encryption_passphrase:
+    if passphrase:
         import base64
 
-        encrypted_bytes = encrypt_backup_data(data, x_brain_encryption_passphrase)
+        encrypted_bytes = encrypt_backup_data(data, passphrase)
         return {
             "schema_version": 4,
             "format": "encrypted_v4",

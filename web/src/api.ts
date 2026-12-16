@@ -747,8 +747,13 @@ export const api = {
     const headers: Record<string, string> = {};
     if (session) headers["X-Brain-Session"] = session;
     else if (token) headers["X-Brain-Token"] = token;
-    if (passphrase) headers["X-Brain-Encryption-Passphrase"] = passphrase;
-    const response = await fetch(`${API_URL}/api/v1/export`, { headers });
+    const options: RequestInit = { headers };
+    if (passphrase !== undefined) {
+      options.method = "POST";
+      options.headers = { ...headers, "Content-Type": "application/json" };
+      options.body = JSON.stringify({ passphrase });
+    }
+    const response = await fetch(`${API_URL}/api/v1/export`, options);
     if (response.status === 401) throw new Unauthorized(await refusedDetail(response));
     if (!response.ok) throw new Error("Export failed");
     const blob = await response.blob();

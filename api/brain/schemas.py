@@ -405,6 +405,10 @@ class DeletionResult(BaseModel):
     detail: str
 
 
+class ExportRequest(BaseModel):
+    passphrase: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
 class RestoreRequest(BaseModel):
     backup: dict | str = Field(default_factory=dict)
     passphrase: str | None = None
