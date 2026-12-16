@@ -139,4 +139,123 @@ assert not any("token" in key.lower() for key in server)
 PY
 printf 'PASS mcp-config is valid JSON and contains no token\n'
 
+fresh_mcp_data="$work_dir/mcp-fresh-data"
+"$work_dir/venv/bin/python" - "$cli" "$fresh_mcp_data" "$empty_dir" <<'PY'
+import asyncio
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    server = StdioServerParameters(
+        command=sys.argv[1],
+        args=["mcp", "--data-dir", sys.argv[2]],
+        cwd=sys.argv[3],
+    )
+    async with stdio_client(server) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+            assert "search_brain" in {tool.name for tool in tools.tools}
+            result = await session.call_tool(
+                "search_brain",
+                {"query": "fresh install smoke query"},
+            )
+            assert not getattr(result, "is_error", getattr(result, "isError", False))
+
+
+asyncio.run(main())
+print("PASS fresh-data MCP initializes, lists search_brain, and searches")
+PY
+
+smoke_title="Personal install MCP source"
+smoke_content="The team decided to use the amber compass as the personal Brain smoke-test marker."
+curl --fail --silent --show-error -H "X-Brain-Token: $owner_token" \
+  -H "Content-Type: application/json" \
+  --data "$(printf '{"title":"%s","kind":"note","sensitivity":"private","content":"%s"}' "$smoke_title" "$smoke_content")" \
+  "$base_url/api/v1/sources" >"$work_dir/source.json"
+"$work_dir/venv/bin/python" - "$work_dir/source.json" "$work_dir/proposals.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+Path(sys.argv[2]).write_text(
+    json.dumps({"source_id": source["id"]}),
+    encoding="utf-8",
+)
+PY
+curl --fail --silent --show-error -H "X-Brain-Token: $owner_token" \
+  "$base_url/api/v1/proposals" >"$work_dir/pending-proposals.json"
+proposal_id="$("$work_dir/venv/bin/python" - "$work_dir/proposals.json" "$work_dir/pending-proposals.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source_id = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["source_id"]
+proposals = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+matching = [proposal for proposal in proposals if proposal["source_id"] == source_id]
+assert matching, "the smoke source did not produce an approval proposal"
+print(matching[0]["id"])
+PY
+)"
+curl --fail --silent --show-error -X POST -H "X-Brain-Token: $owner_token" \
+  -H "Content-Type: application/json" -d '{}' \
+  "$base_url/api/v1/proposals/$proposal_id/approve" >"$work_dir/approved.json"
+"$work_dir/venv/bin/python" - "$work_dir/approved.json" "$work_dir/source.json" >"$work_dir/search-assertions.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+approved = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+source = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+assert approved["source_id"] == source["id"]
+assert approved["source_excerpt"]
+json.dump(
+    {
+        "knowledge_id": approved["id"],
+        "source_excerpt": approved["source_excerpt"],
+        "source_id": source["id"],
+        "statement": approved["statement"],
+    },
+    sys.stdout,
+)
+PY
+
+"$work_dir/venv/bin/python" - "$cli" "$data_dir" "$work_dir/search-assertions.json" "$empty_dir" <<'PY'
+import asyncio
+import json
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    cli, data_dir, assertions_path, cwd = sys.argv[1:]
+    expected = json.load(open(assertions_path, encoding="utf-8"))
+    query = " ".join(expected["statement"].split()[:6])
+    server = StdioServerParameters(
+        command=cli,
+        args=["mcp", "--data-dir", data_dir],
+        cwd=cwd,
+    )
+    async with stdio_client(server) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            result = await session.call_tool("search_brain", {"query": query})
+            assert not getattr(result, "is_error", getattr(result, "isError", False))
+            text = "\n".join(
+                block.text for block in result.content if hasattr(block, "text")
+            )
+            for value in expected.values():
+                assert value in text, f"MCP result omitted citation value: {value}"
+
+
+asyncio.run(main())
+print("PASS MCP search returns approved knowledge with its source citation")
+PY
+
 printf 'Personal install wheel smoke test passed.\n'

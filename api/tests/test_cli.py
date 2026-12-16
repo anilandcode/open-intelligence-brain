@@ -6,8 +6,10 @@ import importlib
 import json
 import os
 import stat
+import sys
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import unquote
 
@@ -208,18 +210,47 @@ def test_default_data_dir_uses_open_brain_home_or_home_directory(tmp_path, monke
     assert personal_cli.default_data_dir() == (tmp_path / ".open-brain").resolve()
 
 
-def test_group_readable_token_is_refused_with_fix(tmp_path, capsys):
+def test_group_readable_token_is_refused_with_fix(tmp_path, monkeypatch, capsys):
     data_dir = tmp_path / "brain-data"
     data_dir.mkdir(mode=0o700)
     token_path = data_dir / "owner_token"
     token_path.write_text("not-for-output", encoding="utf-8")
-    token_path.chmod(0o640)
+    token_path.chmod(0o644)
+    monkeypatch.setattr(personal_cli, "_is_windows", lambda: False)
 
     assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 1
     result = capsys.readouterr()
     assert result.out == ""
     assert "chmod 600" in result.err
     assert "not-for-output" not in result.err
+
+
+def test_windows_accepts_readable_token_and_skips_data_dir_warning(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "brain-data"
+    data_dir.mkdir(mode=0o755)
+    data_dir.chmod(0o755)
+    token_path = data_dir / "owner_token"
+    token_path.write_text("windows-readable-token", encoding="utf-8")
+    token_path.chmod(0o644)
+    monkeypatch.setattr(personal_cli, "_is_windows", lambda: True)
+
+    assert personal_cli.main(["token", "--data-dir", str(data_dir)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "windows-readable-token\n"
+    assert captured.err == ""
+
+
+def test_windows_token_creation_skips_fchmod(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(personal_cli, "_is_windows", lambda: True)
+    monkeypatch.setattr(
+        os,
+        "fchmod",
+        lambda *_: pytest.fail("os.fchmod must not be used on Windows"),
+        raising=False,
+    )
+
+    assert personal_cli.main(["token", "--data-dir", str(tmp_path / "brain-data")]) == 0
+    assert capsys.readouterr().out.strip()
 
 
 def test_existing_data_dir_permissions_are_warned_about_but_not_changed(tmp_path, capsys):
@@ -374,6 +405,36 @@ def test_serve_prints_no_token_and_opens_fragment_after_port_is_ready(
     assert uvicorn_calls == [
         (("brain.main:app",), {"host": "127.0.0.1", "port": 8765, "log_level": "info"})
     ]
+
+
+def test_serve_formats_ipv6_loopback_startup_url(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(personal_cli, "_run_uvicorn", lambda *_: None)
+    assert (
+        personal_cli.main(
+            ["serve", "--host", "::1", "--no-open", "--data-dir", str(tmp_path / "brain")]
+        )
+        == 0
+    )
+    assert "Open Brain is running at http://[::1]:8000" in capsys.readouterr().out
+
+
+def test_mcp_redirects_startup_output_away_from_protocol_stdout(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        personal_cli,
+        "_initialize_storage",
+        lambda: print("startup diagnostic"),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "brain.mcp_server",
+        SimpleNamespace(main=lambda: None),
+    )
+    args = personal_cli._parser().parse_args(["mcp", "--data-dir", str(tmp_path / "brain")])
+
+    assert personal_cli._run_mcp(args) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "startup diagnostic" in captured.err
 
 
 def test_frontend_resolution_prefers_env_then_packaged_then_repo(tmp_path, monkeypatch):

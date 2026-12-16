@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import ipaddress
 import json
 import os
@@ -10,10 +11,15 @@ import sys
 import threading
 import time
 import webbrowser
+from contextlib import redirect_stdout
 from pathlib import Path
 from urllib.parse import quote
 
 TOKEN_FILENAME = "owner_token"
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
 
 
 def default_data_dir() -> Path:
@@ -40,7 +46,7 @@ def _prepare_data_dir(data_dir: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not path.is_dir():
         raise OSError(f"Data directory is not a directory: {path}")
-    if existed and stat.S_IMODE(path.stat().st_mode) & 0o077:
+    if existed and not _is_windows() and stat.S_IMODE(path.stat().st_mode) & 0o077:
         print(
             f"Warning: data directory permissions are broader than 0700: {path}",
             file=sys.stderr,
@@ -57,7 +63,8 @@ def _load_or_create_token(data_dir: Path) -> str:
     else:
         token = secrets.token_urlsafe(32)
         try:
-            os.fchmod(fd, 0o600)
+            if not _is_windows():
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as token_file:
                 token_file.write(token)
         except Exception:
@@ -68,7 +75,7 @@ def _load_or_create_token(data_dir: Path) -> str:
     info = token_path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise OSError(f"Owner token must be a regular file: {token_path}")
-    if info.st_mode & 0o077:
+    if not _is_windows() and info.st_mode & 0o077:
         raise PermissionError(
             f"Owner token file is accessible to group or world; fix it with: chmod 600 {token_path}"
         )
@@ -145,6 +152,16 @@ def _run_uvicorn(host: str, port: int) -> None:
     uvicorn.run("brain.main:app", host=host, port=port, log_level="info")
 
 
+def _initialize_storage() -> None:
+    from .main import app
+
+    async def initialize():
+        async with app.router.lifespan_context(app):
+            pass
+
+    asyncio.run(initialize())
+
+
 def _add_data_dir(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-dir", type=Path, default=None, help="Brain data directory")
 
@@ -210,7 +227,9 @@ def _run_mcp(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     _configure_personal_env(data_dir, "127.0.0.1", 8000, token)
-    from .mcp_server import main as mcp_main
+    with redirect_stdout(sys.stderr):
+        _initialize_storage()
+        from .mcp_server import main as mcp_main
 
     mcp_main()
     return 0
