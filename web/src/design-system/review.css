@@ -204,6 +204,16 @@
   white-space: nowrap;
 }
 
+:root[data-surface="console"] .ob-queue-group-title svg {
+  flex: none;
+}
+
+:root[data-surface="console"] .ob-queue-group-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 :root[data-surface="console"] .ob-queue-actions {
   width: 40px;
   min-width: 40px;
