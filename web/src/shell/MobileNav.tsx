@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { ArrowRight, ChevronRight, Home, MessageCircle, MoreHorizontal, Network, Plus, Search, Sun, Moon, X } from "lucide-react";
+import { ArrowRight, Home, MessageCircle, MoreHorizontal, Network, Plus, Search, Sun, Moon, X } from "lucide-react";
 import type { View } from "../routes";
 import { AccountMenu } from "./AccountMenu";
 import { BrandMark } from "./BrandMark";
@@ -149,7 +149,7 @@ export function MobileNav({
             <span>Review</span>
           </button>
         )}
-        <button type="button" className="ob-bottomnav-item" aria-label="Capture source" onClick={onCapture}>
+        <button type="button" className="ob-bottomnav-item ob-bottomnav-item--capture" aria-label="Capture source" onClick={onCapture}>
           <span className="ob-bottomnav-capture"><Plus size={23} aria-hidden="true"/></span>
           <span>Capture</span>
         </button>
@@ -213,7 +213,6 @@ export function MobileNav({
                     <Icon size={18} aria-hidden="true"/>
                     <span>{item.label}</span>
                     {item.future && <span className="ob-preview-pill">Preview</span>}
-                    <ChevronRight size={16} aria-hidden="true"/>
                   </button>
                 );
               })}

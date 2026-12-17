@@ -175,13 +175,22 @@
 }
 
 :root[data-surface="console"] .ob-avatar-button {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: var(--ob-radius-pill);
+  background: transparent;
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-avatar-disc {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
   border-radius: var(--ob-radius-pill);
   background: var(--ob-color-accent-soft);
   color: var(--ob-color-accent);
-  font-size: var(--ob-text-sm);
-  font-weight: var(--ob-weight-medium);
 }
 
 :root[data-surface="console"] .ob-popover,
@@ -413,14 +422,18 @@
 
   :root[data-surface="console"] .ob-bottomnav-item {
     position: relative;
+    display: grid;
     min-width: 52px;
     min-height: 44px;
     flex: 1;
-    flex-direction: column;
-    gap: var(--ob-space-1);
+    grid-template-rows: 32px 12px;
+    align-content: center;
+    justify-items: center;
+    row-gap: var(--ob-space-1);
     color: var(--ob-color-muted);
     font-size: var(--ob-text-xs);
     font-weight: var(--ob-weight-medium);
+    line-height: 1;
   }
 
   :root[data-surface="console"] .ob-bottomnav-item[aria-current="page"],
@@ -439,9 +452,13 @@
   }
 
   :root[data-surface="console"] .ob-bottomnav-capture {
-    width: 44px;
-    height: 44px;
+    display: grid;
+    width: 40px;
+    height: 40px;
     flex: none;
+    place-items: center;
+    align-self: center;
+    justify-self: center;
     border-radius: var(--ob-radius-pill);
     background: var(--ob-color-accent-fill);
     color: var(--ob-color-on-accent);

@@ -121,17 +121,20 @@ describe("review inbox", () => {
 
   it("changes the selected proposal with the pager", () => {
     renderInbox({});
-    const pager = document.querySelector(".ob-review-pager--desktop") as HTMLElement;
-    fireEvent.click(within(pager).getByRole("button", { name: "Next proposal" }));
+    const desktopPager = () => document.querySelector(".ob-review-pager--desktop") as HTMLElement;
+    fireEvent.click(within(desktopPager()).getByRole("button", { name: "Next proposal" }));
     expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[1].statement);
-    fireEvent.click(within(pager).getByRole("button", { name: "Previous proposal" }));
+    fireEvent.click(within(desktopPager()).getByRole("button", { name: "Previous proposal" }));
     expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[0].statement);
   });
 
   it("opens the exact source when requested", () => {
     const onOpenSource = vi.fn();
     renderInbox({}, onOpenSource);
-    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    const sourceLink = screen.getByRole("button", { name: "Open source Pricing notes" });
+    expect(sourceLink).toHaveTextContent("Pricing notes");
+    expect(sourceLink).not.toHaveTextContent("Open source");
+    fireEvent.click(sourceLink);
     expect(onOpenSource).toHaveBeenCalledWith("s1");
   });
 

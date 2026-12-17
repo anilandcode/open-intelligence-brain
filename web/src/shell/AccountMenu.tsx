@@ -45,7 +45,7 @@ export function AccountMenu({ demo, status, engineStatus, onChangeAccessToken, o
         aria-controls={popoverId}
         onClick={() => setOpen((value) => !value)}
       >
-        <UserRound size={18} aria-hidden="true"/>
+        <span className="ob-avatar-disc"><UserRound size={18} aria-hidden="true"/></span>
       </button>
       {open && (
         <div className="ob-account-popover" id={popoverId}>

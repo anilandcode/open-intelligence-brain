@@ -47,6 +47,28 @@
   padding: 0;
 }
 
+:root[data-surface="console"] .ob-review-pager--desktop {
+  min-height: 36px;
+  flex: none;
+  gap: var(--ob-space-1);
+  margin: 0 0 0 auto;
+}
+
+:root[data-surface="console"] .ob-review-pager--desktop button {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-review-pager--desktop button:hover {
+  color: var(--ob-color-accent);
+}
+
 :root[data-surface="console"] .ob-review-pager button:disabled,
 :root[data-surface="console"] .ob-review-button:disabled,
 :root[data-surface="console"] .ob-queue-actions:disabled {
@@ -167,7 +189,7 @@
   gap: var(--ob-space-2);
   padding: 0 var(--ob-space-2);
   color: var(--ob-color-muted);
-  font-size: var(--ob-text-sm);
+  font-size: var(--ob-text-md);
   font-weight: var(--ob-weight-medium);
 }
 
@@ -260,7 +282,7 @@
   color: var(--ob-color-ink);
   cursor: pointer;
   font: inherit;
-  line-height: 1.45;
+  line-height: 1.48;
   text-align: left;
 }
 
@@ -284,8 +306,9 @@
 }
 
 :root[data-surface="console"] .ob-queue-item-button strong {
-  font-size: var(--ob-text-sm);
+  font-size: var(--ob-text-base);
   font-weight: var(--ob-weight-regular);
+  line-height: 1.48;
   overflow-wrap: anywhere;
 }
 
@@ -311,7 +334,7 @@
   display: grid;
   min-height: 100%;
   grid-template-areas:
-    "header header"
+    "header evidence"
     "wording evidence"
     "fields evidence"
     "footer footer";
@@ -334,12 +357,23 @@
   display: inline-flex;
   align-items: center;
   gap: var(--ob-space-2);
-  margin-right: auto;
   color: var(--ob-color-accent);
   font-family: var(--ob-font-mono);
   font-size: var(--ob-text-xs);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  text-transform: uppercase !important;
+}
+
+:root[data-surface="console"] .ob-wording-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ob-space-3);
+}
+
+:root[data-surface="console"] .ob-wording-label-row > svg {
+  flex: none;
+  color: var(--ob-color-muted);
 }
 
 :root[data-surface="console"] .ob-review-kicker__badge {
@@ -395,35 +429,41 @@
   line-height: 1.5;
 }
 
-:root[data-surface="console"] .ob-wording-input,
-:root[data-surface="console"] .ob-field-control {
+:root[data-surface="console"] .ob-review-form .ob-wording-input:is(textarea),
+:root[data-surface="console"] .ob-review-form .ob-field-control:is(input, textarea) {
   width: 100%;
   max-width: 100%;
   border: 1px solid var(--ob-color-line-strong);
   border-radius: var(--ob-radius-md);
   background: var(--ob-color-surface);
-  color: var(--ob-color-ink);
+  color: var(--ob-color-text);
   font-family: var(--ob-font-sans);
   font-size: var(--ob-text-base);
   font-weight: var(--ob-weight-regular);
-  line-height: 1.5;
+  line-height: 1.48;
 }
 
-:root[data-surface="console"] .ob-wording-input {
-  min-height: 120px;
-  padding: var(--ob-space-4);
+:root[data-surface="console"] .ob-review-form .ob-wording-input:is(textarea) {
+  min-height: 117px;
+  padding: 18px;
+  color: var(--ob-color-ink);
   font-size: var(--ob-text-xl);
   letter-spacing: -0.03em;
   line-height: 1.35;
   resize: vertical;
 }
 
-:root[data-surface="console"] .ob-field-control {
+:root[data-surface="console"] .ob-review-form .ob-field-control:is(input, textarea) {
   min-height: 44px;
-  padding: var(--ob-space-3);
+  padding: 14px 16px;
 }
 
-:root[data-surface="console"] .ob-field-control--textarea {
+:root[data-surface="console"] .ob-review-form .ob-wording-input:is(textarea):focus-visible,
+:root[data-surface="console"] .ob-review-form .ob-field-control:is(input, textarea):focus-visible {
+  border-color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-review-form .ob-field-control--textarea:is(textarea) {
   min-height: 96px;
   resize: vertical;
 }
@@ -470,7 +510,7 @@
 }
 
 :root[data-surface="console"] .ob-evidence-source {
-  justify-content: space-between;
+  justify-content: flex-start;
   margin-top: var(--ob-space-6);
   color: var(--ob-color-text);
   font-size: var(--ob-text-sm);
@@ -479,27 +519,34 @@
 :root[data-surface="console"] .ob-evidence-source > span {
   display: flex;
   min-width: 0;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--ob-space-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 :root[data-surface="console"] .ob-evidence-source button {
   display: inline-flex;
   min-width: 0;
-  align-items: center;
+  max-width: 100%;
+  align-items: flex-start;
   gap: var(--ob-space-2);
-  overflow: hidden;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--ob-color-accent);
   cursor: pointer;
   font: inherit;
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+}
+
+:root[data-surface="console"] .ob-evidence-source button > svg {
+  flex: none;
+}
+
+:root[data-surface="console"] .ob-evidence-source button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 :root[data-surface="console"] .ob-evidence-panel blockquote {
@@ -781,7 +828,7 @@
   }
 
   :root[data-surface="console"] .ob-queue-item-button strong {
-    font-size: var(--ob-text-md);
+    font-size: var(--ob-text-base);
   }
 
   :root[data-surface="console"] .ob-review-editor {
@@ -811,11 +858,6 @@
 
   :root[data-surface="console"] .ob-wording-field {
     padding: var(--ob-space-3) var(--ob-space-4) var(--ob-space-4);
-  }
-
-  :root[data-surface="console"] .ob-wording-input {
-    min-height: 92px;
-    font-size: var(--ob-text-lg);
   }
 
   :root[data-surface="console"] .ob-evidence-panel {
@@ -853,12 +895,21 @@
   }
 
   :root[data-surface="console"] .ob-review-actions p {
-    max-width: 180px;
-    line-height: 1.4;
+    display: none;
   }
 
   :root[data-surface="console"] .ob-review-actions__buttons {
-    gap: var(--ob-space-2);
+    flex: 1;
+    min-width: 0;
+    gap: var(--ob-space-3);
+  }
+
+  :root[data-surface="console"] .ob-review-actions__buttons .ob-review-button:first-child {
+    flex: 0 0 auto;
+  }
+
+  :root[data-surface="console"] .ob-review-actions__buttons .ob-review-button:last-child {
+    flex: 1;
   }
 
   :root[data-surface="console"] .ob-review-actions__buttons .ob-review-button {
@@ -875,11 +926,6 @@
 
   :root[data-surface="console"] .ob-review-actions {
     gap: var(--ob-space-2);
-  }
-
-  :root[data-surface="console"] .ob-review-actions p {
-    max-width: 132px;
-    font-size: 10px;
   }
 
   :root[data-surface="console"] .ob-review-actions__buttons .ob-review-button {

@@ -113,7 +113,6 @@ export function TopNav({
         </button>
         <nav className="ob-primary-nav" aria-label="Primary navigation">
           {visiblePrimaryItems.map((item) => {
-            const Icon = item.icon;
             const label = item.id === "inbox" && proposalCount > 0 ? `Review ${proposalCount}` : item.future ? `${item.label} Preview` : item.label;
             return (
               <button
@@ -124,7 +123,6 @@ export function TopNav({
                 aria-current={view === item.id ? "page" : undefined}
                 onClick={() => navigate(item.id)}
               >
-                <Icon size={16} aria-hidden="true"/>
                 <span>{item.label}</span>
                 {item.id === "inbox" && proposalCount > 0 && <span className="ob-nav-count">{proposalCount}</span>}
                 {item.future && <span className="ob-preview-pill">Preview</span>}

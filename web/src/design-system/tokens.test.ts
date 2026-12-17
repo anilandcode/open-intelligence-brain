@@ -1,22 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const designSystemDirectory = dirname(fileURLToPath(import.meta.url));
-const sourceDirectory = dirname(designSystemDirectory);
-const tokenCss = readFileSync(join(designSystemDirectory, "tokens.css"), "utf8");
-
-function filesUnder(directory: string, extension: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    return entry.isDirectory()
-      ? filesUnder(path, extension)
-      : entry.name.endsWith(extension)
-        ? [path]
-        : [];
-  });
-}
+const designCss = import.meta.glob("./*.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const shellTsx = import.meta.glob("../shell/*.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const designTsx = import.meta.glob("./*.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const tokenCss = designCss["./tokens.css"];
 
 function blockFor(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -28,19 +15,19 @@ function blockFor(selector: string): string {
 describe("console design tokens", () => {
   it("keeps raw color literals in tokens.css only", () => {
     const rawColor = /#[\da-f]{3,8}\b|\b(?:rgb|hsl|hwb|oklch|oklab|lab|lch)\s*\(/i;
-    const files = filesUnder(designSystemDirectory, ".css")
-      .filter((path) => path !== join(designSystemDirectory, "tokens.css"));
-    const matches = files.filter((path) => rawColor.test(readFileSync(path, "utf8")));
+    const matches = Object.entries(designCss)
+      .filter(([path, content]) => path !== "./tokens.css" && rawColor.test(content))
+      .map(([path]) => path);
     expect(matches).toEqual([]);
   });
 
   it("defines every design-system and shell token reference", () => {
     const references = [
-      ...filesUnder(designSystemDirectory, ".css"),
-      ...filesUnder(join(sourceDirectory, "shell"), ".tsx"),
-      ...filesUnder(designSystemDirectory, ".tsx"),
-    ].flatMap((path) =>
-      [...readFileSync(path, "utf8").matchAll(/var\(\s*(--ob-[\w-]+)/g)].map((match) => match[1]),
+      ...Object.values(designCss),
+      ...Object.values(shellTsx),
+      ...Object.values(designTsx),
+    ].flatMap((content) =>
+      [...content.matchAll(/var\(\s*(--ob-[\w-]+)/g)].map((match) => match[1]),
     );
     const defined = new Set([...tokenCss.matchAll(/(--ob-[\w-]+)\s*:/g)].map((match) => match[1]));
     expect([...new Set(references)].filter((token) => !defined.has(token))).toEqual([]);

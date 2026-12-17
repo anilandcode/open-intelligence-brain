@@ -1,6 +1,6 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ArrowRight, ArrowUpDown, BookOpen, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, MoreHorizontal, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { Activity, Archive, ArrowRight, ArrowUpDown, ArrowUpRight, BookOpen, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
@@ -415,8 +415,8 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
     selectProposal(proposals[nextIndex].id);
   }
 
-  const pager = (
-    <div className="ob-review-pager" aria-label="Proposal pagination">
+  const renderPager = (variant: string) => (
+    <div className={`ob-review-pager ${variant}`} aria-label="Proposal pagination">
       <button type="button" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1)}>
         <ChevronLeft size={18} aria-hidden="true"/>
       </button>
@@ -426,18 +426,11 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
       </button>
     </div>
   );
+  const pager = renderPager("ob-review-pager--mobile");
+  const desktopPager = renderPager("ob-review-pager--desktop");
 
   return (
     <section className="ob-review-shell">
-      <div className="ob-review-pager ob-review-pager--desktop" aria-label="Proposal pagination">
-        <button type="button" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1)}>
-          <ChevronLeft size={18} aria-hidden="true"/>
-        </button>
-        <span className="ob-review-pager__position">{selectedIndex + 1} of {proposals.length}</span>
-        <button type="button" aria-label="Next proposal" disabled={selectedIndex >= proposals.length - 1} onClick={() => moveSelection(1)}>
-          <ChevronRight size={18} aria-hidden="true"/>
-        </button>
-      </div>
       <div className="ob-review-mobile-bar">
         {pane === "detail"
           ? <button type="button" className="ob-review-mobile-back" onClick={() => setPane("queue")}><ChevronLeft size={17} aria-hidden="true"/>Back to queue</button>
@@ -499,7 +492,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
                     <button type="button" className="ob-queue-item-button" onClick={() => selectProposal(proposal.id)} aria-current={selected.id === proposal.id ? "page" : undefined}>
                       <span className="ob-queue-item-meta">
                         <span>
-                            {proposal.type}
+                            {proposal.type.charAt(0).toUpperCase() + proposal.type.slice(1)}
                             {proposal.relation === "update" ? " · updates existing" : proposal.relation === "contradiction" ? " · contradicts existing" : ""}
                         </span>
                           {isConflict && (
@@ -517,13 +510,13 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
           ))}
         </div>
       </aside>
-      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenSource={onOpenSource}/>
+      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenSource={onOpenSource} desktopPager={desktopPager}/>
       </div>
     </section>
   );
 }
 
-function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void }) {
+function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, desktopPager }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void; desktopPager: ReactNode }) {
   const client = useBrainClient();
   const [statement, setStatement] = useState(proposal.statement);
   const [rationale, setRationale] = useState(proposal.rationale);
@@ -586,14 +579,18 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: 
     <article className="ob-review-editor">
       <form className="ob-review-form" onSubmit={approve}>
         <header className="ob-review-kicker">
-          <span className="ob-review-kicker__label"><CircleDashed size={15} aria-hidden="true"/>Proposed {proposal.type}</span>
+          <span className="ob-review-kicker__label"><CircleDashed size={15} aria-hidden="true"/>Proposed {proposal.type.charAt(0).toUpperCase() + proposal.type.slice(1)}</span>
           {proposal.relation === "update" && <span className="ob-review-kicker__badge">Updates existing</span>}
           {proposal.relation === "contradiction" && <span className="ob-review-kicker__badge ob-review-kicker__badge--danger">Contradicts existing</span>}
           {typeof proposal.confidence === "number" && <span className="ob-review-kicker__badge">{Math.round(proposal.confidence * 100)}% confident</span>}
+          {desktopPager}
         </header>
         <div className="ob-wording-field">
-          <label className="ob-field-label" htmlFor={`statement-${proposal.id}`}>Proposed wording</label>
-          <small className="ob-field-description" id={`statement-help-${proposal.id}`}>Editable before approval</small>
+          <div className="ob-wording-label-row">
+            <label className="ob-field-label" htmlFor={`statement-${proposal.id}`}>Proposed wording</label>
+            <Pencil size={16} aria-hidden="true"/>
+          </div>
+          <small className="ob-field-description ob-visually-hidden" id={`statement-help-${proposal.id}`}>Editable before approval</small>
           <textarea
             id={`statement-${proposal.id}`}
             className="ob-wording-input"
@@ -608,12 +605,13 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: 
         <aside className="ob-evidence-panel">
           <div className="ob-evidence-heading"><h2>Exact evidence</h2><Fingerprint size={17} aria-hidden="true"/></div>
           <div className="ob-evidence-source">
-            <span><FileText size={15} aria-hidden="true"/>{proposal.source_title}</span>
-            {onOpenSource && (
+            {onOpenSource ? (
               <button type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenSource(proposal.source_id)}>
-                Open source
+                <FileText size={15} aria-hidden="true"/>
+                <span>{proposal.source_title}</span>
+                <ArrowUpRight size={16} aria-hidden="true"/>
               </button>
-            )}
+            ) : <span>{proposal.source_title}</span>}
           </div>
           <blockquote>{proposal.source_excerpt}</blockquote>
           <div className="ob-evidence-meta"><ShieldCheck size={15} aria-hidden="true"/>Original preserved · {timeAgo(proposal.created_at)}</div>
@@ -622,7 +620,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: 
         <div className="ob-review-fields">
           <div className="ob-review-field">
             <label className="ob-field-label" htmlFor={`rationale-${proposal.id}`}>Why we believe this</label>
-            <small className="ob-field-description" id={`rationale-help-${proposal.id}`}>Internal reasoning</small>
+            <small className="ob-field-description ob-visually-hidden" id={`rationale-help-${proposal.id}`}>Internal reasoning</small>
             <textarea
               id={`rationale-${proposal.id}`}
               className="ob-field-control ob-field-control--textarea"
@@ -634,7 +632,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: 
           </div>
           <div className="ob-review-field">
             <label className="ob-field-label" htmlFor={`tags-${proposal.id}`}>Tags</label>
-            <small className="ob-field-description" id={`tags-help-${proposal.id}`}>Comma separated. Used to filter the Brain and agent searches.</small>
+            <small className="ob-field-description ob-visually-hidden" id={`tags-help-${proposal.id}`}>Comma separated. Used to filter the Brain and agent searches.</small>
             <input
               id={`tags-${proposal.id}`}
               className="ob-field-control"
@@ -729,7 +727,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: 
         <footer className="ob-review-actions">
           <p><ShieldCheck size={15} aria-hidden="true"/>Approval creates an immutable first revision.</p>
           <div className="ob-review-actions__buttons">
-            <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => setRejectMode(true)}>Reject</button>
+            <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => setRejectMode(true)}><X size={16} aria-hidden="true"/>Reject</button>
             <button className="ob-review-button ob-review-button--primary" type="submit" disabled={busy}>
               <Check size={17} aria-hidden="true"/>{target !== null && !asNew ? "Approve as revision" : "Approve wording"}
             </button>
