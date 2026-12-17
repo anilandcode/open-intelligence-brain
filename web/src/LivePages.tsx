@@ -703,6 +703,10 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
   const selectedRecord = listedRecord ?? currentRecordFetch?.item ?? null;
   const recordFetchFailed = currentRecordFetch?.failed ?? false;
   const recordLoading = Boolean(selectedId && !listedRecord && !currentRecordFetch);
+  const closeDetail = () => {
+    setRecordFetch(null);
+    onSelect(null);
+  };
 
   return (
     <section className="brain-workspace panel-card">
@@ -765,9 +769,9 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
         ))}
         {filtered.length === 0 && <EmptyState icon={<Search />} title="No approved matches">{asOfDate ? "No knowledge was valid as of this selected timestamp." : "Try a broader phrase or change the current filter."}</EmptyState>}
       </div>
-      {selectedId && recordLoading && !selectedRecord && <Detail title="Loading knowledge" onClose={() => onSelect(null)}><LoadingState /></Detail>}
-      {selectedId && recordFetchFailed && !selectedRecord && <Detail title="Knowledge unavailable" onClose={() => onSelect(null)}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
-      {selectedId && selectedRecord && <Detail title="Evidence and history" onClose={() => onSelect(null)}><KnowledgeCard item={selectedRecord} onSelect={onSelect} onChanged={onChanged} onNotice={onNotice} onError={onError}/></Detail>}
+      {selectedId && recordLoading && !selectedRecord && <Detail title="Loading knowledge" onClose={closeDetail}><LoadingState /></Detail>}
+      {selectedId && recordFetchFailed && !selectedRecord && <Detail title="Knowledge unavailable" onClose={closeDetail}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
+      {selectedId && selectedRecord && <Detail title="Evidence and history" onClose={closeDetail}><KnowledgeCard key={selectedRecord.id} item={selectedRecord} onSelect={onSelect} onChanged={async () => { await onChanged(); setRecordFetch(null); }} onNotice={onNotice} onError={onError}/></Detail>}
     </section>
   );
 }
@@ -801,6 +805,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
   }
 
   const attention = needsAttention(item);
+  const isCanonical = item.status === "canonical";
   const [dates, setDates] = useState({ as_of: dateInput(item.as_of), review_by: dateInput(item.review_by), expires_at: dateInput(item.expires_at) });
   const [dating, setDating] = useState(false);
 
@@ -862,32 +867,36 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
         <h2>{item.statement}</h2><p>{item.rationale}</p>
         {(item.entities ?? []).length > 0 && <p className="entity-chips" aria-label="About">{(item.entities ?? []).map((chip) => <a key={chip.id ?? chip.name} className="entity-chip" href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/people?record=${encodeURIComponent(chip.id ?? "")}`}>{chip.name}<small>{chip.kind}</small></a>)}</p>}
         <section className="knowledge-evidence" aria-label="Exact source evidence"><h3>Exact source evidence</h3><blockquote>{item.source_excerpt}</blockquote><a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(item.source_id)}`}>Inspect original source and versions</a></section>
-        <details className="history-disclosure">
-          <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
-          <div className="dates-panel">
-            <button className="secondary-button" type="button" disabled={dating} onClick={confirmStillTrue}><CheckCircle2 size={15} aria-hidden="true" /> Still true, review again in 90 days</button>
-            <form className="revision-form" onSubmit={saveDates}>
-              <div className="date-row">
-                <div className="form-field"><label htmlFor={`as-of-${item.id}`}>True as of</label><input id={`as-of-${item.id}`} type="date" value={dates.as_of} onChange={(event) => setDates({ ...dates, as_of: event.target.value })} /></div>
-                <div className="form-field"><label htmlFor={`review-by-${item.id}`}>Review by</label><input id={`review-by-${item.id}`} type="date" value={dates.review_by} onChange={(event) => setDates({ ...dates, review_by: event.target.value })} /></div>
-                <div className="form-field"><label htmlFor={`expires-${item.id}`}>Stop using after</label><input id={`expires-${item.id}`} type="date" value={dates.expires_at} onChange={(event) => setDates({ ...dates, expires_at: event.target.value })} /></div>
-              </div>
-              <button className="primary-button" type="submit" disabled={dating}>Save dates</button>
-            </form>
-          </div>
-        </details>
+        {isCanonical && (
+          <details className="history-disclosure">
+            <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
+            <div className="dates-panel">
+              <button className="secondary-button" type="button" disabled={dating} onClick={confirmStillTrue}><CheckCircle2 size={15} aria-hidden="true" /> Still true, review again in 90 days</button>
+              <form className="revision-form" onSubmit={saveDates}>
+                <div className="date-row">
+                  <div className="form-field"><label htmlFor={`as-of-${item.id}`}>True as of</label><input id={`as-of-${item.id}`} type="date" value={dates.as_of} onChange={(event) => setDates({ ...dates, as_of: event.target.value })} /></div>
+                  <div className="form-field"><label htmlFor={`review-by-${item.id}`}>Review by</label><input id={`review-by-${item.id}`} type="date" value={dates.review_by} onChange={(event) => setDates({ ...dates, review_by: event.target.value })} /></div>
+                  <div className="form-field"><label htmlFor={`expires-${item.id}`}>Stop using after</label><input id={`expires-${item.id}`} type="date" value={dates.expires_at} onChange={(event) => setDates({ ...dates, expires_at: event.target.value })} /></div>
+                </div>
+                <button className="primary-button" type="submit" disabled={dating}>Save dates</button>
+              </form>
+            </div>
+          </details>
+        )}
         <details className="history-disclosure" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}>
-          <summary><History size={15} aria-hidden="true" /> {item.revision_count} {item.revision_count === 1 ? "revision" : "revisions"} · inspect or supersede</summary>
+          <summary><History size={15} aria-hidden="true" /> {item.revision_count} {item.revision_count === 1 ? "revision" : "revisions"} · {isCanonical ? "inspect or supersede" : "inspect history"}</summary>
           <div className="history-layout">
             <ol className="revision-list">
               {revisions.map((revision) => <li key={revision.id}><div><strong>Revision {revision.revision}</strong><time dateTime={revision.approved_at}>{timeAgo(revision.approved_at)}</time></div><p>{revision.statement}</p><small>{revision.change_note}</small><blockquote>{revision.source_excerpt}</blockquote><small>Source version: {revision.source_version_id ?? "Unknown"}</small></li>)}
             </ol>
-            <form className="revision-form" onSubmit={supersede}>
-              <div className="form-field"><label htmlFor={`revision-statement-${item.id}`}>New canonical wording</label><textarea id={`revision-statement-${item.id}`} value={statement} onChange={(event) => setStatement(event.target.value)} rows={3} minLength={3} required /></div>
-              <div className="form-field"><label htmlFor={`revision-rationale-${item.id}`}>Rationale</label><textarea id={`revision-rationale-${item.id}`} value={rationale} onChange={(event) => setRationale(event.target.value)} rows={2} /></div>
-              <div className="form-field"><label htmlFor={`revision-note-${item.id}`}>Revision note</label><input id={`revision-note-${item.id}`} value={changeNote} onChange={(event) => setChangeNote(event.target.value)} minLength={3} required placeholder="What changed, and why?" /></div>
-              <button className="primary-button" type="submit" disabled={saving || (statement === item.statement && rationale === item.rationale)}>{saving ? "Saving…" : "Approve new revision"}</button>
-            </form>
+            {isCanonical && (
+              <form className="revision-form" onSubmit={supersede}>
+                <div className="form-field"><label htmlFor={`revision-statement-${item.id}`}>New canonical wording</label><textarea id={`revision-statement-${item.id}`} value={statement} onChange={(event) => setStatement(event.target.value)} rows={3} minLength={3} required /></div>
+                <div className="form-field"><label htmlFor={`revision-rationale-${item.id}`}>Rationale</label><textarea id={`revision-rationale-${item.id}`} value={rationale} onChange={(event) => setRationale(event.target.value)} rows={2} /></div>
+                <div className="form-field"><label htmlFor={`revision-note-${item.id}`}>Revision note</label><input id={`revision-note-${item.id}`} value={changeNote} onChange={(event) => setChangeNote(event.target.value)} minLength={3} required placeholder="What changed, and why?" /></div>
+                <button className="primary-button" type="submit" disabled={saving || (statement === item.statement && rationale === item.rationale)}>{saving ? "Saving…" : "Approve new revision"}</button>
+              </form>
+            )}
           </div>
         </details>
       </div>

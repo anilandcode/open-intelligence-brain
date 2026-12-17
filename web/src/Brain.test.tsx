@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BrainView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
@@ -63,6 +63,91 @@ describe("brain list totals", () => {
     expect(await screen.findByRole("heading", { name: record.statement })).toBeInTheDocument();
     expect(screen.getByText("Replaced")).toBeInTheDocument();
     expect(knowledgeRecord).toHaveBeenCalledWith(record.id);
+  });
+
+  it("resets the date form when switching selected records", async () => {
+    const client = createDemoClient();
+    const props = {
+      onSelect: vi.fn(),
+      initial: [due, fine],
+      onChanged: vi.fn(async () => {}),
+      onNotice: vi.fn(),
+      onError: vi.fn(),
+    };
+    const { rerender } = render(
+      <BrainClientContext.Provider value={client}>
+        <BrainView recordId={due.id} {...props} />
+      </BrainClientContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: due.statement });
+    fireEvent.click(screen.getByText(/^Dates/));
+    expect(screen.getByLabelText("Review by")).toHaveValue("2026-02-01");
+
+    rerender(
+      <BrainClientContext.Provider value={client}>
+        <BrainView recordId={fine.id} {...props} />
+      </BrainClientContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: fine.statement });
+    fireEvent.click(screen.getByText(/^Dates/));
+    expect(screen.getByLabelText("Review by")).toHaveValue("");
+  });
+
+  it("refetches an unlisted record after a successful mutation", async () => {
+    const client = createDemoClient();
+    const record = await client.knowledgeRecord("sample-knowledge-1");
+    const knowledgeRecord = vi.spyOn(client, "knowledgeRecord");
+    knowledgeRecord.mockClear();
+    const onChanged = vi.fn(async () => {});
+    render(
+      <BrainClientContext.Provider value={client}>
+        <BrainView
+          recordId={record.id}
+          onSelect={vi.fn()}
+          initial={[due, fine]}
+          onChanged={onChanged}
+          onNotice={vi.fn()}
+          onError={vi.fn()}
+        />
+      </BrainClientContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: record.statement });
+    await waitFor(() => expect(knowledgeRecord).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText(/^Dates/));
+    fireEvent.click(screen.getByRole("button", { name: /Still true, review again in 90 days/ }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(knowledgeRecord).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps replaced records read-only while showing their evidence and history", async () => {
+    const client = createDemoClient();
+    const record = await client.knowledgeRecord("sample-knowledge-old");
+    render(
+      <BrainClientContext.Provider value={client}>
+        <BrainView
+          recordId={record.id}
+          onSelect={vi.fn()}
+          initial={[due, fine]}
+          onChanged={vi.fn(async () => {})}
+          onNotice={vi.fn()}
+          onError={vi.fn()}
+        />
+      </BrainClientContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: record.statement });
+
+    expect(screen.getByText("Replaced")).toBeInTheDocument();
+    expect(screen.queryByText(/^Dates/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Still true/ })).toBeNull();
+    expect(screen.queryByLabelText("New canonical wording")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve new revision" })).toBeNull();
+    expect(screen.queryByText(/inspect or supersede/)).toBeNull();
+    expect(screen.getByText(/inspect history/)).toBeInTheDocument();
+    const evidence = screen.getByRole("region", { name: "Exact source evidence" });
+    expect(within(evidence).getByText(record.source_excerpt)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/inspect history/));
+    expect(await screen.findByText("Revision 1")).toBeInTheDocument();
   });
 });
 
