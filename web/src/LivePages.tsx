@@ -1,6 +1,6 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ArrowRight, ArrowUpDown, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { Activity, Archive, ArrowRight, ArrowUpDown, BookOpen, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, MoreHorizontal, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
@@ -14,8 +14,6 @@ import type { View } from "./routes";
 import { Button } from "@/components/arc/button/button";
 import { MetricCard } from "@/components/arc/metric-card/metric-card";
 import { Badge } from "@/components/arc/badge/badge";
-import { Input } from "@/components/arc/input/input";
-import { Textarea } from "@/components/arc/textarea/textarea";
 import { plainText } from "./text";
 
 type BrainSort = "recent" | "revisions" | "attention" | "alpha";
@@ -312,13 +310,15 @@ function Metric({ label, value, detail, icon, tone, share, shareNote }: {
   );
 }
 
-export function InboxView({ proposals, onChanged, onNotice, onError }: { proposals: Proposal[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSource }: { proposals: Proposal[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void }) {
   const client = useBrainClient();
   const [selectedId, setSelectedId] = useState(proposals[0]?.id ?? "");
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [confirmDismiss, setConfirmDismiss] = useState("");
+  const [pane, setPane] = useState<"queue" | "detail">("queue");
   const [busy, setBusy] = useState(false);
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? proposals[0];
+  const selectedIndex = Math.max(0, proposals.findIndex((proposal) => proposal.id === selected?.id));
   // One group per source, in the order sources first appear in the queue, so a
   // reviewer can take what matters from a note and clear the rest together.
   const groups = useMemo(() => {
@@ -343,12 +343,14 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
         const currentIndex = proposals.findIndex((p) => p.id === (selected?.id ?? ""));
         if (currentIndex < proposals.length - 1) {
           setSelectedId(proposals[currentIndex + 1].id);
+          setPane("detail");
         }
       } else if (event.key === "k" || event.key === "ArrowUp") {
         event.preventDefault();
         const currentIndex = proposals.findIndex((p) => p.id === (selected?.id ?? ""));
         if (currentIndex > 0) {
           setSelectedId(proposals[currentIndex - 1].id);
+          setPane("detail");
         }
       } else if (event.key === "x" && selected) {
         event.preventDefault();
@@ -364,7 +366,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [proposals, selected]);
 
-  if (!selected) return <section className="panel-card"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section>;
+  if (!selected) return <section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section>;
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -390,7 +392,6 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
   }
 
   async function dismissRest(sourceId: string, title: string) {
-    if (confirmDismiss !== sourceId) { setConfirmDismiss(sourceId); return; }
     setBusy(true);
     try {
       const result = await client.dismissSourceProposals(sourceId, "Dismissed the rest of this source from the review queue");
@@ -402,55 +403,112 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
     } finally { setBusy(false); }
   }
 
-  let index = 0;
+  function selectProposal(id: string) {
+    setSelectedId(id);
+    setPane("detail");
+    setConfirmDismiss("");
+  }
+
+  function moveSelection(offset: number) {
+    const nextIndex = selectedIndex + offset;
+    if (nextIndex < 0 || nextIndex >= proposals.length) return;
+    selectProposal(proposals[nextIndex].id);
+  }
+
+  const pager = (
+    <div className="ob-review-pager" aria-label="Proposal pagination">
+      <button type="button" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1)}>
+        <ChevronLeft size={18} aria-hidden="true"/>
+      </button>
+      <span className="ob-review-pager__position">{selectedIndex + 1} of {proposals.length}</span>
+      <button type="button" aria-label="Next proposal" disabled={selectedIndex >= proposals.length - 1} onClick={() => moveSelection(1)}>
+        <ChevronRight size={18} aria-hidden="true"/>
+      </button>
+    </div>
+  );
+
   return (
-    <section className="review-workspace">
-      <aside className="review-queue" aria-label="Proposal queue">
-        <header><div><span className="section-kicker">Queue</span><h2>{proposals.length} to review</h2></div><span className="queue-badge">{proposals.length}</span></header>
+    <section className="ob-review-shell">
+      <div className="ob-review-pager ob-review-pager--desktop" aria-label="Proposal pagination">
+        <button type="button" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1)}>
+          <ChevronLeft size={18} aria-hidden="true"/>
+        </button>
+        <span className="ob-review-pager__position">{selectedIndex + 1} of {proposals.length}</span>
+        <button type="button" aria-label="Next proposal" disabled={selectedIndex >= proposals.length - 1} onClick={() => moveSelection(1)}>
+          <ChevronRight size={18} aria-hidden="true"/>
+        </button>
+      </div>
+      <div className="ob-review-mobile-bar">
+        {pane === "detail"
+          ? <button type="button" className="ob-review-mobile-back" onClick={() => setPane("queue")}><ChevronLeft size={17} aria-hidden="true"/>Back to queue</button>
+          : <h2>Queue</h2>}
+        {pane === "detail"
+          ? pager
+          : <span className="ob-queue-count">{proposals.length}</span>}
+      </div>
+      <div className="ob-review" data-pane={pane}>
+      <aside className="ob-review-queue" aria-label="Proposal queue">
+        <header className="ob-queue-heading"><h2>Queue</h2><span className="ob-queue-count">{proposals.length}</span></header>
         {checkedIds.length > 0 && (
-          <div className="queue-bulk" role="toolbar" aria-label="Selected proposals">
+          <div className="ob-queue-bulk" role="toolbar" aria-label="Selected proposals">
             <span>{checkedIds.length} selected</span>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => setChecked(new Set())}>Clear</Button>
-            <Button size="sm" variant="danger" disabled={busy} onClick={() => decide("reject")}>Reject</Button>
-            <Button size="sm" disabled={busy} onClick={() => decide("approve")}><Check size={14} /> Approve as written</Button>
+            <button type="button" className="ob-review-button ob-review-button--secondary" disabled={busy} onClick={() => setChecked(new Set())}>Clear</button>
+            <button type="button" className="ob-review-button ob-review-button--danger" disabled={busy} onClick={() => decide("reject")}>Reject</button>
+            <button type="button" className="ob-review-button ob-review-button--primary" disabled={busy} onClick={() => decide("approve")}><Check size={14} aria-hidden="true"/>Approve as written</button>
           </div>
         )}
-        <div className="review-queue-list">
+        <div className="ob-queue-list">
           {groups.map((group) => (
-            <div key={group.sourceId} className="queue-group" role="group" aria-label={group.title}>
-              <div className="queue-group-head">
-                <span title={group.title}><FileText size={13} /> {group.title}</span>
-                <small>{group.items.length}</small>
-                <button type="button" className="queue-dismiss" disabled={busy} onClick={() => dismissRest(group.sourceId, group.title)} onBlur={() => setConfirmDismiss((current) => current === group.sourceId ? "" : current)}>
-                  {confirmDismiss === group.sourceId ? `Confirm: reject ${group.items.length}` : "Dismiss rest"}
+            <div key={group.sourceId} className="ob-queue-group" role="group" aria-label={group.title}>
+              <div className="ob-queue-group-heading">
+                <span className="ob-queue-group-title" title={group.title}><FileText size={15} aria-hidden="true"/><span>{group.title}</span></span>
+                <span className="ob-queue-count">{group.items.length}</span>
+                <button
+                  type="button"
+                  className="ob-queue-actions"
+                  aria-label={`Actions for ${group.title}`}
+                  aria-expanded={confirmDismiss === group.sourceId}
+                  aria-controls={`ob-dismiss-${group.sourceId}`}
+                  disabled={busy}
+                  onClick={() => setConfirmDismiss((current) => current === group.sourceId ? "" : group.sourceId)}
+                >
+                  <MoreHorizontal size={19} aria-hidden="true"/>
                 </button>
               </div>
+              {confirmDismiss === group.sourceId && (
+                <div className="ob-queue-dismiss" id={`ob-dismiss-${group.sourceId}`}>
+                  <p>Reject the {group.items.length} remaining from this source? The source stays unchanged.</p>
+                  <div className="ob-queue-dismiss__actions">
+                    <button type="button" disabled={busy} onClick={() => setConfirmDismiss("")}>Cancel</button>
+                    <button
+                      type="button"
+                      className="ob-queue-reject"
+                      disabled={busy}
+                      onClick={() => dismissRest(group.sourceId, group.title)}
+                    >
+                      Reject {group.items.length}
+                    </button>
+                  </div>
+                </div>
+              )}
               {group.items.map((proposal) => {
-                index += 1;
                 const isConflict = Boolean(proposal.conflict_with_id);
                 return (
-                  <div key={proposal.id} className="queue-item">
+                  <div key={proposal.id} className="ob-queue-item">
                     <input type="checkbox" id={`queue-check-${proposal.id}`} checked={checked.has(proposal.id)} onChange={() => toggle(proposal.id)} aria-label={`Select: ${plainText(proposal.statement)}`} />
-                    <button className={selected.id === proposal.id ? "active" : ""} onClick={() => setSelectedId(proposal.id)} aria-current={selected.id === proposal.id ? "true" : undefined}>
-                      <span className="queue-number">{String(index).padStart(2, "0")}</span>
-                      <span>
-                        <small style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                          <span>
+                    <button type="button" className="ob-queue-item-button" onClick={() => selectProposal(proposal.id)} aria-current={selected.id === proposal.id ? "page" : undefined}>
+                      <span className="ob-queue-item-meta">
+                        <span>
                             {proposal.type}
                             {proposal.relation === "update" ? " · updates existing" : proposal.relation === "contradiction" ? " · contradicts existing" : ""}
-                          </span>
+                        </span>
                           {isConflict && (
-                            <span
-                              className="conflict-badge"
-                              title={proposal.conflict_note || "Contradiction detected"}
-                              style={{ display: "inline-flex", alignItems: "center", gap: "3px", color: "var(--danger)", background: "var(--danger-soft)", padding: "1px 5px", borderRadius: "4px", fontSize: "10px", fontWeight: 600 }}
-                            >
-                              <TriangleAlert size={10} aria-hidden="true" /> Conflict
+                            <span className="ob-conflict-badge" title={proposal.conflict_note || "Contradiction detected"}>
+                              <TriangleAlert size={10} aria-hidden="true"/>Conflict
                             </span>
                           )}
-                        </small>
-                        <strong>{plainText(proposal.statement)}</strong>
                       </span>
+                      <strong>{plainText(proposal.statement)}</strong>
                     </button>
                   </div>
                 );
@@ -459,12 +517,13 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
           ))}
         </div>
       </aside>
-      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} />
+      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenSource={onOpenSource}/>
+      </div>
     </section>
   );
 }
 
-function ReviewEditor({ proposal, onChanged, onNotice, onError }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void }) {
   const client = useBrainClient();
   const [statement, setStatement] = useState(proposal.statement);
   const [rationale, setRationale] = useState(proposal.rationale);
@@ -479,6 +538,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError }: { proposal: Pr
   const [entityText, setEntityText] = useState(formatEntityText(proposal.entities));
   const [reviewBy, setReviewBy] = useState(proposal.time_sensitive ? dateInput(addDays(90)) : "");
   const [asOf, setAsOf] = useState("");
+  const detailsId = `details-${proposal.id}`;
 
   async function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -523,99 +583,157 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError }: { proposal: Pr
   }
 
   return (
-    <article className="review-editor">
-      <form onSubmit={approve}>
-        <header className="review-editor-header">
-          <div><Badge>{proposal.type}</Badge><Badge tone="info" icon={<CircleDot size={11} />}>Proposed</Badge>{proposal.relation === "update" ? <Badge tone="warning">Updates existing</Badge> : proposal.relation === "contradiction" ? <Badge tone="danger">Contradicts existing</Badge> : null}{typeof proposal.confidence === "number" ? <Badge>{Math.round(proposal.confidence * 100)}% confident</Badge> : null}</div>
-          <span className="source-reference"><FileText size={15} /> {proposal.source_title}</span>
+    <article className="ob-review-editor">
+      <form className="ob-review-form" onSubmit={approve}>
+        <header className="ob-review-kicker">
+          <span className="ob-review-kicker__label"><CircleDashed size={15} aria-hidden="true"/>Proposed {proposal.type}</span>
+          {proposal.relation === "update" && <span className="ob-review-kicker__badge">Updates existing</span>}
+          {proposal.relation === "contradiction" && <span className="ob-review-kicker__badge ob-review-kicker__badge--danger">Contradicts existing</span>}
+          {typeof proposal.confidence === "number" && <span className="ob-review-kicker__badge">{Math.round(proposal.confidence * 100)}% confident</span>}
         </header>
-        {proposal.conflict_with_id && (
-          <div
-            className="conflict-panel"
-            role="alert"
-            style={{
-              margin: "0.75rem 1.5rem",
-              padding: "0.75rem 1rem",
-              borderRadius: "6px",
-              background: "var(--amber-soft)",
-              border: "1px solid var(--amber)",
-              fontSize: "12px",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontWeight: 600, color: "var(--amber-dark, #b45309)" }}>
-              <TriangleAlert size={16} />
-              <span>Conflict Radar Alert</span>
-            </div>
-            <p style={{ margin: "0.35rem 0 0.25rem 0", lineHeight: 1.4 }}>
-              {proposal.conflict_note || "This proposal contradicts active canonical knowledge."}
-            </p>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", marginTop: "0.35rem", cursor: "pointer", fontWeight: 500 }}>
-              <input
-                type="checkbox"
-                checked={supersedeConflict}
-                onChange={(e) => setSupersedeConflict(e.target.checked)}
-              />
-              <span>Supersede conflicting item ({proposal.conflict_with_id}) on approval</span>
-            </label>
-          </div>
-        )}
-        {target !== null && (
-          <div className="relation-panel">
-            <p><strong>{proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
-            <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)} /> Add as a separate item instead of revising it</label>
-          </div>
-        )}
-        <div className="editor-body">
-          <section className="canonical-editor">
-            <Textarea id={`statement-${proposal.id}`} label="Canonical statement" description="Editable before approval" value={statement} onChange={(event) => setStatement(event.target.value)} rows={5} required minLength={3} />
-            <Textarea id={`rationale-${proposal.id}`} label="Why we believe this" description="Internal reasoning" value={rationale} onChange={(event) => setRationale(event.target.value)} rows={4} />
-            <Input id={`tags-${proposal.id}`} label="Tags" description="Comma separated. Used to filter the Brain and agent searches." value={tagText} onChange={(event) => setTagText(event.target.value)} placeholder="pricing, onboarding" />
-            <div className="date-row">
-              <Input id={`as-of-${proposal.id}`} type="date" label="True as of" description="Optional. Leave blank to use the approval date." value={asOf} onChange={(event) => setAsOf(event.target.value)} />
-              <Input id={`review-by-${proposal.id}`} type="date" label="Review by" description={proposal.time_sensitive ? "Suggested: this looks like something that changes." : "Optional. When someone should check it again."} value={reviewBy} onChange={(event) => setReviewBy(event.target.value)} />
-            </div>
-            <Input id={`entities-${proposal.id}`} label="People, companies and projects" description="Comma separated. Add the kind in brackets: person, company or project. Anything else is a topic." value={entityText} onChange={(event) => setEntityText(event.target.value)} placeholder="Dana Lee (person), Acme (company)" />
-          </section>
-          <aside className="evidence-panel">
-            <div className="evidence-heading"><span><Fingerprint size={15} /> Exact evidence</span><ShieldCheck size={16} /></div>
-            <blockquote>{proposal.source_excerpt}</blockquote>
-            <dl>
-              <div><dt>Source</dt><dd>{proposal.source_title}</dd></div>
-              <div><dt>Captured</dt><dd>{timeAgo(proposal.created_at)}</dd></div>
-              <div><dt>Integrity</dt><dd><span className="verified-dot" /> Original preserved</dd></div>
-              {proposal.summary ? <div><dt>Summary</dt><dd>{proposal.summary}</dd></div> : null}
-            </dl>
-          </aside>
+        <div className="ob-wording-field">
+          <label className="ob-field-label" htmlFor={`statement-${proposal.id}`}>Proposed wording</label>
+          <small className="ob-field-description" id={`statement-help-${proposal.id}`}>Editable before approval</small>
+          <textarea
+            id={`statement-${proposal.id}`}
+            className="ob-wording-input"
+            aria-describedby={`statement-help-${proposal.id}`}
+            value={statement}
+            onChange={(event) => setStatement(event.target.value)}
+            rows={4}
+            required
+            minLength={3}
+          />
         </div>
-        {proposal.critic_notes && (() => {
-          try {
-            const notes = JSON.parse(proposal.critic_notes);
-            if (!Array.isArray(notes) || notes.length === 0) return null;
-            return (
-              <div className="critic-panel">
-                <div className="critic-heading"><span><TriangleAlert size={15} /> Critic assessment</span><span className="critic-badge">{notes.length} note{notes.length !== 1 ? "s" : ""}</span></div>
-                <ul>
-                  {notes.map((note: {severity: string; category: string; message: string}, i: number) => (
-                    <li key={i} className={`critic-note critic-note--${note.severity}`}>
-                      <span className="critic-icon" title={note.severity}>{note.severity === "strong" ? <CircleAlert size={14} aria-hidden="true" /> : note.severity === "warning" ? <TriangleAlert size={14} aria-hidden="true" /> : <Info size={14} aria-hidden="true" />}</span>
-                      <span>{note.message}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          } catch { return null; }
-        })()}
-        {rejectMode && (
-          <div className="reject-panel">
-            <Input id={`reject-reason-${proposal.id}`} label="Why should this proposal be rejected?" description="The source remains unchanged and the reason is kept in the audit trail." value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} minLength={3} required autoFocus placeholder="Not useful, duplicate, or inaccurate…" />
-            <Button variant="danger" type="button" disabled={busy || rejectReason.trim().length < 3} onClick={reject}>Confirm reject</Button>
-            <Button variant="secondary" type="button" disabled={busy} onClick={() => { setRejectMode(false); setRejectReason(""); }}>Cancel</Button>
+        <aside className="ob-evidence-panel">
+          <div className="ob-evidence-heading"><h2>Exact evidence</h2><Fingerprint size={17} aria-hidden="true"/></div>
+          <div className="ob-evidence-source">
+            <span><FileText size={15} aria-hidden="true"/>{proposal.source_title}</span>
+            {onOpenSource && (
+              <button type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenSource(proposal.source_id)}>
+                Open source
+              </button>
+            )}
           </div>
-        )}
-        <footer className="review-actions">
-          <p><ShieldCheck size={15} /> Approval creates an immutable first revision.</p>
-          <div><Button variant="danger" type="button" disabled={busy} onClick={() => setRejectMode(true)}>Reject</Button><Button type="submit" loading={busy}><Check size={17} /> {target !== null && !asNew ? "Approve as revision" : "Approve to Brain"}</Button></div>
+          <blockquote>{proposal.source_excerpt}</blockquote>
+          <div className="ob-evidence-meta"><ShieldCheck size={15} aria-hidden="true"/>Original preserved · {timeAgo(proposal.created_at)}</div>
+          {proposal.summary && <p className="ob-evidence-summary">{proposal.summary}</p>}
+        </aside>
+        <div className="ob-review-fields">
+          <div className="ob-review-field">
+            <label className="ob-field-label" htmlFor={`rationale-${proposal.id}`}>Why we believe this</label>
+            <small className="ob-field-description" id={`rationale-help-${proposal.id}`}>Internal reasoning</small>
+            <textarea
+              id={`rationale-${proposal.id}`}
+              className="ob-field-control ob-field-control--textarea"
+              aria-describedby={`rationale-help-${proposal.id}`}
+              value={rationale}
+              onChange={(event) => setRationale(event.target.value)}
+              rows={4}
+            />
+          </div>
+          <div className="ob-review-field">
+            <label className="ob-field-label" htmlFor={`tags-${proposal.id}`}>Tags</label>
+            <small className="ob-field-description" id={`tags-help-${proposal.id}`}>Comma separated. Used to filter the Brain and agent searches.</small>
+            <input
+              id={`tags-${proposal.id}`}
+              className="ob-field-control"
+              aria-describedby={`tags-help-${proposal.id}`}
+              value={tagText}
+              onChange={(event) => setTagText(event.target.value)}
+              placeholder="pricing, onboarding"
+            />
+          </div>
+          <details className="ob-date-details" open={proposal.time_sensitive || undefined} id={detailsId}>
+            <summary>Dates, people and projects</summary>
+            <div className="ob-date-details__fields">
+              <div className="ob-review-field">
+                <label className="ob-field-label" htmlFor={`as-of-${proposal.id}`}>True as of</label>
+                <small className="ob-field-description" id={`as-of-help-${proposal.id}`}>Optional. Leave blank to use the approval date.</small>
+                <input id={`as-of-${proposal.id}`} className="ob-field-control" aria-describedby={`as-of-help-${proposal.id}`} type="date" value={asOf} onChange={(event) => setAsOf(event.target.value)}/>
+              </div>
+              <div className="ob-review-field">
+                <label className="ob-field-label" htmlFor={`review-by-${proposal.id}`}>Review by</label>
+                <small className="ob-field-description" id={`review-by-help-${proposal.id}`}>{proposal.time_sensitive ? "Suggested: this looks like something that changes." : "Optional. When someone should check it again."}</small>
+                <input id={`review-by-${proposal.id}`} className="ob-field-control" aria-describedby={`review-by-help-${proposal.id}`} type="date" value={reviewBy} onChange={(event) => setReviewBy(event.target.value)}/>
+              </div>
+              <div className="ob-review-field">
+                <label className="ob-field-label" htmlFor={`entities-${proposal.id}`}>People, companies and projects</label>
+                <small className="ob-field-description" id={`entities-help-${proposal.id}`}>Comma separated. Add the kind in brackets: person, company or project. Anything else is a topic.</small>
+                <input
+                  id={`entities-${proposal.id}`}
+                  className="ob-field-control"
+                  aria-describedby={`entities-help-${proposal.id}`}
+                  value={entityText}
+                  onChange={(event) => setEntityText(event.target.value)}
+                  placeholder="Dana Lee (person), Acme (company)"
+                />
+              </div>
+            </div>
+          </details>
+          {proposal.conflict_with_id && (
+            <div className="ob-conflict-panel" role="alert">
+              <div className="ob-conflict-panel__heading"><TriangleAlert size={16} aria-hidden="true"/><span>Conflict Radar Alert</span></div>
+              <p>{proposal.conflict_note || "This proposal contradicts active canonical knowledge."}</p>
+              <label>
+                <input type="checkbox" checked={supersedeConflict} onChange={(event) => setSupersedeConflict(event.target.checked)}/>
+                <span>Supersede conflicting item ({proposal.conflict_with_id}) on approval</span>
+              </label>
+            </div>
+          )}
+          {target !== null && (
+            <div className="ob-relation-panel">
+              <p><strong>{proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
+              <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)}/><span>Add as a separate item instead of revising it</span></label>
+            </div>
+          )}
+          {proposal.critic_notes && (() => {
+            try {
+              const notes = JSON.parse(proposal.critic_notes);
+              if (!Array.isArray(notes) || notes.length === 0) return null;
+              return (
+                <div className="ob-critic-panel">
+                  <h3>Critic assessment · {notes.length} note{notes.length !== 1 ? "s" : ""}</h3>
+                  <ul>
+                    {notes.map((note: {severity: string; category: string; message: string}, index: number) => (
+                      <li key={index}>
+                        {note.severity === "strong" ? <CircleAlert size={14} aria-hidden="true"/> : note.severity === "warning" ? <TriangleAlert size={14} aria-hidden="true"/> : <Info size={14} aria-hidden="true"/>}
+                        <span>{note.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            } catch { return null; }
+          })()}
+          {rejectMode && (
+            <div className="ob-reject-panel">
+              <label className="ob-field-label" htmlFor={`reject-reason-${proposal.id}`}>Why should this proposal be rejected?</label>
+              <small className="ob-field-description" id={`reject-reason-help-${proposal.id}`}>The source remains unchanged and the reason is kept in the audit trail.</small>
+              <textarea
+                id={`reject-reason-${proposal.id}`}
+                className="ob-field-control ob-field-control--textarea"
+                aria-describedby={`reject-reason-help-${proposal.id}`}
+                value={rejectReason}
+                onChange={(event) => setRejectReason(event.target.value)}
+                minLength={3}
+                required
+                autoFocus
+                placeholder="Not useful, duplicate, or inaccurate…"
+              />
+              <button className="ob-review-button ob-review-button--danger" type="button" disabled={busy || rejectReason.trim().length < 3} onClick={reject}>Confirm reject</button>
+              <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => { setRejectMode(false); setRejectReason(""); }}>Cancel</button>
+            </div>
+          )}
+        </div>
+        <footer className="ob-review-actions">
+          <p><ShieldCheck size={15} aria-hidden="true"/>Approval creates an immutable first revision.</p>
+          <div className="ob-review-actions__buttons">
+            <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => setRejectMode(true)}>Reject</button>
+            <button className="ob-review-button ob-review-button--primary" type="submit" disabled={busy}>
+              <Check size={17} aria-hidden="true"/>{target !== null && !asNew ? "Approve as revision" : "Approve wording"}
+            </button>
+          </div>
         </footer>
       </form>
     </article>

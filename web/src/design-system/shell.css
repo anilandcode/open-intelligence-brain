@@ -1,0 +1,523 @@
+:root[data-surface="console"] .ob-app-shell {
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+}
+
+:root[data-surface="console"] .ob-topnav {
+  position: sticky;
+  z-index: var(--ob-z-nav);
+  top: 0;
+  min-height: var(--ob-nav-height);
+  border-bottom: 1px solid var(--ob-color-line);
+  background: var(--ob-color-surface);
+}
+
+:root[data-surface="console"] .ob-topnav__inner {
+  display: flex;
+  width: 100%;
+  max-width: 1600px;
+  min-height: var(--ob-nav-height);
+  align-items: center;
+  gap: var(--ob-space-6);
+  margin: 0 auto;
+  padding: 0 var(--ob-space-9);
+}
+
+:root[data-surface="console"] .ob-brand-button,
+:root[data-surface="console"] .ob-nav-link,
+:root[data-surface="console"] .ob-more-trigger,
+:root[data-surface="console"] .ob-icon-button,
+:root[data-surface="console"] .ob-capture-button,
+:root[data-surface="console"] .ob-avatar-button,
+:root[data-surface="console"] .ob-popover__item,
+:root[data-surface="console"] .ob-account-action,
+:root[data-surface="console"] .ob-bottomnav-item,
+:root[data-surface="console"] .ob-mobile-sheet-close,
+:root[data-surface="console"] .ob-settings-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--ob-color-text);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: none;
+}
+
+:root[data-surface="console"] .ob-brand-button {
+  flex: none;
+  gap: var(--ob-space-2);
+  padding: 0;
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-brand-mark {
+  width: 32px;
+  height: 32px;
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-brand-name {
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-lg);
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+
+:root[data-surface="console"] .ob-primary-nav {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: stretch;
+  justify-content: center;
+  gap: var(--ob-space-4);
+  align-self: stretch;
+}
+
+:root[data-surface="console"] .ob-nav-link,
+:root[data-surface="console"] .ob-more-trigger {
+  position: relative;
+  min-height: 44px;
+  gap: var(--ob-space-2);
+  padding: 0 var(--ob-space-2);
+  color: var(--ob-color-text);
+  font-size: var(--ob-text-md);
+  font-weight: var(--ob-weight-medium);
+  white-space: nowrap;
+}
+
+:root[data-surface="console"] .ob-nav-link:hover,
+:root[data-surface="console"] .ob-more-trigger:hover,
+:root[data-surface="console"] .ob-icon-button:hover,
+:root[data-surface="console"] .ob-avatar-button:hover {
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-nav-link[aria-current="page"],
+:root[data-surface="console"] .ob-more-trigger[aria-expanded="true"],
+:root[data-surface="console"] .ob-more-trigger.ob-more-trigger--active {
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-nav-link[aria-current="page"]::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: currentColor;
+  content: "";
+}
+
+:root[data-surface="console"] .ob-nav-count,
+:root[data-surface="console"] .ob-preview-pill {
+  display: inline-flex;
+  min-width: 22px;
+  min-height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--ob-space-2);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-accent);
+  font-size: var(--ob-text-xs);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-preview-pill {
+  min-width: 0;
+  border: 1px solid var(--ob-color-line);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-more-wrap,
+:root[data-surface="console"] .ob-account-wrap {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+:root[data-surface="console"] .ob-more-trigger {
+  height: 100%;
+}
+
+:root[data-surface="console"] .ob-topnav-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ob-space-3);
+}
+
+:root[data-surface="console"] .ob-icon-button {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--ob-radius-pill);
+  color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] .ob-capture-button {
+  min-height: 44px;
+  gap: var(--ob-space-2);
+  padding: 0 var(--ob-space-5);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-accent-fill);
+  color: var(--ob-color-on-accent);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-capture-button:hover {
+  filter: brightness(0.96);
+}
+
+:root[data-surface="console"] .ob-avatar-button {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-accent);
+  font-size: var(--ob-text-sm);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-popover,
+:root[data-surface="console"] .ob-account-popover {
+  position: absolute;
+  z-index: var(--ob-z-pop);
+  top: calc(100% + var(--ob-space-2));
+  right: 0;
+  display: grid;
+  width: min(280px, calc(100vw - var(--ob-space-6)));
+  max-height: min(65vh, 560px);
+  gap: var(--ob-space-1);
+  overflow: auto;
+  padding: var(--ob-space-2);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] .ob-popover__item,
+:root[data-surface="console"] .ob-account-action {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
+  gap: var(--ob-space-3);
+  padding: 0 var(--ob-space-3);
+  border-radius: var(--ob-radius-sm);
+  color: var(--ob-color-text);
+  text-align: left;
+}
+
+:root[data-surface="console"] .ob-popover__item:hover,
+:root[data-surface="console"] .ob-popover__item[aria-current="page"],
+:root[data-surface="console"] .ob-account-action:hover {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-account-popover {
+  width: min(320px, calc(100vw - var(--ob-space-6)));
+  gap: var(--ob-space-3);
+  padding: var(--ob-space-4);
+}
+
+:root[data-surface="console"] .ob-account-workspace,
+:root[data-surface="console"] .ob-account-status {
+  display: grid;
+  gap: var(--ob-space-1);
+  padding: var(--ob-space-2);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-account-workspace strong,
+:root[data-surface="console"] .ob-account-status strong {
+  font-size: var(--ob-text-md);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-account-workspace span,
+:root[data-surface="console"] .ob-account-status span,
+:root[data-surface="console"] .ob-account-status small {
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-sm);
+}
+
+:root[data-surface="console"] .ob-account-status {
+  border-top: 1px solid var(--ob-color-line);
+  border-bottom: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .ob-mobile-header {
+  display: none;
+}
+
+:root[data-surface="console"] .ob-app-shell .ob-main-column {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+:root[data-surface="console"] .ob-main-content {
+  width: 100%;
+  max-width: var(--ob-content-max);
+  min-width: 0;
+  flex: 1;
+  margin: 0 auto;
+  padding: var(--ob-space-8) var(--ob-space-9) var(--ob-space-10);
+  outline: none;
+}
+
+:root[data-surface="console"] .ob-page-heading {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ob-space-4);
+  margin: 0 0 var(--ob-space-6);
+}
+
+:root[data-surface="console"] .ob-page-heading h1 {
+  margin: 0;
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-2xl);
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+}
+
+:root[data-surface="console"] .ob-page-heading p {
+  max-width: 52rem;
+  margin: var(--ob-space-2) 0 0;
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-base);
+  font-weight: var(--ob-weight-regular);
+  line-height: 1.5;
+}
+
+:root[data-surface="console"] .ob-settings-nav {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ob-space-2);
+  margin: 0 0 var(--ob-space-6);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .ob-settings-nav button {
+  min-height: 44px;
+  flex: none;
+  gap: var(--ob-space-2);
+  padding: 0 var(--ob-space-3);
+  border-bottom: 2px solid transparent;
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-sm);
+}
+
+:root[data-surface="console"] .ob-settings-nav button[aria-current="page"] {
+  border-bottom-color: var(--ob-color-accent);
+  color: var(--ob-color-accent);
+}
+
+:root[data-surface="console"] .ob-settings-nav .ob-settings-back {
+  margin-right: var(--ob-space-3);
+  border-right: 1px solid var(--ob-color-line);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-settings-nav small {
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-xs);
+}
+
+@media (max-width: 1180px) {
+  :root[data-surface="console"] .ob-topnav__inner {
+    gap: var(--ob-space-3);
+    padding-right: var(--ob-space-6);
+    padding-left: var(--ob-space-6);
+  }
+
+  :root[data-surface="console"] .ob-primary-nav {
+    gap: var(--ob-space-2);
+  }
+
+  :root[data-surface="console"] .ob-nav-link,
+  :root[data-surface="console"] .ob-more-trigger {
+    padding-right: var(--ob-space-1);
+    padding-left: var(--ob-space-1);
+  }
+}
+
+@media (max-width: 880px) {
+  :root[data-surface="console"] .ob-topnav {
+    display: none;
+  }
+
+  :root[data-surface="console"] .ob-mobile-header {
+    position: sticky;
+    z-index: var(--ob-z-nav);
+    top: 0;
+    display: flex;
+    min-height: var(--ob-nav-height-compact);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ob-space-3);
+    padding: 0 var(--ob-space-5);
+    border-bottom: 1px solid var(--ob-color-line);
+    background: var(--ob-color-surface);
+  }
+
+  :root[data-surface="console"] .ob-mobile-header .ob-brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+
+  :root[data-surface="console"] .ob-mobile-header .ob-brand-name {
+    font-size: var(--ob-text-md);
+  }
+
+  :root[data-surface="console"] .ob-mobile-header .ob-avatar-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  :root[data-surface="console"] .ob-mobile-header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ob-space-2);
+  }
+
+  :root[data-surface="console"] .ob-bottomnav {
+    position: fixed;
+    z-index: var(--ob-z-nav);
+    inset: auto 0 0;
+    display: flex;
+    min-height: calc(var(--ob-bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+    align-items: center;
+    justify-content: space-around;
+    gap: var(--ob-space-1);
+    padding: var(--ob-space-2) var(--ob-space-2) env(safe-area-inset-bottom, 0px);
+    border-top: 1px solid var(--ob-color-line);
+    background: var(--ob-color-surface);
+  }
+
+  :root[data-surface="console"] .ob-bottomnav-item {
+    position: relative;
+    min-width: 52px;
+    min-height: 44px;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--ob-space-1);
+    color: var(--ob-color-muted);
+    font-size: var(--ob-text-xs);
+    font-weight: var(--ob-weight-medium);
+  }
+
+  :root[data-surface="console"] .ob-bottomnav-item[aria-current="page"],
+  :root[data-surface="console"] .ob-bottomnav-item[aria-expanded="true"] {
+    color: var(--ob-color-accent);
+  }
+
+  :root[data-surface="console"] .ob-bottomnav-item .ob-nav-count {
+    position: absolute;
+    top: 0;
+    left: calc(50% + var(--ob-space-2));
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0 var(--ob-space-1);
+    font-size: 10px;
+  }
+
+  :root[data-surface="console"] .ob-bottomnav-capture {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: var(--ob-radius-pill);
+    background: var(--ob-color-accent-fill);
+    color: var(--ob-color-on-accent);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-backdrop {
+    position: fixed;
+    z-index: var(--ob-z-sheet);
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: var(--ob-space-4) var(--ob-space-4) calc(var(--ob-space-4) + env(safe-area-inset-bottom, 0px));
+    background: var(--ob-color-scrim);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet {
+    display: grid;
+    width: min(100%, 520px);
+    max-height: calc(100dvh - var(--ob-space-8));
+    gap: var(--ob-space-4);
+    overflow-y: auto;
+    padding: var(--ob-space-5);
+    border: 1px solid var(--ob-color-line);
+    border-radius: var(--ob-radius-lg);
+    background: var(--ob-color-surface);
+    box-shadow: var(--ob-shadow-pop);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ob-space-3);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-heading h2 {
+    margin: 0;
+    color: var(--ob-color-ink);
+    font-family: var(--ob-font-sans);
+    font-size: var(--ob-text-lg);
+    font-weight: var(--ob-weight-medium);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-close {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--ob-radius-pill);
+    color: var(--ob-color-text);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-list {
+    display: grid;
+    gap: var(--ob-space-1);
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-list .ob-popover__item {
+    min-height: 48px;
+  }
+
+  :root[data-surface="console"] .ob-mobile-sheet-theme {
+    min-height: 48px;
+    justify-content: flex-start;
+    gap: var(--ob-space-3);
+    padding: 0 var(--ob-space-3);
+    border-top: 1px solid var(--ob-color-line);
+    color: var(--ob-color-text);
+    font: inherit;
+    text-align: left;
+  }
+
+  :root[data-surface="console"] .ob-main-content {
+    padding: var(--ob-space-6) var(--ob-space-5) calc(var(--ob-space-10) + var(--ob-bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+  }
+
+  :root[data-surface="console"] .ob-page-heading h1 {
+    font-size: var(--ob-text-2xl);
+  }
+}

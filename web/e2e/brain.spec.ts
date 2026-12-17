@@ -20,15 +20,15 @@ test.describe("Open Intelligence Brain E2E Suite", () => {
 
   test("Inbox review flow: inspect candidate proposals and batch governance", async ({ page }) => {
     await page.goto("/#/demo/inbox");
-    await expect(page.locator("h1")).toContainText(/Review inbox/i);
+    await expect(page.locator("h1")).toContainText(/Review/i);
 
-    // Verify proposal review card with editable canonical statement
-    const statementBox = page.getByRole("textbox", { name: "Canonical statement" });
+    // Verify proposal review card with editable wording
+    const statementBox = page.getByRole("textbox", { name: "Proposed wording" });
     await expect(statementBox).toBeVisible();
     await expect(statementBox).toHaveValue(/Send a written recap after every setup call/);
 
     // Verify governance action buttons
-    await expect(page.getByRole("button", { name: "Approve to Brain" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve wording" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Reject" })).toBeVisible();
   });
 

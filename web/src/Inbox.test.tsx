@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { InboxView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
@@ -15,12 +15,12 @@ const queue = [
   proposal("p3", "s2", "Hiring notes", "We hire a second designer this quarter."),
 ];
 
-function renderInbox(client: Partial<BrainClient>) {
+function renderInbox(client: Partial<BrainClient>, onOpenSource?: (sourceId: string) => void) {
   const onChanged = vi.fn(async () => {});
   const onNotice = vi.fn();
   render(
     <BrainClientContext.Provider value={{ ...createDemoClient(), ...client } as BrainClient}>
-      <InboxView proposals={queue} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()} />
+      <InboxView proposals={queue} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()} onOpenSource={onOpenSource}/>
     </BrainClientContext.Provider>,
   );
   return { onChanged, onNotice };
@@ -49,12 +49,13 @@ describe("review inbox", () => {
     const dismissSourceProposals = vi.fn(async () => ({ source_id: "s1", rejected: 2 }));
     renderInbox({ dismissSourceProposals });
     const pricing = screen.getByRole("group", { name: "Pricing notes" });
-    const dismiss = pricing.querySelector(".queue-dismiss") as HTMLButtonElement;
-    fireEvent.click(dismiss);
+    const actions = within(pricing).getByRole("button", { name: "Actions for Pricing notes" });
+    fireEvent.click(actions);
+    expect(actions).toHaveAttribute("aria-expanded", "true");
     expect(dismissSourceProposals).not.toHaveBeenCalled();
-    expect(dismiss.textContent).toBe("Confirm: reject 2");
-    fireEvent.click(dismiss);
-    await waitFor(() => expect(dismissSourceProposals).toHaveBeenCalledWith("s1", expect.any(String)));
+    expect(within(pricing).getByText("Reject the 2 remaining from this source? The source stays unchanged.")).toBeInTheDocument();
+    fireEvent.click(within(pricing).getByRole("button", { name: "Reject 2" }));
+    await waitFor(() => expect(dismissSourceProposals).toHaveBeenCalledWith("s1", "Dismissed the rest of this source from the review queue"));
   });
 
   it("shows what an update would revise and can add it as a separate item", async () => {
@@ -73,7 +74,7 @@ describe("review inbox", () => {
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p9", update.statement, "", [], false, [], { review_by: null }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith("Approved. The existing item was revised and keeps its history."));
     fireEvent.click(screen.getByLabelText("Add as a separate item instead of revising it"));
-    expect(screen.getByRole("button", { name: /Approve to Brain/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve wording/ })).toBeTruthy();
   });
 
   it("sends the reviewer's people, companies and projects with the approval", async () => {
@@ -87,7 +88,7 @@ describe("review inbox", () => {
     const field = screen.getByLabelText("People, companies and projects") as HTMLInputElement;
     expect(field.value).toBe("Dana Lee (person), Renewals");
     fireEvent.change(field, { target: { value: "Dana Lee (person), Acme (company), acme (company)" } });
-    fireEvent.click(screen.getByRole("button", { name: /Approve to Brain/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p7", suggested.statement, "", [], false, [{ name: "Dana Lee", kind: "person" }, { name: "Acme", kind: "company" }], { review_by: null }));
   });
 
@@ -103,7 +104,44 @@ describe("review inbox", () => {
     expect(reviewBy.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     fireEvent.change(reviewBy, { target: { value: "2027-01-15" } });
     fireEvent.change(screen.getByLabelText("True as of"), { target: { value: "2026-10-01" } });
-    fireEvent.click(screen.getByRole("button", { name: /Approve to Brain/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p8", price.statement, "", [], false, [], { review_by: "2027-01-15T00:00:00Z", as_of: "2026-10-01T00:00:00Z" }));
+  });
+
+  it("opens proposal details on mobile and returns to the queue", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    renderInbox({});
+    const review = document.querySelector(".ob-review");
+    expect(review).toHaveAttribute("data-pane", "queue");
+    fireEvent.click(screen.getByRole("button", { name: /Enterprise customers pay annually/ }));
+    expect(review).toHaveAttribute("data-pane", "detail");
+    fireEvent.click(screen.getByRole("button", { name: "Back to queue" }));
+    expect(review).toHaveAttribute("data-pane", "queue");
+  });
+
+  it("changes the selected proposal with the pager", () => {
+    renderInbox({});
+    const pager = document.querySelector(".ob-review-pager--desktop") as HTMLElement;
+    fireEvent.click(within(pager).getByRole("button", { name: "Next proposal" }));
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[1].statement);
+    fireEvent.click(within(pager).getByRole("button", { name: "Previous proposal" }));
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[0].statement);
+  });
+
+  it("opens the exact source when requested", () => {
+    const onOpenSource = vi.fn();
+    renderInbox({}, onOpenSource);
+    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    expect(onOpenSource).toHaveBeenCalledWith("s1");
+  });
+
+  it("opens date details by default for time-sensitive proposals", () => {
+    const price: Proposal = { ...proposal("p8", "s8", "Pricing", "Enterprise pays 1200 dollars per seat."), time_sensitive: true };
+    render(
+      <BrainClientContext.Provider value={createDemoClient()}>
+        <InboxView proposals={[price]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()}/>
+      </BrainClientContext.Provider>,
+    );
+    expect(screen.getByText("Dates, people and projects").closest("details")).toHaveAttribute("open");
   });
 });
