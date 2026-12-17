@@ -88,7 +88,7 @@ body{font-family:Figtree,Inter,system-ui,sans-serif}.app-shell h1,.app-shell h2,
 .app-shell .workspace-ask-form input{flex:1;min-width:0;height:40px;padding:0 12px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font:inherit;font-size:12px}
 .app-shell .workspace-ask-actions{display:flex;flex-wrap:wrap;gap:8px}
 .app-shell .workspace-ask-actions button{min-height:30px;padding:0 10px;font-size:10px}
-.app-shell .work-grid .recent-sources{grid-column:1/-1;padding:0;gap:0}
+.app-shell .recent-sources{padding:0;gap:0}.app-shell .overview-layout>#gardening{order:4}
 .app-shell .recent-sources>.card-heading{padding:16px}
 .app-shell .recent-source-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .app-shell .recent-source-list>button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;min-height:48px;padding:8px 16px;border:0;border-top:1px solid var(--line-soft);background:transparent;color:var(--ink);text-align:left;cursor:pointer}

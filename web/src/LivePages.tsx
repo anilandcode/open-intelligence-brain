@@ -127,6 +127,26 @@ export function OverviewView({
           <Button variant="ghost" onClick={() => onNavigate("import")}>Import chats</Button>
         </div>
       </section>
+      <section className="panel-card recent-sources">
+        <div className="card-heading">
+          <div><span className="section-kicker">Library</span><h2>Recent sources</h2></div>
+          <Button variant="ghost" size="sm" onClick={() => onNavigate("sources")}>View sources <ArrowRight size={15} /></Button>
+        </div>
+        {sources.length ? (
+          <div className="recent-source-list">
+            {[...sources]
+              .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+              .slice(0, 5)
+              .map((source) => (
+                <button key={source.id} type="button" onClick={() => onNavigate("sources", source.id)} aria-label={`Open source: ${source.title}`}>
+                  <strong title={source.title}>{source.title}</strong>
+                  <span className="type-chip">{source.kind}</span>
+                  <time dateTime={source.created_at}>{timeAgo(source.created_at)}</time>
+                </button>
+              ))}
+          </div>
+        ) : <EmptyState icon={<Archive />} title="No sources yet">Captured originals will appear here.</EmptyState>}
+      </section>
       <TodayPanel onNavigate={onNavigate} />
       <section className="metric-strip" aria-label="Workspace summary">
         <MetricCard label="Approved knowledge" value={overview.canonical} context="Ready to reuse" />
@@ -202,26 +222,6 @@ export function OverviewView({
             </div>
           ) : <EmptyState icon={<BookOpen />} title="No canonical knowledge">Approve a proposal to begin building the Brain.</EmptyState>}
         </div>
-        <section className="panel-card recent-sources">
-          <div className="card-heading">
-            <div><span className="section-kicker">Library</span><h2>Recent sources</h2></div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate("sources")}>View sources <ArrowRight size={15} /></Button>
-          </div>
-          {sources.length ? (
-            <div className="recent-source-list">
-              {[...sources]
-                .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-                .slice(0, 5)
-                .map((source) => (
-                  <button key={source.id} type="button" onClick={() => onNavigate("sources", source.id)} aria-label={`Open source: ${source.title}`}>
-                    <strong title={source.title}>{source.title}</strong>
-                    <span className="type-chip">{source.kind}</span>
-                    <time dateTime={source.created_at}>{timeAgo(source.created_at)}</time>
-                  </button>
-                ))}
-            </div>
-          ) : <EmptyState icon={<Archive />} title="No sources yet">Captured originals will appear here.</EmptyState>}
-        </section>
       </section>
       <div id="gardening"><GardeningPanel /></div>
     </div>
