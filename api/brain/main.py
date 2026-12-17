@@ -1829,6 +1829,26 @@ def list_knowledge(
     return knowledge_views(db, scope, items)
 
 
+@app.get("/api/v1/knowledge/{knowledge_id}", response_model=KnowledgeRead)
+def get_knowledge_record(
+    knowledge_id: str,
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    item = db.scalar(
+        scope.apply(
+            select(Knowledge).where(
+                Knowledge.id == knowledge_id,
+                Knowledge.status.in_(["canonical", "superseded"]),
+            ),
+            Knowledge,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return knowledge_views(db, scope, [item])[0]
+
+
 @app.get("/api/v1/knowledge/{knowledge_id}/revisions", response_model=list[KnowledgeRevisionRead])
 def list_knowledge_revisions(
     knowledge_id: str,

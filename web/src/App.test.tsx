@@ -746,6 +746,19 @@ describe("App", () => {
     expect(screen.queryByRole("dialog", {name:"Search and jump to"})).toBeNull();
   });
 
+  it("skips hidden More items in the mobile navigation focus trap", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    localStorage.setItem("brain.nav.more", "false");
+    window.history.replaceState(null, "", "#/demo/brain");
+    const user = userEvent.setup(); render(<App/>);
+    const opener = await screen.findByRole("button", {name:"Open navigation"});
+    await user.click(opener);
+    const close = screen.getByRole("button", {name:"Close navigation drawer"});
+    expect(close).toHaveFocus();
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(screen.getByRole("button", {name:"More"})).toHaveFocus();
+  });
+
   it("offers the first-owner claim to a signed-in stranger with no membership", async () => {
     // A human session (not a machine token) that is not yet a member of any
     // workspace: a sign-in proves who, not reach, so the explicit claim step

@@ -4,7 +4,6 @@ import type { Graph, GraphMemory } from "./api";
 import { buildTree, matches, prettyLabel, segments, treeHit, type TreeNode } from "./graphTree";
 import { useBrainClient } from "./client";
 import { EmptyState, LoadingState } from "./LivePages";
-import { goTo } from "./routes";
 import { plainText } from "./text";
 import "./graph-map.css";
 
@@ -38,7 +37,7 @@ function layout(root: TreeNode, expanded: Set<string>): Placed[] {
   return placed;
 }
 
-export function GraphMap() {
+export function GraphMap({ onOpenFact }: { onOpenFact: (id: string) => void }) {
   const client = useBrainClient();
   const [data, setData] = useState<Graph | null>(null);
   const [failed, setFailed] = useState(false);
@@ -87,7 +86,7 @@ export function GraphMap() {
     const el = canvas.current;
     if (!el) return;
     const pad = 32;
-    const k = Math.min(1.1, Math.max(0.7, Math.min((el.clientWidth - pad * 2) / bounds.width, (el.clientHeight - pad * 2) / (bounds.height || 1))));
+    const k = Math.min(1.1, Math.max(0.3, Math.min((el.clientWidth - pad * 2) / bounds.width, (el.clientHeight - pad * 2) / (bounds.height || 1))));
     setView({ k, x: Math.max(pad, (el.clientWidth - bounds.width * k) / 2), y: (el.clientHeight - (bounds.height - bounds.minY) * k) / 2 - bounds.minY * k });
   }, [bounds]);
 
@@ -202,7 +201,7 @@ export function GraphMap() {
                 const replaced = Boolean(m.supersededBy || m.validTo || m.superseded_by || m.valid_to);
                 return (
                   <li key={memory.id}>
-                    <button type="button" onClick={() => goTo("console", "brain", memory.id)}>
+                    <button type="button" onClick={() => onOpenFact(memory.id)}>
                       <span>{plainText(memory.memory)}</span>
                       {replaced && <em>Replaced</em>}
                       <ChevronRight size={14} aria-hidden="true" />

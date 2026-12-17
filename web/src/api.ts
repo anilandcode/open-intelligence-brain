@@ -761,6 +761,7 @@ export const api = {
     const qs = params.toString();
     return request<Knowledge[]>(`/api/v1/knowledge${qs ? `?${qs}` : ""}`);
   },
+  knowledgeRecord: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}`),
   knowledgeRevisions: (id: string) =>
     request<KnowledgeRevision[]>(`/api/v1/knowledge/${id}/revisions`),
   supersedeKnowledge: (

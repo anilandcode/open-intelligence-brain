@@ -17,9 +17,25 @@ export function createDemoClient(): BrainClient {
     { id: "sample-entity-2", name: "Product team", kind: "project", aliases: [], item_count: 0 },
   ];
   const knowledge: Knowledge[] = sources.map((s, i) => ({ entities: [{ id: entities[i].id, name: entities[i].name, kind: entities[i].kind }], id: `sample-knowledge-${i+1}`, proposal_id: `sample-approved-${i+1}`, source_id: s.id, source_title: s.title, type: i ? "decision" : "lesson", statement: i ? "Record the rationale behind each product decision." : "Assign one named owner for the first customer week.", rationale: "Approved sample knowledge with preserved original evidence.", source_excerpt: s.content, status: "canonical", version: 1, approved_at: date(), revision_count: 1, stale: false, conflict_ids: [] }));
+  const replacedAt = date();
+  const earlierApproval = new Date(Date.now() - 86_400_000).toISOString();
+  const supersededKnowledge: Knowledge[] = [{
+    ...knowledge[0],
+    id: "sample-knowledge-old",
+    proposal_id: "sample-approved-old",
+    statement: "The first customer week needs one named owner.",
+    rationale: "An earlier sample requirement was replaced.",
+    source_excerpt: sources[0].content.split(/(?<=[.!?])\s+/)[0],
+    status: "superseded",
+    approved_at: earlierApproval,
+    valid_from: earlierApproval,
+    valid_to: replacedAt,
+    superseded_by: knowledge[0].id,
+  }];
+  const allKnowledge = () => [...knowledge, ...supersededKnowledge];
   const versions = new Map<string, SourceVersion[]>(sources.map(s => [s.id, [{ id: `${s.id}-v1`, source_id: s.id, version: 1, content_hash: s.content_hash, content: s.content, parser_version: "sample", change_note: "Original sample", created_at: s.created_at, span_count: 1, proposal_count: s.proposal_count }]]));
   const proposalVersions = new Map(proposals.map(p => [p.id, `${p.source_id}-v1`]));
-  const revisions = new Map<string, KnowledgeRevision[]>(knowledge.map(k => [k.id, [{ id: `${k.id}-r1`, knowledge_id: k.id, revision: 1, statement: k.statement, rationale: k.rationale, source_id: k.source_id, source_version_id: `${k.source_id}-v1`, source_span_id: null, source_excerpt: k.source_excerpt, change_note: "Sample approval", approved_at: k.approved_at }]]));
+  const revisions = new Map<string, KnowledgeRevision[]>(allKnowledge().map(k => [k.id, [{ id: `${k.id}-r1`, knowledge_id: k.id, revision: 1, statement: k.statement, rationale: k.rationale, source_id: k.source_id, source_version_id: `${k.source_id}-v1`, source_span_id: null, source_excerpt: k.source_excerpt, change_note: "Sample approval", approved_at: k.approved_at }]]));
   const interviews: InterviewSessionDetail[] = [{ id: "sample-interview-1", workspace_id: "sample-workspace", title: "A better first customer week", topic: "Onboarding", person: "Sample product lead", audience: "Customer success", outcome: "Understand handoff decisions", status: "active", source_id: null, created_at: date(), completed_at: null, question_count: 1, response_count: 0, extracted_count: 0, questions: [{ id: "sample-question-1", session_id: "sample-interview-1", ordinal: 1, question_text: "What makes a customer handoff work well?", response_text: "", extracted: false, created_at: date() }] }];
   const drafts: DraftDetail[] = [];
   const connections: McpConnection[] = [{ id: "sample-mcp-1", client_id: "", client_name: "", source_kind: "api_key", principal_preview: "owner…demo", role: "owner", user_agent: "Antigravity/1.0 (sample)", access_count: 3, first_seen: date(), last_seen: date(), status: "active" }];
@@ -147,37 +163,52 @@ export function createDemoClient(): BrainClient {
     bootstrap: async () => {
       throw new Error("Claim is not available in the sample workspace.");
     },
-    graph: async (includeSuperseded?: boolean) => ({
-      documents: [
-        {
-          id: "doc-demo-1",
-          title: "Research interview",
-          summary: "Original customer interview synthesis.",
-          documentType: "interview",
-          createdAt: "2026-09-28T10:00:00Z",
-          updatedAt: "2026-09-28T10:00:00Z",
-          memories: [
-            { id: "mem-demo-1", memory: "One named owner is required for account setup.", content: "Approved from the interview excerpt.", version: 1, memoryRelations: {} },
-            { id: "mem-demo-2", memory: "Setup handoff is the final activation step.", content: "Approved from the interview excerpt.", version: 1, memoryRelations: {} },
-            ...(includeSuperseded ? [{ id: "mem-demo-old", memory: "Two co-owners required for setup.", content: "Superseded requirement.", version: 1, memoryRelations: {}, valid_to: "2026-09-28T10:00:00Z", superseded_by: "mem-demo-1" }] : []),
-          ],
-        },
-      ],
-      edges: [
-        { source: "doc-demo-1", target: "mem-demo-1", edgeType: "document" },
-        { source: "doc-demo-1", target: "mem-demo-2", edgeType: "document" },
-        { source: "mem-demo-1", target: "mem-demo-2", edgeType: "extends" },
-        ...(includeSuperseded ? [
-          { source: "doc-demo-1", target: "mem-demo-old", edgeType: "document" },
-          { source: "mem-demo-old", target: "mem-demo-1", edgeType: "updates" },
-        ] : []),
-      ],
-    }),
+    graph: async (includeSuperseded?: boolean) => {
+      const records = allKnowledge();
+      const documents = sources.map(source => ({
+        id: source.id,
+        title: source.title,
+        summary: source.content.split(/\n/)[0],
+        documentType: source.kind,
+        createdAt: source.created_at,
+        updatedAt: source.created_at,
+        memories: records
+          .filter(item => item.source_id === source.id && (includeSuperseded || item.status === "canonical"))
+          .map(item => ({
+            id: item.id,
+            memory: item.statement,
+            content: item.source_excerpt,
+            version: item.version,
+            memoryRelations: {},
+            valid_from: item.valid_from ?? null,
+            valid_to: item.valid_to ?? null,
+            superseded_by: item.superseded_by ?? null,
+          })),
+      })).filter(document => document.memories.length > 0);
+      return {
+        documents,
+        edges: documents.flatMap(document => [
+          ...document.memories.map(memory => ({
+            source: document.id,
+            target: memory.id,
+            edgeType: "document",
+          })),
+          ...document.memories
+            .filter(memory => memory.superseded_by)
+            .map(memory => ({
+              source: memory.id,
+              target: memory.superseded_by!,
+              edgeType: "updates",
+            })),
+        ]),
+      };
+    },
     overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
     sources: async () => copy(sources),
     proposals: async () => copy(proposals.filter(p => p.status === "proposed")),
+    knowledgeRecord: async key => copy(find(allKnowledge(), key)),
     knowledge: async (q = "", options?: { as_of?: string; include_superseded?: boolean; limit?: number }) => {
-      let list = copy(knowledge.filter(k => k.statement.toLowerCase().includes(q.toLowerCase())));
+      let list = copy(allKnowledge().filter(k => k.statement.toLowerCase().includes(q.toLowerCase())));
       if (options?.as_of) {
         const asOfTime = new Date(options.as_of).getTime();
         list = list.filter(k => {

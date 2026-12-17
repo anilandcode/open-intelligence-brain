@@ -43,6 +43,27 @@ describe("brain list totals", () => {
     expect(screen.getByText("2 canonical items · Showing 2 of 197")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "All knowledge 2" })).toBeInTheDocument();
   });
+
+  it("fetches a selected record that is not in the initial list", async () => {
+    const client = createDemoClient();
+    const record = await client.knowledgeRecord("sample-knowledge-old");
+    const knowledgeRecord = vi.spyOn(client, "knowledgeRecord");
+    render(
+      <BrainClientContext.Provider value={client}>
+        <BrainView
+          recordId={record.id}
+          onSelect={vi.fn()}
+          initial={[due, fine]}
+          onChanged={vi.fn(async () => {})}
+          onNotice={vi.fn()}
+          onError={vi.fn()}
+        />
+      </BrainClientContext.Provider>,
+    );
+    expect(await screen.findByRole("heading", { name: record.statement })).toBeInTheDocument();
+    expect(screen.getByText("Replaced")).toBeInTheDocument();
+    expect(knowledgeRecord).toHaveBeenCalledWith(record.id);
+  });
 });
 
 const stylesheets = import.meta.glob("./*.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;

@@ -634,6 +634,12 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
   const [historicalItems, setHistoricalItems] = useState<Knowledge[] | null>(null);
   const [loadingTimeTravel, setLoadingTimeTravel] = useState(false);
+  const [recordFetch, setRecordFetch] = useState<{
+    id: string;
+    client: typeof client;
+    item?: Knowledge;
+    failed: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!asOfDate && !includeSuperseded) {
@@ -661,6 +667,28 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
     () => (asOfDate || includeSuperseded ? historicalItems ?? [] : initial),
     [asOfDate, includeSuperseded, historicalItems, initial]
   );
+  const listedRecord = items.find(item => item.id === selectedId);
+
+  useEffect(() => {
+    if (!selectedId || listedRecord || (recordFetch?.id === selectedId && recordFetch.client === client)) return;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => client.knowledgeRecord(selectedId))
+      .then(item => {
+        if (!cancelled) {
+          setRecordFetch({
+            id: selectedId,
+            client,
+            item: item.id === selectedId ? item : undefined,
+            failed: item.id !== selectedId,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRecordFetch({ id: selectedId, client, failed: true });
+      });
+    return () => { cancelled = true; };
+  }, [client, listedRecord, recordFetch, selectedId]);
 
   const filtered = useMemo(() => {
     const needle = query.toLowerCase().trim();
@@ -671,6 +699,10 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
     });
     return rows.sort(BRAIN_SORTS[sort].compare);
   }, [items, query, filter, sort]);
+  const currentRecordFetch = recordFetch && recordFetch.id === selectedId && recordFetch.client === client ? recordFetch : null;
+  const selectedRecord = listedRecord ?? currentRecordFetch?.item ?? null;
+  const recordFetchFailed = currentRecordFetch?.failed ?? false;
+  const recordLoading = Boolean(selectedId && !listedRecord && !currentRecordFetch);
 
   return (
     <section className="brain-workspace panel-card">
@@ -733,8 +765,9 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
         ))}
         {filtered.length === 0 && <EmptyState icon={<Search />} title="No approved matches">{asOfDate ? "No knowledge was valid as of this selected timestamp." : "Try a broader phrase or change the current filter."}</EmptyState>}
       </div>
-      {selectedId && !items.some(item => item.id === selectedId) && <Detail title="Knowledge unavailable" onClose={() => onSelect(null)}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
-      {selectedId && items.find(item => item.id === selectedId) && <Detail title="Evidence and history" onClose={() => onSelect(null)}><KnowledgeCard item={items.find(item => item.id === selectedId)!} onSelect={onSelect} onChanged={onChanged} onNotice={onNotice} onError={onError}/></Detail>}
+      {selectedId && recordLoading && !selectedRecord && <Detail title="Loading knowledge" onClose={() => onSelect(null)}><LoadingState /></Detail>}
+      {selectedId && recordFetchFailed && !selectedRecord && <Detail title="Knowledge unavailable" onClose={() => onSelect(null)}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
+      {selectedId && selectedRecord && <Detail title="Evidence and history" onClose={() => onSelect(null)}><KnowledgeCard item={selectedRecord} onSelect={onSelect} onChanged={onChanged} onNotice={onNotice} onError={onError}/></Detail>}
     </section>
   );
 }
@@ -797,6 +830,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           <span>v{item.version}</span>
           <span>·</span>
           <span>{item.source_title}</span>
+          {(item.valid_to || item.superseded_by) && <span className="warning-chip">Replaced</span>}
           {item.valid_from && (
             <span className="type-chip" title={`Valid from: ${item.valid_from}`} style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
               <Clock3 size={11} aria-hidden="true" /> From {new Date(item.valid_from).toLocaleDateString()}

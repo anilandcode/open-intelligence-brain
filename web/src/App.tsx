@@ -524,7 +524,7 @@ export default function App() {
     const previous = document.activeElement as HTMLElement | null;
     const opener = menuButtonRef.current;
     const sidebar = sidebarRef.current;
-    const targets = () => Array.from(sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href]') ?? []);
+    const targets = () => Array.from(sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href]') ?? []).filter(element => !element.closest("[hidden]"));
     targets()[0]?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault(); setMenuOpen(false); }
@@ -830,7 +830,7 @@ export default function App() {
               {view === "analytics" && <AnalyticsPreview overview={overview} knowledge={knowledge} integrity={integrity} />}
               {view === "audit" && overview && <AuditView overview={overview} integrity={integrity} />}
               {view === "agents" && <AgentsView connections={mcpConnections} />}
-              {view === "graph" && <GraphMap />}
+              {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
               {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
