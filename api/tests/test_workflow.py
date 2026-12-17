@@ -69,6 +69,44 @@ def test_chat_abstains_without_approved_knowledge(client, headers):
     assert answer.json()["citations"] == []
 
 
+def test_knowledge_list_limit_can_be_raised(client, headers):
+    for index in range(55):
+        source_response = client.post(
+            "/api/v1/sources",
+            headers=headers,
+            json={
+                "title": f"Pagination source {index}",
+                "kind": "note",
+                "sensitivity": "private",
+                "content": (
+                    f"Pagination fact {index} is a distinct canonical statement with "
+                    f"marker{index}, token{index}, and reference{index}."
+                ),
+            },
+        )
+        assert source_response.status_code == 201, source_response.text
+        source = source_response.json()
+        proposals = client.get("/api/v1/proposals", headers=headers).json()
+        proposal = next(row for row in proposals if row["source_id"] == source["id"])
+        approved = client.post(
+            f"/api/v1/proposals/{proposal['id']}/approve",
+            headers=headers,
+            json={},
+        )
+        assert approved.status_code == 200, approved.text
+
+    default_list = client.get("/api/v1/knowledge", headers=headers)
+    assert default_list.status_code == 200, default_list.text
+    assert len(default_list.json()) == 50
+
+    expanded_list = client.get("/api/v1/knowledge", headers=headers, params={"limit": 120})
+    assert expanded_list.status_code == 200, expanded_list.text
+    assert len(expanded_list.json()) > 50
+
+    invalid_limit = client.get("/api/v1/knowledge", headers=headers, params={"limit": 501})
+    assert invalid_limit.status_code == 422
+
+
 def test_proposal_cannot_be_approved_twice(client, headers):
     client.post(
         "/api/v1/sources",

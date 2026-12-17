@@ -25,6 +25,26 @@ describe("brain dates", () => {
   });
 });
 
+describe("brain list totals", () => {
+  it("shows the loaded knowledge count against the workspace total", () => {
+    render(
+      <BrainClientContext.Provider value={createDemoClient()}>
+        <BrainView
+          recordId={undefined}
+          onSelect={vi.fn()}
+          initial={[due, fine]}
+          total={197}
+          onChanged={vi.fn(async () => {})}
+          onNotice={vi.fn()}
+          onError={vi.fn()}
+        />
+      </BrainClientContext.Provider>,
+    );
+    expect(screen.getByText("2 canonical items · Showing 2 of 197")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All knowledge 2" })).toBeInTheDocument();
+  });
+});
+
 const stylesheets = import.meta.glob("./*.css", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
 describe("time-travel bar theming", () => {

@@ -176,7 +176,7 @@ export function createDemoClient(): BrainClient {
     overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
     sources: async () => copy(sources),
     proposals: async () => copy(proposals.filter(p => p.status === "proposed")),
-    knowledge: async (q = "", options?: { as_of?: string; include_superseded?: boolean }) => {
+    knowledge: async (q = "", options?: { as_of?: string; include_superseded?: boolean; limit?: number }) => {
       let list = copy(knowledge.filter(k => k.statement.toLowerCase().includes(q.toLowerCase())));
       if (options?.as_of) {
         const asOfTime = new Date(options.as_of).getTime();
@@ -188,6 +188,7 @@ export function createDemoClient(): BrainClient {
       } else if (!options?.include_superseded) {
         list = list.filter(k => k.status === "canonical");
       }
+      if (options?.limit !== undefined) list = list.slice(0, options.limit);
       return list;
     },
     integrity: async () => ({ stale_count: knowledge.filter(k => k.stale).length, conflict_count: 0, issues: knowledge.filter(k => k.stale).map(k => ({kind: "stale_source" as const, knowledge_id: k.id, related_id: null, detail: "Sample source has a newer version. Review its approved knowledge."})) }),
