@@ -14,6 +14,8 @@ from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.config import get_settings
 from brain.database import SessionLocal, engine
 from brain.embeddings import HashingEmbedder, get_embedder, reset_embedder, set_embedder
+from brain.identity import VerifiedIdentity, add_member, upsert_user
+from brain.main import settings as app_settings
 from brain.mcp_server import (
     mcp,
     scratch_promote_scoped,
@@ -23,6 +25,7 @@ from brain.mcp_server import (
 )
 from brain.models import DEFAULT_WORKSPACE_ID, AgentNote, Knowledge, Source, Workspace
 from brain.retrieval import vector_search
+from brain.sessions import create_session
 from brain.vectors import ensure_pgvector, forget, pgvector_ready
 
 MEMBER = {"X-Brain-Token": "member-token"}
@@ -50,6 +53,42 @@ def _member():
     with Session(engine) as db:
         grant_workspace(db, db.get(Workspace, DEFAULT_WORKSPACE_ID), "member-token", role="member")
         db.commit()
+
+
+def _mint_agent_key(client, headers, name):
+    response = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={
+            "name": name,
+            "role": "admin",
+            "max_sensitivity": "private",
+            "scopes": ["memory:write"],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    listed = client.get("/api/v1/workspaces/default/tokens", headers=headers).json()
+    preview = next(row["principal_preview"] for row in listed if row["id"] == created["id"])
+    return created["principal"], preview
+
+
+def _human_owner_session_headers():
+    with SessionLocal() as db:
+        workspace = ensure_default_workspace(db)
+        user = upsert_user(
+            db,
+            VerifiedIdentity(
+                provider="local",
+                subject="scratch-owner",
+                email="scratch-owner@example.test",
+                display_name="Scratch Owner",
+            ),
+        )
+        add_member(db, workspace, user, role="owner")
+        token, _ = create_session(db, user)
+        db.commit()
+    return {"X-Brain-Session": token}
 
 
 class TestScratchpad:
@@ -113,6 +152,24 @@ class TestScratchpad:
         assert client.get("/api/v1/knowledge", headers=headers).json() == []
         listed = client.get("/api/v1/scratchpad", headers=headers).json()
         assert listed[0]["promoted_source_id"] == promoted.structured_content["source_id"]
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_owner_can_delete_stdio_scratch_note(self, client):
+        async with Client(mcp, raise_exceptions=True) as agent:
+            result = await agent.call_tool("scratch_write", {"content": NOTE})
+        note_id = result.structured_content["note_id"]
+        with SessionLocal() as db:
+            note = db.get(AgentNote, note_id)
+            assert note is not None
+            assert note.author == "mcp"
+
+        deleted = client.delete(
+            f"/api/v1/scratchpad/{note_id}",
+            headers={"X-Brain-Token": app_settings.owner_token},
+        )
+        assert deleted.status_code == 204
+        with SessionLocal() as db:
+            assert db.get(AgentNote, note_id) is None
 
     def test_notes_belong_to_their_author(self, client):
         scope = _scope()
@@ -183,10 +240,68 @@ class TestScratchpad:
         )
         assert conflict.status_code == 409
         assert (
-            client.delete(f"/api/v1/scratchpad/{owner_note.note_id}", headers=headers).status_code
+            client.delete(
+                f"/api/v1/scratchpad/{owner_note.note_id}",
+                headers=_human_owner_session_headers(),
+            ).status_code
             == 204
         )
         assert len(client.get("/api/v1/scratchpad", headers=headers).json()) == 1
+
+    def test_machine_keys_delete_only_their_own_notes_but_human_admin_can_delete_any(
+        self, client, headers
+    ):
+        token_a, preview_a = _mint_agent_key(client, headers, "scratch agent A")
+        token_b, preview_b = _mint_agent_key(client, headers, "scratch agent B")
+        scope = _scope("admin", "private")
+        note_a = scratch_write_scoped(
+            scope,
+            content=NOTE,
+            scopes_ops=["memory:write"],
+            principal_preview=preview_a,
+        )
+        note_b = scratch_write_scoped(
+            scope,
+            content=RENEWAL,
+            scopes_ops=["memory:write"],
+            principal_preview=preview_b,
+        )
+
+        denied = client.delete(
+            f"/api/v1/scratchpad/{note_a.note_id}",
+            headers={"X-Brain-Token": token_b},
+        )
+        assert denied.status_code == 404
+        with SessionLocal() as db:
+            assert db.get(AgentNote, note_a.note_id) is not None
+
+        deleted = client.delete(
+            f"/api/v1/scratchpad/{note_a.note_id}",
+            headers={"X-Brain-Token": token_a},
+        )
+        assert deleted.status_code == 204
+
+        owner_deleted = client.delete(
+            f"/api/v1/scratchpad/{note_b.note_id}",
+            headers=_human_owner_session_headers(),
+        )
+        assert owner_deleted.status_code == 204
+
+    def test_scoped_admin_key_cannot_delete_another_agents_note(self, client, headers):
+        token, _ = _mint_agent_key(client, headers, "scoped administrator")
+        note = scratch_write_scoped(
+            _scope("admin", "private"),
+            content=NOTE,
+            principal_preview="obk_agent_a",
+        )
+
+        denied = client.delete(
+            f"/api/v1/scratchpad/{note.note_id}",
+            headers={"X-Brain-Token": token},
+        )
+        assert denied.status_code == 404
+        with SessionLocal() as db:
+            assert db.get(AgentNote, note.note_id) is not None
 
 
 class TestUnreviewedSourceSearch:

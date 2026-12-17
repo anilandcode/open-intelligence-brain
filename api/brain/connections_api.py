@@ -128,7 +128,7 @@ def start_link(
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> LinkStartRead:
-    require_scope(access, "connections:write")
+    require_scope(access, "connectors:manage")
     settings = get_settings()
     # The provider must send the browser to the BROKER's callback: the broker
     # exchanges the code and then redirects to Open Brain's verifier with the
@@ -169,7 +169,9 @@ def set_app_credentials(
     db: Session = Depends(get_db),
 ) -> dict:
     """Save a user-supplied developer app (Composio-style own credentials)."""
-    require_scope(access, "connections:write")
+    require_scope(access, "admin")
+    if not access.can_administer:
+        raise HTTPException(403, "Only an owner or admin can set shared app credentials")
     try:
         bridge = get_bridge()
         result = bridge.set_app_credentials(
@@ -201,9 +203,18 @@ def rename_connection(
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> dict:
-    require_scope(access, "connections:write")
+    require_scope(access, "connectors:manage")
     try:
-        get_bridge().rename_alias(account_id, body.alias)
+        bridge = get_bridge()
+        accounts = bridge.list_accounts(_bridge_user(access))
+    except BridgeNotConfigured:
+        raise HTTPException(503, "bridge_not_configured") from None
+    except BridgeError as exc:
+        raise HTTPException(502 if exc.status >= 500 else exc.status, exc.code) from exc
+    if not any(str(item.get("connected_account_id", "")) == account_id for item in accounts):
+        raise HTTPException(404, "Connection not found")
+    try:
+        bridge.rename_alias(account_id, body.alias)
     except BridgeNotConfigured:
         raise HTTPException(503, "bridge_not_configured") from None
     except BridgeError as exc:
@@ -220,6 +231,7 @@ def verify_link(
     db: Session = Depends(get_db),
 ) -> VerifyRead:
     """Redeem the bridge's single-use session_uri as the signed-in caller."""
+    require_scope(access, "connectors:manage")
     try:
         bridge = get_bridge()
         result = bridge.complete_auth(session_uri=body.session_uri, user_id=_bridge_user(access))

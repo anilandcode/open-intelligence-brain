@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Enforce existing operation scopes on REST, Mem0, connector, import, and hosted MCP write operations.
+- Report the installed Brain version in hosted MCP server information.
+- Restrict shared OAuth app credentials to workspace administrators.
+- Check connection ownership before renaming aliases.
+- Limit scratch-note deletion to its author except for unrestricted administrators.
+- Require review authorization for direct Mem0 approvals; otherwise leave proposals pending.
+
 ## 2.5.0 — Own Your Brain: Personal Install, Chat Imports & Agent Access
 
 - **Agent access controls**: API credentials can carry a public/internal/private read ceiling that intersects role access. OAuth access and refresh tokens remain bound to the originating credential and are invalidated on revoke. Owner/admin activity lists show safe actor labels and readable citations; the console, Python SDK, and `openbrain agents` CLI manage credentials. Credentials capped below private cannot access Studio interviews, drafts or harness turns; default role-based access is unchanged.

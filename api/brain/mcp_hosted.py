@@ -33,6 +33,7 @@ from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from . import __version__
 from .access import AccessDenied, ReadScope
 from .config import Settings, get_settings
 from .mcp_oauth import SCOPE_DEFAULT, BrainOAuthProvider, mcp_request_ua_var
@@ -229,7 +230,7 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
 
     server = MCPServer(
         "Open Intelligence Brain",
-        version="1.1.0",
+        version=__version__,
         instructions=(
             "Hosted MCP for one Open Brain workspace. Search and cite human-approved "
             "knowledge. scratch_write/scratch_read keep your own expiring working notes, "

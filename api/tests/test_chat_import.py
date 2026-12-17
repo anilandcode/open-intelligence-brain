@@ -708,7 +708,7 @@ def test_import_all_accepts_all_form_flag(client: TestClient, headers):
 
 
 @pytest.mark.parametrize("path", ["/api/v1/import/chats/preview", "/api/v1/import/chats"])
-def test_member_without_sources_write_scope_cannot_import_or_preview(
+def test_member_without_imports_create_scope_cannot_import_or_preview(
     client: TestClient, headers, path: str
 ):
     token = client.post(
@@ -724,7 +724,7 @@ def test_member_without_sources_write_scope_cannot_import_or_preview(
     )
 
     assert response.status_code == 403
-    assert "sources:write" in response.json()["detail"]
+    assert "imports:create" in response.json()["detail"]
 
 
 def test_upload_limit_is_enforced_while_streaming(monkeypatch):

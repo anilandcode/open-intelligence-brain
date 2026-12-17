@@ -32,6 +32,42 @@ class TestMem0CompatibilityShim:
         assert first["event"] in ["ADD", "INGESTED"]
         assert first["id"].startswith("know_") or first["id"].startswith("src_")
 
+    def test_memory_write_only_key_keeps_memories_pending(self, client, headers):
+        token = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={
+                "role": "admin",
+                "max_sensitivity": "private",
+                "scopes": ["memory:write"],
+            },
+        )
+        assert token.status_code == 201, token.text
+        scoped_headers = {"X-Brain-Token": token.json()["principal"]}
+        before = {row["id"] for row in client.get("/api/v1/knowledge", headers=headers).json()}
+
+        response = client.post(
+            "/v1/memories",
+            headers=scoped_headers,
+            json={
+                "messages": [
+                    {"role": "user", "content": "Our main server runs on Ubuntu 24.04 LTS."},
+                    {"role": "assistant", "content": "Got it, noting your operating system."},
+                ],
+                "user_id": "limited-agent",
+                "auto_approve": True,
+            },
+        )
+        assert response.status_code == 201, response.text
+        results = response.json()["results"]
+        assert results
+        assert all(result["event"] == "PROPOSED" for result in results)
+
+        after = {row["id"] for row in client.get("/api/v1/knowledge", headers=headers).json()}
+        assert after == before
+        pending_ids = {row["id"] for row in client.get("/api/v1/proposals", headers=headers).json()}
+        assert {result["id"] for result in results}.issubset(pending_ids)
+
     def test_post_memories_text_and_search(self, client: TestClient, headers: dict[str, str]):
         payload = {
             "text": "The billing currency for enterprise customers is strictly USD.",
