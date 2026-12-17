@@ -867,7 +867,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
         <h2>{item.statement}</h2><p>{item.rationale}</p>
         {(item.entities ?? []).length > 0 && <p className="entity-chips" aria-label="About">{(item.entities ?? []).map((chip) => <a key={chip.id ?? chip.name} className="entity-chip" href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/people?record=${encodeURIComponent(chip.id ?? "")}`}>{chip.name}<small>{chip.kind}</small></a>)}</p>}
         <section className="knowledge-evidence" aria-label="Exact source evidence"><h3>Exact source evidence</h3><blockquote>{item.source_excerpt}</blockquote><a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(item.source_id)}`}>Inspect original source and versions</a></section>
-        {isCanonical && (
+        {isCanonical ? (
           <details className="history-disclosure">
             <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
             <div className="dates-panel">
@@ -881,6 +881,16 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
                 <button className="primary-button" type="submit" disabled={dating}>Save dates</button>
               </form>
             </div>
+          </details>
+        ) : (
+          <details className="history-disclosure">
+            <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
+            <dl>
+              <dt>True as of</dt><dd>{shortDate(item.as_of) || "—"}</dd>
+              <dt>Review by</dt><dd>{shortDate(item.review_by) || "—"}</dd>
+              <dt>Stop using after</dt><dd>{shortDate(item.expires_at) || "—"}</dd>
+              <dt>Last confirmed</dt><dd>{shortDate(item.last_reviewed_at) || "—"}</dd>
+            </dl>
           </details>
         )}
         <details className="history-disclosure" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}>
