@@ -859,10 +859,10 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           )}
           {item.stale && <span className="warning-chip">Source updated</span>}
           {item.conflict_ids.length > 0 && <span className="warning-chip">Possible conflict</span>}
-          {item.expired && <span className="warning-chip">Expired {shortDate(item.expires_at)}</span>}
+          {item.expired && <span className="warning-chip">Expired {calendarDate(item.expires_at)}</span>}
           {!item.expired && item.due_for_review && <span className="warning-chip">Due for review</span>}
-          {item.as_of && <span>As of {shortDate(item.as_of)}</span>}
-          {!item.due_for_review && item.review_by && <span>Review by {shortDate(item.review_by)}</span>}
+          {item.as_of && <span>As of {calendarDate(item.as_of)}</span>}
+          {!item.due_for_review && item.review_by && <span>Review by {calendarDate(item.review_by)}</span>}
         </div>
         <h2>{item.statement}</h2><p>{item.rationale}</p>
         {(item.entities ?? []).length > 0 && <p className="entity-chips" aria-label="About">{(item.entities ?? []).map((chip) => <a key={chip.id ?? chip.name} className="entity-chip" href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/people?record=${encodeURIComponent(chip.id ?? "")}`}>{chip.name}<small>{chip.kind}</small></a>)}</p>}
