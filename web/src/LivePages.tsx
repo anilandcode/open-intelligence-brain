@@ -5,7 +5,7 @@ import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
-import { addDays, dateInput, fromDateInput, shortDate } from "./dates";
+import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
 import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
@@ -886,9 +886,9 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           <details className="history-disclosure">
             <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
             <dl>
-              <dt>True as of</dt><dd>{shortDate(item.as_of) || "—"}</dd>
-              <dt>Review by</dt><dd>{shortDate(item.review_by) || "—"}</dd>
-              <dt>Stop using after</dt><dd>{shortDate(item.expires_at) || "—"}</dd>
+              <dt>True as of</dt><dd>{calendarDate(item.as_of) || "—"}</dd>
+              <dt>Review by</dt><dd>{calendarDate(item.review_by) || "—"}</dd>
+              <dt>Stop using after</dt><dd>{calendarDate(item.expires_at) || "—"}</dd>
               <dt>Last confirmed</dt><dd>{shortDate(item.last_reviewed_at) || "—"}</dd>
             </dl>
           </details>
