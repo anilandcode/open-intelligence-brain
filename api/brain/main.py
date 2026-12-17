@@ -390,7 +390,7 @@ def _workspaces() -> list[str]:
 app = FastAPI(
     title="Open Intelligence Brain API",
     description="A local-first governed knowledge workspace.",
-    version="2.5.1",
+    version="2.6.0",
     lifespan=lifespan,
 )
 app.include_router(mcp_http_router)

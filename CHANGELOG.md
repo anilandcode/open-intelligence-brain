@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.0 — Simpler console and readable Brain graph
+
+- **Console navigation and Home**: A seven-item primary sidebar with a collapsible More group; Home brings Ask your Brain and recent sources together.
+- **Brain graph**: A source-centred graph map with a facts side panel.
+- **Readable knowledge**: Markdown residue is cleaned up for display only; stored statements remain unchanged.
+- **Knowledge browsing APIs**: `GET /api/v1/knowledge?limit=` supports up to 500 items (default 50); the new read-only `GET /api/v1/knowledge/{id}` also returns replaced records.
+- **Read-only replaced records**: Browse evidence, revision history, and dates without editing replaced facts.
+
 ## 2.5.1 — Read-only agent keys
 
 - Enforce existing operation scopes on REST, Mem0, connector, import, and hosted MCP write operations.
