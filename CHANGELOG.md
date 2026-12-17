@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.1 — Read-only agent keys
 
 - Enforce existing operation scopes on REST, Mem0, connector, import, and hosted MCP write operations.
 - Report the installed Brain version in hosted MCP server information.
