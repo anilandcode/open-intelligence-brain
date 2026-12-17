@@ -1794,6 +1794,7 @@ def dismiss_source_proposals(
 @app.get("/api/v1/search", response_model=list[KnowledgeRead])
 def list_knowledge(
     q: str = "",
+    limit: int = Query(default=50, ge=1, le=500),
     as_of: datetime | None = None,
     include_superseded: bool = False,
     knowledge_type: str | None = Query(default=None, alias="type", max_length=40),
@@ -1809,7 +1810,7 @@ def list_knowledge(
         db,
         scope,
         q,
-        limit=50,
+        limit=limit,
         as_of=as_of,
         include_superseded=include_superseded,
         knowledge_type=knowledge_type,
@@ -1826,6 +1827,26 @@ def list_knowledge(
             actor=read_actor(access),
         )
     return knowledge_views(db, scope, items)
+
+
+@app.get("/api/v1/knowledge/{knowledge_id}", response_model=KnowledgeRead)
+def get_knowledge_record(
+    knowledge_id: str,
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    item = db.scalar(
+        scope.apply(
+            select(Knowledge).where(
+                Knowledge.id == knowledge_id,
+                Knowledge.status.in_(["canonical", "superseded"]),
+            ),
+            Knowledge,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return knowledge_views(db, scope, [item])[0]
 
 
 @app.get("/api/v1/knowledge/{knowledge_id}/revisions", response_model=list[KnowledgeRevisionRead])

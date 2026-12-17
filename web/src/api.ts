@@ -751,15 +751,17 @@ export const api = {
   proposals: () => request<Proposal[]>("/api/v1/proposals?status=proposed"),
   knowledge: (
     query = "",
-    options?: { as_of?: string; include_superseded?: boolean }
+    options?: { as_of?: string; include_superseded?: boolean; limit?: number }
   ) => {
     const params = new URLSearchParams();
     if (query) params.set("q", query);
     if (options?.as_of) params.set("as_of", options.as_of);
     if (options?.include_superseded) params.set("include_superseded", "true");
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
     const qs = params.toString();
     return request<Knowledge[]>(`/api/v1/knowledge${qs ? `?${qs}` : ""}`);
   },
+  knowledgeRecord: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}`),
   knowledgeRevisions: (id: string) =>
     request<KnowledgeRevision[]>(`/api/v1/knowledge/${id}/revisions`),
   supersedeKnowledge: (

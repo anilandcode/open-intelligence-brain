@@ -69,6 +69,7 @@ describe("App", () => {
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
+    localStorage.removeItem("brain.nav.more");
     vi.stubGlobal("scrollTo", vi.fn());
     currentAgentTokens = [agentKey];
     // The bundle carries no token of its own, so the page meets every visitor —
@@ -131,7 +132,7 @@ describe("App", () => {
   it("loads the dashboard and navigates to approved knowledge", async () => {
     const user = userEvent.setup();
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Brain" }));
     expect(screen.getByRole("heading", { name: "Your Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
@@ -143,7 +144,7 @@ describe("App", () => {
     window.history.replaceState(null, "", "#claim=single-use-local-code");
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("local-claim-owner-token");
     expect(window.location.hash).not.toContain("claim");
     expect(fetch).toHaveBeenCalledWith(
@@ -172,7 +173,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Team" })).toBeInTheDocument();
     expect(screen.getByText("Settings for team are not connected in this UI phase.")).toBeInTheDocument();
     await user.click(within(navigation).getByRole("button", { name: "Settings" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -180,10 +181,63 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
-    await user.click(screen.getByRole("button", { name: "Ask the Brain" }));
+    await user.click(within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("button", { name: "Ask" }));
     await user.click(screen.getByRole("button", { name: /Ask the Brain/i }));
     await waitFor(() => expect(screen.getByText("Grounded answer")).toBeInTheDocument());
     expect(screen.getByText(source.title)).toBeInTheDocument();
+  });
+
+  it("shows seven primary views and persists the More group toggle", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await screen.findByText("Recent sources");
+    const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
+    const primaryGroup = navigation.querySelector(".nav-group");
+    expect(primaryGroup).not.toBeNull();
+    const labels = within(primaryGroup as HTMLElement)
+      .getAllByRole("button")
+      .map((button) => button.querySelector("span:not(.nav-count)")?.textContent);
+    expect(labels).toEqual(["Home", "Review", "Brain", "Ask", "Sources", "Graph", "Agents"]);
+
+    const more = within(navigation).getByRole("button", { name: "More" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument();
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(localStorage.getItem("brain.nav.more")).toBe("true");
+    expect(screen.getByRole("button", { name: "Import" })).toBeInTheDocument();
+    unmount();
+
+    render(<App />);
+    const persistedMore = within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("button", { name: "More" });
+    expect(persistedMore).toHaveAttribute("aria-expanded", "true");
+    await user.click(persistedMore);
+    expect(persistedMore).toHaveAttribute("aria-expanded", "false");
+    expect(localStorage.getItem("brain.nav.more")).toBe("false");
+    await user.click(screen.getByRole("button", { name: "Search or jump to… ⌘K" }));
+    const paletteResults = screen.getByRole("listbox", { name: "Results" });
+    expect(within(paletteResults).getByRole("option", { name: /Import/ })).toBeInTheDocument();
+    expect(within(paletteResults).getByRole("option", { name: /MCP setup/ })).toBeInTheDocument();
+  });
+
+  it("navigates from Home and submits the seeded question once", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Recent sources");
+    const question = "Which decision was approved last week?";
+    const questionInput = screen.getByPlaceholderText("Ask a question about anything you've saved…");
+    await user.type(questionInput, question);
+    await user.click(within(questionInput.closest("form") as HTMLFormElement).getByRole("button", { name: "Ask" }));
+
+    expect(await screen.findByRole("heading", { name: "Ask" })).toBeInTheDocument();
+    await waitFor(() => {
+      const chatCalls = vi.mocked(fetch).mock.calls.filter(([input]) =>
+        String(input).includes("/api/v1/chat"),
+      );
+      expect(chatCalls).toHaveLength(1);
+      expect(JSON.parse(String(chatCalls[0][1]?.body))).toEqual({ question });
+    });
+    expect(screen.getByLabelText("Question")).toHaveValue(question);
   });
 
   it("shows immutable source provenance and knowledge history", async () => {
@@ -208,7 +262,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
-    await user.click(screen.getByRole("button", { name: "Agent access" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
 
     expect(await screen.findByRole("heading", { name: "Agent keys" })).toBeInTheDocument();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
@@ -235,7 +289,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
-    await user.click(screen.getByRole("button", { name: "Agent access" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
     await screen.findByRole("heading", { name: "Agent keys" });
 
     await user.type(screen.getByLabelText("Key name"), "New agent");
@@ -275,7 +329,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
-    await user.click(screen.getByRole("button", { name: "Agent access" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
     await screen.findByRole("heading", { name: "Agent keys" });
 
     await user.click(screen.getByRole("button", { name: "Revoke Research agent" }));
@@ -297,7 +351,7 @@ describe("App", () => {
     // The page must not disclose the workspace it is guarding, so nothing is
     // requested and none of the workspace's own copy is on screen.
     expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByRole("heading", { name: "Overview" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Home" })).toBeNull();
     expect(screen.queryByText("Personal Brain")).toBeNull();
 
     // A presented token is what lets the workspace load.
@@ -305,7 +359,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Welcome to your Brain." })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Access token"), "test-token");
     await user.click(screen.getByRole("button", { name: "Open the Brain" }));
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
   });
 
@@ -313,6 +367,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "More" }));
     await user.click(screen.getByRole("button", { name: "Studio" }));
     expect(screen.getByRole("heading", { name: "Intelligence Studio" })).toBeInTheDocument();
     // Studio now has live interview and draft tabs
@@ -323,6 +378,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "More" }));
     await user.click(screen.getByRole("button", { name: "Connections" }));
     expect(screen.getByRole("heading", { name: "Connected accounts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Staged actions" })).toBeInTheDocument();
@@ -633,13 +689,18 @@ describe("App", () => {
 
   it("leaves preview pages out of the live console but keeps them in the demo", async () => {
     window.history.replaceState(null, "", "#/console/overview");
+    const user = userEvent.setup();
     const { unmount } = render(<App/>);
+    const liveNavigation = screen.getByRole("navigation", { name: "Primary navigation" });
+    await user.click(within(liveNavigation).getByRole("button", { name: "More" }));
     await screen.findByRole("button", { name: "Working Memory" });
     expect(screen.queryByRole("button", { name: "Turns Preview" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Settings Preview" })).toBeNull();
     unmount();
+    localStorage.removeItem("brain.nav.more");
     window.history.replaceState(null, "", "#/demo/overview");
     render(<App/>);
+    await user.click(screen.getByRole("button", { name: "More" }));
     expect(await screen.findByRole("button", { name: "Turns Preview" })).toBeInTheDocument();
   });
 
@@ -664,6 +725,7 @@ describe("App", () => {
 
   it("contains mobile navigation focus and restores it on Escape", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    localStorage.setItem("brain.nav.more", "true");
     window.history.replaceState(null, "", "#/demo/brain");
     const user = userEvent.setup(); render(<App/>);
     const opener = await screen.findByRole("button", {name:"Open navigation"});
@@ -682,6 +744,19 @@ describe("App", () => {
     fireEvent(search, new Event("cancel", {bubbles:true, cancelable:true}));
     expect(opener).toHaveFocus();
     expect(screen.queryByRole("dialog", {name:"Search and jump to"})).toBeNull();
+  });
+
+  it("skips hidden More items in the mobile navigation focus trap", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    localStorage.setItem("brain.nav.more", "false");
+    window.history.replaceState(null, "", "#/demo/brain");
+    const user = userEvent.setup(); render(<App/>);
+    const opener = await screen.findByRole("button", {name:"Open navigation"});
+    await user.click(opener);
+    const close = screen.getByRole("button", {name:"Close navigation drawer"});
+    expect(close).toHaveFocus();
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(screen.getByRole("button", {name:"More"})).toHaveFocus();
   });
 
   it("offers the first-owner claim to a signed-in stranger with no membership", async () => {

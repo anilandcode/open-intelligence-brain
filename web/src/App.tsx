@@ -1,4 +1,4 @@
-import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, GraphView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
+import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, Menu, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/arc/tabs/
 import ArchitecturePage from "./ArchitecturePage";
 import LandingPage from "./LandingPage";
 import { PreviewPage } from "./PreviewPages";
+import { GraphMap } from "./GraphMap";
 import { PeopleView } from "./People";
 import { WorkingMemoryView } from "./WorkingMemory";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
@@ -18,38 +19,34 @@ import { api, Draft, Integrity, InterviewSession, Knowledge, McpConnection, Over
 
 type NavItem = { id: View; label: string; icon: typeof Home; future?: boolean };
 
-const workspaceNav: NavItem[] = [
-  { id: "overview", label: "Overview", icon: Home },
-  { id: "workspaces", label: "Workspaces", icon: Boxes, future: true },
-  { id: "inbox", label: "Inbox", icon: Inbox },
-  { id: "ask", label: "Playground", icon: MessageSquareText },
-];
-const knowledgeNav: NavItem[] = [
+const primaryNav: NavItem[] = [
+  { id: "overview", label: "Home", icon: Home },
+  { id: "inbox", label: "Review", icon: Inbox },
   { id: "brain", label: "Brain", icon: Brain },
+  { id: "ask", label: "Ask", icon: MessageSquareText },
+  { id: "sources", label: "Sources", icon: Archive },
+  { id: "graph", label: "Graph", icon: GitBranch },
+  { id: "api-keys", label: "Agents", icon: KeyRound },
+];
+const moreNav: NavItem[] = [
+  { id: "import", label: "Import", icon: Plus },
   { id: "people", label: "People & projects", icon: Users },
   { id: "working-memory", label: "Working Memory", icon: Layers3 },
-  { id: "graph", label: "Brain Graph", icon: GitBranch },
-  { id: "sources", label: "Sources", icon: Archive },
-  { id: "import", label: "Import", icon: Plus },
-];
-const operationsNav: NavItem[] = [
   { id: "studio", label: "Studio", icon: Mic2 },
   { id: "activate", label: "Activate", icon: Sparkles },
-  { id: "turns", label: "Turns", icon: History, future: true },
-  { id: "proactivity", label: "Proactivity", icon: CircleDot, future: true },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
-  { id: "insights", label: "Insights", icon: Activity, future: true },
-];
-const developerNav: NavItem[] = [
   { id: "connectors", label: "Connectors", icon: Boxes },
   { id: "connections", label: "Connections", icon: Link2 },
-  { id: "api-keys", label: "Agent access", icon: KeyRound },
-  { id: "agents", label: "Agents & MCP", icon: Brain },
-  { id: "requests", label: "Requests", icon: Activity, future: true },
+  { id: "agents", label: "MCP setup", icon: Brain },
   { id: "audit", label: "Audit", icon: Activity },
+  { id: "workspaces", label: "Workspaces", icon: Boxes, future: true },
+  { id: "turns", label: "Turns", icon: History, future: true },
+  { id: "proactivity", label: "Proactivity", icon: CircleDot, future: true },
+  { id: "insights", label: "Insights", icon: Activity, future: true },
+  { id: "requests", label: "Requests", icon: Activity, future: true },
+  { id: "settings", label: "Settings", icon: ShieldCheck, future: true },
 ];
-const settingsNav: NavItem[] = [{ id: "settings", label: "Settings", icon: ShieldCheck, future: true }];
-const navGroups = [{ label: "Workspace", items: workspaceNav }, { label: "Knowledge", items: knowledgeNav }, { label: "Operations", items: operationsNav }, { label: "Developer", items: developerNav }, { label: "Settings", items: settingsNav }];
+const navGroups = [{ label: "Brain", items: primaryNav }, { label: "More", items: moreNav }];
 
 /** Preview pages are mock-ups: the demo shows them, the live console leaves them out. */
 function visibleNav(showPreviews: boolean) {
@@ -62,11 +59,11 @@ const navLabel = Object.fromEntries(
 
 const titleMap: Record<View, { title: string; description: string }> = {
   overview: {
-    title: "Overview",
+    title: "Home",
     description: "Your sources, review queue, and approved knowledge at a glance.",
   },
   inbox: {
-    title: "Review inbox",
+    title: "Review",
     description: "Inspect every proposal beside its original evidence before it becomes part of the Brain.",
   },
   people: {
@@ -98,13 +95,13 @@ const titleMap: Record<View, { title: string; description: string }> = {
     description: "See why the system believes what it believes, what changed, and which items need attention.",
   },
   ask: {
-    title: "Playground",
+    title: "Ask",
     description: "Ask a question across approved knowledge and inspect the original evidence behind the response.",
   },
   import: { title: "Import", description: "Capture original text or import ChatGPT and Claude conversations as reviewable proposals." },
   workspaces: { title: "Workspaces", description: "Browse spaces for different teams and projects." },
   "working-memory": { title: "Working Memory", description: "Agents' expiring notes, and a search through source text nobody has reviewed yet." },
-  graph: { title: "Brain Graph", description: "Explore the relationships between evidence, proposals, memory, and approved knowledge." },
+  graph: { title: "Graph", description: "Your sources grouped by area. Click one to see what it taught the Brain." },
   connectors: { title: "Connectors", description: "See providers that may bring content into the Brain." },
   connections: { title: "Connections", description: "Connected LinkedIn and X accounts, with staged actions awaiting approval." },
   "api-keys": { title: "Agent access", description: "Create scoped agent keys and review what they read." },
@@ -120,15 +117,23 @@ function readTheme(): "light" | "dark" {
   try { return localStorage.getItem("brain.theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
 }
 
+function readMoreNavExpanded() {
+  try { return localStorage.getItem("brain.nav.more") === "true"; } catch { return false; }
+}
+
 function AppNav({
-  label, items, view, proposalCount, onNavigate,
+  label, items, view, proposalCount, onNavigate, expanded, onToggle,
 }: {
   label: string; items: NavItem[]; view: View; proposalCount: number; onNavigate: (view: View) => void;
+  expanded?: boolean; onToggle?: () => void;
 }) {
+  const collapsible = onToggle !== undefined;
   return (
     <div className="nav-group">
-      <span className="nav-label">{label}</span>
-      <ul>
+      {collapsible
+        ? <button className="nav-label nav-group-toggle" type="button" aria-expanded={expanded} aria-controls="more-navigation" onClick={onToggle}><span>{label}</span><ChevronRight size={14} aria-hidden="true" /></button>
+        : <span className="nav-label">{label}</span>}
+      <ul id={collapsible ? "more-navigation" : undefined} hidden={collapsible && !expanded}>
         {items.map((item) => {
           const Icon = item.icon;
           return (
@@ -519,7 +524,7 @@ export default function App() {
     const previous = document.activeElement as HTMLElement | null;
     const opener = menuButtonRef.current;
     const sidebar = sidebarRef.current;
-    const targets = () => Array.from(sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href]') ?? []);
+    const targets = () => Array.from(sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href]') ?? []).filter(element => !element.closest("[hidden]"));
     targets()[0]?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault(); setMenuOpen(false); }
@@ -532,6 +537,8 @@ export default function App() {
     return () => { document.removeEventListener("keydown", trap); (opener ?? previous)?.focus(); };
   }, [compact, menuOpen]);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [moreNavExpanded, setMoreNavExpanded] = useState(readMoreNavExpanded);
+  const [askSeed, setAskSeed] = useState("");
   // The token is not in the bundle, so the page starts locked until this browser
   // presents one. `tokenRefused` only distinguishes a wrong token from none.
   const [tokenRequired, setTokenRequired] = useState(!hasToken());
@@ -562,11 +569,19 @@ export default function App() {
     setTheme(next);
   }
 
+  function toggleMoreNav() {
+    setMoreNavExpanded((expanded) => {
+      const next = !expanded;
+      try { localStorage.setItem("brain.nav.more", String(next)); } catch { /* Preference remains in memory. */ }
+      return next;
+    });
+  }
+
   async function refresh() {
     try {
       setError("");
       const [overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData] = await Promise.all([
-        client.overview(), client.sources(), client.proposals(), client.knowledge(), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections(),
+        client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections(),
       ]);
       setOverview(overviewData);
       setSources(sourceData);
@@ -646,7 +661,7 @@ export default function App() {
     if ((tokenRequired && route.screen !== "demo") || !["console", "demo"].includes(route.screen)) return;
     let active = true;
     const loadWorkspace = () => {
-      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge(), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections()])
+      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections()])
         .then(([overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData]) => {
           if (!active) return;
           setOverview(overviewData);
@@ -711,7 +726,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function askQuestion(question: string) {
+    setAskSeed(question);
+    navigate("ask");
+  }
+
   const current = titleMap[view];
+  const visibleGroups = visibleNav(route.screen === "demo");
+  const moreItems = visibleGroups.find((group) => group.label === "More")?.items ?? [];
+  const isMoreNavExpanded = moreNavExpanded || moreItems.some((item) => item.id === view);
 
   // Console-first builds keep the public site off unless VITE_SHOW_LANDING=true.
   if (route.screen === "landing") return SHOW_LANDING ? <LandingPage /> : <AccessGate refused={tokenRefused} onUnlock={unlock} />;
@@ -739,7 +762,16 @@ export default function App() {
           <span className="nav-label">Personal</span>
           <button className={settingsSection === "Account" ? "active" : ""} aria-current={settingsSection === "Account" ? "page" : undefined} onClick={() => setSettingsSection("Account")}><span>Account</span> <small>Preview</small></button>
         </nav> : <nav aria-label="Primary navigation">
-          {visibleNav(route.screen === "demo").map(group => <AppNav key={group.label} label={group.label} items={group.items} view={view} proposalCount={loadedClient === client ? proposals.length : 0} onNavigate={navigate} />)}
+          {visibleGroups.map(group => <AppNav
+            key={group.label}
+            label={group.label}
+            items={group.items}
+            view={view}
+            proposalCount={loadedClient === client ? proposals.length : 0}
+            onNavigate={navigate}
+            expanded={group.label === "More" ? isMoreNavExpanded : undefined}
+            onToggle={group.label === "More" ? toggleMoreNav : undefined}
+          />)}
         </nav>}
         <div className="sidebar-footer">
           <div className="rail-status">
@@ -788,17 +820,17 @@ export default function App() {
           {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Synthetic data. All interactions stay in this page; no production API or AI service is connected.</span></div>}
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
             <>
-              {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} integrity={integrity} onNavigate={navigate} />}
+              {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
               {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} onChanged={refresh} onNotice={setNotice} onError={setError} />}
+              {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} total={overview?.canonical} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "sources" && <SourcesView recordId={route.record} onSelect={id=>navigate("sources", id ?? undefined)} sources={sources} onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {view === "ask" && <AskView />}
+              {view === "ask" && <AskView initialQuestion={askSeed || undefined} onSeedConsumed={() => setAskSeed("")} />}
               {view === "studio" && <StudioView interviews={interviews} drafts={drafts} knowledge={knowledge} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "activate" && <ActivateView knowledge={knowledge} onNavigate={navigate} onNotice={setNotice} />}
               {view === "analytics" && <AnalyticsPreview overview={overview} knowledge={knowledge} integrity={integrity} />}
               {view === "audit" && overview && <AuditView overview={overview} integrity={integrity} />}
               {view === "agents" && <AgentsView connections={mcpConnections} />}
-              {view === "graph" && <GraphView />}
+              {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
               {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}

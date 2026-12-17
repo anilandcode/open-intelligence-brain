@@ -1,11 +1,11 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUpDown, ArrowUp, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Maximize2, MessageSquareText, Mic2, Network, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Activity, Archive, ArrowRight, ArrowUpDown, BookOpen, Brain, Check, CheckCircle2, ChevronRight, CircleAlert, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Graph, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
-import { addDays, dateInput, fromDateInput, shortDate } from "./dates";
+import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
 import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
@@ -16,6 +16,7 @@ import { MetricCard } from "@/components/arc/metric-card/metric-card";
 import { Badge } from "@/components/arc/badge/badge";
 import { Input } from "@/components/arc/input/input";
 import { Textarea } from "@/components/arc/textarea/textarea";
+import { plainText } from "./text";
 
 type BrainSort = "recent" | "revisions" | "attention" | "alpha";
 
@@ -97,31 +98,56 @@ export function LoadingState() {
 }
 
 export function OverviewView({
-  overview, proposals, knowledge, integrity, onNavigate,
+  overview, proposals, knowledge, sources, integrity, onNavigate, onAsk, onCapture,
 }: {
-  overview: Overview; proposals: Proposal[]; knowledge: Knowledge[]; integrity: Integrity | null; onNavigate: (view: View) => void;
+  overview: Overview; proposals: Proposal[]; knowledge: Knowledge[]; sources: Source[]; integrity: Integrity | null;
+  onNavigate: (view: View, record?: string) => void; onAsk: (question: string) => void; onCapture: () => void;
 }) {
+  const [question, setQuestion] = useState("");
   const attentionCount = (integrity?.stale_count ?? 0) + (integrity?.conflict_count ?? 0);
   return (
     <div className="overview-layout">
-      <TodayPanel onNavigate={onNavigate} />
-      <section className="workspace-brief" aria-label="Workspace guide">
-        <div className="workspace-brief-copy">
-          <span className="section-kicker">Sources → review → knowledge</span>
-          <h2>{overview.sources ? "Keep your knowledge moving." : "Build your first memory."}</h2>
-          <p>Capture an original source, review the proposed meaning, then reuse approved knowledge with its evidence.</p>
-          <div className="hero-actions">
-            <Button onClick={() => onNavigate(proposals.length ? "inbox" : "import")}>{proposals.length ? "Review next proposal" : "Capture your first source"}<ArrowRight size={14}/></Button>
-            <Button variant="secondary" onClick={() => onNavigate("ask")}><MessageSquareText size={14}/>Ask the Brain</Button>
-          </div>
-        </div>
-        <div className="workspace-steps">
-          <button onClick={() => onNavigate("sources")}><span>01</span><div><strong>Capture original material</strong><small>{overview.sources.toLocaleString()} sources · immutable versions</small></div><ChevronRight size={14}/></button>
-          <button onClick={() => onNavigate("inbox")}><span>02</span><div><strong>Review the interpretation</strong><small>{overview.pending_reviews.toLocaleString()} waiting · human approval required</small></div><ChevronRight size={14}/></button>
-          <button onClick={() => onNavigate("brain")}><span>03</span><div><strong>Recall approved knowledge</strong><small>{overview.canonical.toLocaleString()} approved · citations preserved</small></div><ChevronRight size={14}/></button>
-          <div className="workspace-engine" title={overview.engine.detail}><span className="status-dot" aria-hidden="true"/>Engine: {overview.engine.name}{overview.engine.degraded ? " · not learning from new sources" : overview.engine.available ? " · available" : " · unavailable"}</div>
+      <section className="workspace-ask-card panel-card">
+        <h2>Ask your Brain</h2>
+        <form className="workspace-ask-form" onSubmit={(event) => { event.preventDefault(); if (question.trim()) onAsk(question.trim()); }}>
+          <label className="sr-only" htmlFor="home-question">Ask a question about anything you've saved</label>
+          <input
+            id="home-question"
+            type="text"
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="Ask a question about anything you've saved…"
+          />
+          <Button type="submit" disabled={!question.trim()}>Ask</Button>
+        </form>
+        <div className="workspace-ask-actions">
+          <Button variant="secondary" onClick={() => proposals.length ? onNavigate("inbox") : onCapture()}>
+            {proposals.length ? `Review ${proposals.length} proposals` : "Capture a source"}
+          </Button>
+          <Button variant="ghost" onClick={() => onNavigate("import")}>Import chats</Button>
         </div>
       </section>
+      <section className="panel-card recent-sources">
+        <div className="card-heading">
+          <div><span className="section-kicker">Library</span><h2>Recent sources</h2></div>
+          <Button variant="ghost" size="sm" onClick={() => onNavigate("sources")}>View sources <ArrowRight size={15} /></Button>
+        </div>
+        {sources.length ? (
+          <div className="recent-source-list">
+            {[...sources]
+              .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+              .slice(0, 5)
+              .map((source) => (
+                <button key={source.id} type="button" onClick={() => onNavigate("sources", source.id)} aria-label={`Open source: ${source.title}`}>
+                  <strong title={source.title}>{source.title}</strong>
+                  <span className="type-chip">{source.kind}</span>
+                  <time dateTime={source.created_at}>{timeAgo(source.created_at)}</time>
+                </button>
+              ))}
+          </div>
+        ) : <EmptyState icon={<Archive />} title="No sources yet">Captured originals will appear here.</EmptyState>}
+      </section>
+      <TodayPanel onNavigate={onNavigate} />
       <section className="metric-strip" aria-label="Workspace summary">
         <MetricCard label="Approved knowledge" value={overview.canonical} context="Ready to reuse" />
         <MetricCard label="Waiting for review" value={overview.pending_reviews} context="Human approval required" />
@@ -148,12 +174,12 @@ export function OverviewView({
                   {proposals.slice(0, 4).map((proposal, index) => (
                     <tr key={proposal.id}>
                       <td className="num overview-table-index">{String(index + 1).padStart(2, "0")}</td>
-                      <td className="overview-table-statement" title={proposal.statement}>{proposal.statement}</td>
+                      <td className="overview-table-statement" title={plainText(proposal.statement)}>{plainText(proposal.statement)}</td>
                       <td><span className="type-chip">{proposal.type}</span></td>
                       <td className="overview-table-source" title={proposal.source_title}>{proposal.source_title}</td>
                       <td className="num overview-table-age">{timeAgo(proposal.created_at)}</td>
                       <td className="num">
-                        <Button variant="ghost" size="sm" onClick={() => onNavigate("inbox")} aria-label={`Review proposal: ${proposal.statement}`}>Review<ArrowRight size={14} /></Button>
+                        <Button variant="ghost" size="sm" onClick={() => onNavigate("inbox")} aria-label={`Review proposal: ${plainText(proposal.statement)}`}>Review<ArrowRight size={14} /></Button>
                       </td>
                     </tr>
                   ))}
@@ -180,7 +206,7 @@ export function OverviewView({
                 <tbody>
                   {knowledge.slice(0, 4).map((item) => (
                     <tr key={item.id}>
-                      <td className="overview-table-statement" title={item.statement}>{item.statement}</td>
+                      <td className="overview-table-statement" title={plainText(item.statement)}>{plainText(item.statement)}</td>
                       <td><span className="type-chip">{item.type}</span></td>
                       <td><span className="version-chip">v{item.version}</span></td>
                       <td className="num overview-table-age">{timeAgo(item.approved_at)}</td>
@@ -404,7 +430,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
                 const isConflict = Boolean(proposal.conflict_with_id);
                 return (
                   <div key={proposal.id} className="queue-item">
-                    <input type="checkbox" id={`queue-check-${proposal.id}`} checked={checked.has(proposal.id)} onChange={() => toggle(proposal.id)} aria-label={`Select: ${proposal.statement}`} />
+                    <input type="checkbox" id={`queue-check-${proposal.id}`} checked={checked.has(proposal.id)} onChange={() => toggle(proposal.id)} aria-label={`Select: ${plainText(proposal.statement)}`} />
                     <button className={selected.id === proposal.id ? "active" : ""} onClick={() => setSelectedId(proposal.id)} aria-current={selected.id === proposal.id ? "true" : undefined}>
                       <span className="queue-number">{String(index).padStart(2, "0")}</span>
                       <span>
@@ -423,7 +449,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
                             </span>
                           )}
                         </small>
-                        <strong>{proposal.statement}</strong>
+                        <strong>{plainText(proposal.statement)}</strong>
                       </span>
                     </button>
                   </div>
@@ -598,7 +624,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError }: { proposal: Pr
 
 const needsAttention = (item: Knowledge) => item.stale || item.conflict_ids.length > 0 || !!item.due_for_review || !!item.expired;
 
-export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, onError }: { recordId?: string; onSelect: (id: string | null) => void; initial: Knowledge[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+export function BrainView({ recordId, onSelect, initial, total, onChanged, onNotice, onError }: { recordId?: string; onSelect: (id: string | null) => void; initial: Knowledge[]; total?: number; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [query, setQuery] = useState("");
   const selectedId = recordId;
@@ -608,6 +634,12 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
   const [historicalItems, setHistoricalItems] = useState<Knowledge[] | null>(null);
   const [loadingTimeTravel, setLoadingTimeTravel] = useState(false);
+  const [recordFetch, setRecordFetch] = useState<{
+    id: string;
+    client: typeof client;
+    item?: Knowledge;
+    failed: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!asOfDate && !includeSuperseded) {
@@ -635,6 +667,28 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
     () => (asOfDate || includeSuperseded ? historicalItems ?? [] : initial),
     [asOfDate, includeSuperseded, historicalItems, initial]
   );
+  const listedRecord = items.find(item => item.id === selectedId);
+
+  useEffect(() => {
+    if (!selectedId || listedRecord || (recordFetch?.id === selectedId && recordFetch.client === client)) return;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => client.knowledgeRecord(selectedId))
+      .then(item => {
+        if (!cancelled) {
+          setRecordFetch({
+            id: selectedId,
+            client,
+            item: item.id === selectedId ? item : undefined,
+            failed: item.id !== selectedId,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRecordFetch({ id: selectedId, client, failed: true });
+      });
+    return () => { cancelled = true; };
+  }, [client, listedRecord, recordFetch, selectedId]);
 
   const filtered = useMemo(() => {
     const needle = query.toLowerCase().trim();
@@ -645,6 +699,14 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
     });
     return rows.sort(BRAIN_SORTS[sort].compare);
   }, [items, query, filter, sort]);
+  const currentRecordFetch = recordFetch && recordFetch.id === selectedId && recordFetch.client === client ? recordFetch : null;
+  const selectedRecord = listedRecord ?? currentRecordFetch?.item ?? null;
+  const recordFetchFailed = currentRecordFetch?.failed ?? false;
+  const recordLoading = Boolean(selectedId && !listedRecord && !currentRecordFetch);
+  const closeDetail = () => {
+    setRecordFetch(null);
+    onSelect(null);
+  };
 
   return (
     <section className="brain-workspace panel-card">
@@ -691,14 +753,14 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
         </div>
       </div>
       <div className="brain-list-heading">
-        <span>{filtered.length} {asOfDate ? "historical" : "canonical"} {filtered.length === 1 ? "item" : "items"}</span>
+        <span>{filtered.length} {asOfDate ? "historical" : "canonical"} {filtered.length === 1 ? "item" : "items"}{!asOfDate && !includeSuperseded && total !== undefined && total > items.length ? ` · Showing ${items.length} of ${total}` : ""}</span>
         <span><ShieldCheck size={14} /> {asOfDate ? `State as of ${new Date(asOfDate).toLocaleString()}` : "Approved revisions only"}</span>
       </div>
       <div className="knowledge-list knowledge-table">
         <div className="knowledge-table-head"><span>Approved knowledge</span><span>Type</span><span>Source</span><span>Revisions</span></div>
         {filtered.map((item) => (
           <button className="knowledge-table-row" key={item.id} onClick={() => onSelect(item.id)}>
-            <strong>{item.statement}</strong>
+            <strong title={plainText(item.statement)}>{plainText(item.statement)}</strong>
             <span>{item.type}</span>
             <span>{item.source_title}</span>
             <span>v{item.version} · {item.revision_count}{item.valid_to ? " (superseded)" : ""}</span>
@@ -707,8 +769,9 @@ export function BrainView({ recordId, onSelect, initial, onChanged, onNotice, on
         ))}
         {filtered.length === 0 && <EmptyState icon={<Search />} title="No approved matches">{asOfDate ? "No knowledge was valid as of this selected timestamp." : "Try a broader phrase or change the current filter."}</EmptyState>}
       </div>
-      {selectedId && !items.some(item => item.id === selectedId) && <Detail title="Knowledge unavailable" onClose={() => onSelect(null)}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
-      {selectedId && items.find(item => item.id === selectedId) && <Detail title="Evidence and history" onClose={() => onSelect(null)}><KnowledgeCard item={items.find(item => item.id === selectedId)!} onSelect={onSelect} onChanged={onChanged} onNotice={onNotice} onError={onError}/></Detail>}
+      {selectedId && recordLoading && !selectedRecord && <Detail title="Loading knowledge" onClose={closeDetail}><LoadingState /></Detail>}
+      {selectedId && recordFetchFailed && !selectedRecord && <Detail title="Knowledge unavailable" onClose={closeDetail}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
+      {selectedId && selectedRecord && <Detail title="Evidence and history" onClose={closeDetail}><KnowledgeCard key={selectedRecord.id} item={selectedRecord} onSelect={onSelect} onChanged={async () => { await onChanged(); setRecordFetch(null); }} onNotice={onNotice} onError={onError}/></Detail>}
     </section>
   );
 }
@@ -742,6 +805,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
   }
 
   const attention = needsAttention(item);
+  const isCanonical = item.status === "canonical";
   const [dates, setDates] = useState({ as_of: dateInput(item.as_of), review_by: dateInput(item.review_by), expires_at: dateInput(item.expires_at) });
   const [dating, setDating] = useState(false);
 
@@ -771,6 +835,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           <span>v{item.version}</span>
           <span>·</span>
           <span>{item.source_title}</span>
+          {(item.valid_to || item.superseded_by) && <span className="warning-chip">Replaced</span>}
           {item.valid_from && (
             <span className="type-chip" title={`Valid from: ${item.valid_from}`} style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
               <Clock3 size={11} aria-hidden="true" /> From {new Date(item.valid_from).toLocaleDateString()}
@@ -794,40 +859,54 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           )}
           {item.stale && <span className="warning-chip">Source updated</span>}
           {item.conflict_ids.length > 0 && <span className="warning-chip">Possible conflict</span>}
-          {item.expired && <span className="warning-chip">Expired {shortDate(item.expires_at)}</span>}
+          {item.expired && <span className="warning-chip">Expired {calendarDate(item.expires_at)}</span>}
           {!item.expired && item.due_for_review && <span className="warning-chip">Due for review</span>}
-          {item.as_of && <span>As of {shortDate(item.as_of)}</span>}
-          {!item.due_for_review && item.review_by && <span>Review by {shortDate(item.review_by)}</span>}
+          {item.as_of && <span>As of {calendarDate(item.as_of)}</span>}
+          {!item.due_for_review && item.review_by && <span>Review by {calendarDate(item.review_by)}</span>}
         </div>
         <h2>{item.statement}</h2><p>{item.rationale}</p>
         {(item.entities ?? []).length > 0 && <p className="entity-chips" aria-label="About">{(item.entities ?? []).map((chip) => <a key={chip.id ?? chip.name} className="entity-chip" href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/people?record=${encodeURIComponent(chip.id ?? "")}`}>{chip.name}<small>{chip.kind}</small></a>)}</p>}
         <section className="knowledge-evidence" aria-label="Exact source evidence"><h3>Exact source evidence</h3><blockquote>{item.source_excerpt}</blockquote><a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(item.source_id)}`}>Inspect original source and versions</a></section>
-        <details className="history-disclosure">
-          <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
-          <div className="dates-panel">
-            <button className="secondary-button" type="button" disabled={dating} onClick={confirmStillTrue}><CheckCircle2 size={15} aria-hidden="true" /> Still true, review again in 90 days</button>
-            <form className="revision-form" onSubmit={saveDates}>
-              <div className="date-row">
-                <div className="form-field"><label htmlFor={`as-of-${item.id}`}>True as of</label><input id={`as-of-${item.id}`} type="date" value={dates.as_of} onChange={(event) => setDates({ ...dates, as_of: event.target.value })} /></div>
-                <div className="form-field"><label htmlFor={`review-by-${item.id}`}>Review by</label><input id={`review-by-${item.id}`} type="date" value={dates.review_by} onChange={(event) => setDates({ ...dates, review_by: event.target.value })} /></div>
-                <div className="form-field"><label htmlFor={`expires-${item.id}`}>Stop using after</label><input id={`expires-${item.id}`} type="date" value={dates.expires_at} onChange={(event) => setDates({ ...dates, expires_at: event.target.value })} /></div>
-              </div>
-              <button className="primary-button" type="submit" disabled={dating}>Save dates</button>
-            </form>
-          </div>
-        </details>
+        {isCanonical ? (
+          <details className="history-disclosure">
+            <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
+            <div className="dates-panel">
+              <button className="secondary-button" type="button" disabled={dating} onClick={confirmStillTrue}><CheckCircle2 size={15} aria-hidden="true" /> Still true, review again in 90 days</button>
+              <form className="revision-form" onSubmit={saveDates}>
+                <div className="date-row">
+                  <div className="form-field"><label htmlFor={`as-of-${item.id}`}>True as of</label><input id={`as-of-${item.id}`} type="date" value={dates.as_of} onChange={(event) => setDates({ ...dates, as_of: event.target.value })} /></div>
+                  <div className="form-field"><label htmlFor={`review-by-${item.id}`}>Review by</label><input id={`review-by-${item.id}`} type="date" value={dates.review_by} onChange={(event) => setDates({ ...dates, review_by: event.target.value })} /></div>
+                  <div className="form-field"><label htmlFor={`expires-${item.id}`}>Stop using after</label><input id={`expires-${item.id}`} type="date" value={dates.expires_at} onChange={(event) => setDates({ ...dates, expires_at: event.target.value })} /></div>
+                </div>
+                <button className="primary-button" type="submit" disabled={dating}>Save dates</button>
+              </form>
+            </div>
+          </details>
+        ) : (
+          <details className="history-disclosure">
+            <summary><Clock3 size={15} aria-hidden="true" /> Dates{item.last_reviewed_at ? ` · last confirmed ${shortDate(item.last_reviewed_at)}` : ""}</summary>
+            <dl>
+              <dt>True as of</dt><dd>{calendarDate(item.as_of) || "—"}</dd>
+              <dt>Review by</dt><dd>{calendarDate(item.review_by) || "—"}</dd>
+              <dt>Stop using after</dt><dd>{calendarDate(item.expires_at) || "—"}</dd>
+              <dt>Last confirmed</dt><dd>{shortDate(item.last_reviewed_at) || "—"}</dd>
+            </dl>
+          </details>
+        )}
         <details className="history-disclosure" onToggle={(event) => { if (event.currentTarget.open) void loadHistory(); }}>
-          <summary><History size={15} aria-hidden="true" /> {item.revision_count} {item.revision_count === 1 ? "revision" : "revisions"} · inspect or supersede</summary>
+          <summary><History size={15} aria-hidden="true" /> {item.revision_count} {item.revision_count === 1 ? "revision" : "revisions"} · {isCanonical ? "inspect or supersede" : "inspect history"}</summary>
           <div className="history-layout">
             <ol className="revision-list">
               {revisions.map((revision) => <li key={revision.id}><div><strong>Revision {revision.revision}</strong><time dateTime={revision.approved_at}>{timeAgo(revision.approved_at)}</time></div><p>{revision.statement}</p><small>{revision.change_note}</small><blockquote>{revision.source_excerpt}</blockquote><small>Source version: {revision.source_version_id ?? "Unknown"}</small></li>)}
             </ol>
-            <form className="revision-form" onSubmit={supersede}>
-              <div className="form-field"><label htmlFor={`revision-statement-${item.id}`}>New canonical wording</label><textarea id={`revision-statement-${item.id}`} value={statement} onChange={(event) => setStatement(event.target.value)} rows={3} minLength={3} required /></div>
-              <div className="form-field"><label htmlFor={`revision-rationale-${item.id}`}>Rationale</label><textarea id={`revision-rationale-${item.id}`} value={rationale} onChange={(event) => setRationale(event.target.value)} rows={2} /></div>
-              <div className="form-field"><label htmlFor={`revision-note-${item.id}`}>Revision note</label><input id={`revision-note-${item.id}`} value={changeNote} onChange={(event) => setChangeNote(event.target.value)} minLength={3} required placeholder="What changed, and why?" /></div>
-              <button className="primary-button" type="submit" disabled={saving || (statement === item.statement && rationale === item.rationale)}>{saving ? "Saving…" : "Approve new revision"}</button>
-            </form>
+            {isCanonical && (
+              <form className="revision-form" onSubmit={supersede}>
+                <div className="form-field"><label htmlFor={`revision-statement-${item.id}`}>New canonical wording</label><textarea id={`revision-statement-${item.id}`} value={statement} onChange={(event) => setStatement(event.target.value)} rows={3} minLength={3} required /></div>
+                <div className="form-field"><label htmlFor={`revision-rationale-${item.id}`}>Rationale</label><textarea id={`revision-rationale-${item.id}`} value={rationale} onChange={(event) => setRationale(event.target.value)} rows={2} /></div>
+                <div className="form-field"><label htmlFor={`revision-note-${item.id}`}>Revision note</label><input id={`revision-note-${item.id}`} value={changeNote} onChange={(event) => setChangeNote(event.target.value)} minLength={3} required placeholder="What changed, and why?" /></div>
+                <button className="primary-button" type="submit" disabled={saving || (statement === item.statement && rationale === item.rationale)}>{saving ? "Saving…" : "Approve new revision"}</button>
+              </form>
+            )}
           </div>
         </details>
       </div>
@@ -963,9 +1042,9 @@ function SourceCard({ source, onChanged, onNotice, onError }: { source: Source; 
   );
 }
 
-export function AskView() {
+export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?: string; onSeedConsumed?: () => void }) {
   const client = useBrainClient();
-  const [question, setQuestion] = useState("What do we believe makes AI-generated output valuable?");
+  const [question, setQuestion] = useState(initialQuestion ?? "What do we believe makes AI-generated output valuable?");
   const [result, setResult] = useState<ChatResult | null>(null);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
@@ -973,14 +1052,27 @@ export function AskView() {
   const [saved, setSaved] = useState("");
   const [evalVersion, setEvalVersion] = useState(0);
   const [askCount, setAskCount] = useState(0);
+  const seeded = useRef(false);
   const suggestions = ["What position do we hold most strongly?", "Which lessons are supported by evidence?", "What has changed recently?"];
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  const runQuestion = useCallback(async (nextQuestion: string) => {
     setAsking(true); setError(""); setSaved("");
-    try { setResult(await client.chat(question)); setAsked(question); setAskCount((value) => value + 1); }
+    try { setResult(await client.chat(nextQuestion)); setAsked(nextQuestion); setAskCount((value) => value + 1); }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : "The question failed."); }
     finally { setAsking(false); }
+  }, [client]);
+
+  useEffect(() => {
+    if (!initialQuestion || seeded.current) return;
+    seeded.current = true;
+    setQuestion(initialQuestion);
+    onSeedConsumed?.();
+    void runQuestion(initialQuestion);
+  }, [initialQuestion, onSeedConsumed, runQuestion]);
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void runQuestion(question);
   }
 
   async function saveAsTest() {
@@ -1456,7 +1548,7 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
             <h3>No approved knowledge yet</h3>
             <p>A context pack can only draw on approved atoms. Capture a source, review the proposals it produces, and approve the ones worth keeping. Then come back and assemble the pack.</p>
             <div className="hero-actions">
-              <button className="primary-button btn--pill" onClick={() => onNavigate("sources")}><Plus size={17} /> Capture your first source</button>
+              <button className="primary-button btn--pill" onClick={() => onNavigate("sources")}><Plus size={17} /> Capture a source</button>
               <button className="secondary-button btn--pill" onClick={() => onNavigate("inbox")}><Inbox size={17} /> Open the review inbox</button>
             </div>
           </div>
@@ -1509,7 +1601,7 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
                   <button type="button" className={on ? "evidence-row" : "evidence-row is-off"} aria-pressed={on} onClick={() => toggle(item.id)}>
                     <span className="evidence-box" aria-hidden="true">{on && <Check size={12} />}</span>
                     <span className="evidence-copy">
-                      <strong>{item.statement}</strong>
+                      <strong title={plainText(item.statement)}>{plainText(item.statement)}</strong>
                       <small><span className="type-chip">{item.type}</span> v{item.version} · {item.source_title}</small>
                     </span>
                   </button>
@@ -2021,105 +2113,6 @@ function RenameField({ initial, onSave }: { initial: string; onSave: (next: stri
       <button className="text-button" onClick={() => void onSave(value)}>Save alias</button>
     </>
   );
-}
-
-export function GraphView() {
-  const client = useBrainClient();
-  const [data, setData] = useState<Graph | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [filter, setFilter] = useState("All");
-  const [list, setList] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [selected, setSelected] = useState<string | null>(null);
-  const [showSuperseded, setShowSuperseded] = useState(false);
-  const drag = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
-  useEffect(() => {
-    client.graph(showSuperseded).then(setData).catch(() => setFailed(true));
-  }, [client, showSuperseded]);
-
-  // Sources are hubs; their approved knowledge fans out around them. The fan
-  // must be wide enough for the rendered pill width (nodes are centered on
-  // their anchor via .graph-node translate, so edges meet their midpoints).
-  const nodes: { id: string; x: number; y: number; label: string; type: string; detail: string }[] = [];
-  const documents = data?.documents ?? [];
-  const cx = 380, cy = 215, hubR = 130, memR = 165;
-  documents.forEach((doc, i) => {
-    const angle = (i / Math.max(documents.length, 1)) * Math.PI * 2 - Math.PI / 2;
-    const hx = cx + hubR * Math.cos(angle), hy = cy + hubR * Math.sin(angle);
-    nodes.push({ id: doc.id, x: hx, y: hy, label: doc.title || "Source", type: "Source", detail: doc.summary || doc.documentType });
-    doc.memories.forEach((m, j) => {
-      const isSuperseded = Boolean(m.superseded_by || m.valid_to);
-      const count = doc.memories.length;
-      const spread = Math.min(Math.PI, 1.6 * count);
-      const ma = angle + (count > 1 ? (j - (count - 1) / 2) * (spread / (count - 1)) : 0);
-      nodes.push({
-        id: m.id,
-        x: hx + memR * Math.cos(ma),
-        y: hy + memR * Math.sin(ma),
-        label: m.memory.length > 34 ? `${m.memory.slice(0, 34)}…` : m.memory,
-        type: isSuperseded ? "Superseded" : "Approved",
-        detail: m.memory,
-      });
-    });
-  });
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const edges = (data?.edges ?? []).filter((e) => byId.has(e.source) && byId.has(e.target));
-  const visible = nodes.filter((n) => filter === "All" || n.type === filter);
-  const selectedNode = nodes.find((n) => n.id === selected);
-  const move = (x: number, y: number) => setPan((p) => ({ x: p.x + x, y: p.y + y }));
-  const edgeColor = (t: string) => (t === "derives" ? "var(--amber)" : t === "extends" ? "var(--accent)" : t === "updates" ? "var(--violet, #8b5cf6)" : "var(--line-strong)");
-
-  if (failed) return <EmptyState icon={<Network />} title="Graph unavailable">Loading failed. Retry from the header. No sample graph has replaced your workspace.</EmptyState>;
-  if (!data) return <LoadingState />;
-  if (!nodes.length) return <EmptyState icon={<Network />} title="Nothing to map yet">Approve knowledge and it appears here, linked to its source.</EmptyState>;
-
-  return <>
-    <div className="preview-toolbar">
-      <div className="tabs" role="group" aria-label="Filter graph nodes">
-        {["All", "Source", "Approved", ...(showSuperseded ? ["Superseded"] : [])].map((x) => (
-          <button key={x} aria-pressed={filter === x} className={filter === x ? "active" : ""} onClick={() => setFilter(x)}>{x}</button>
-        ))}
-      </div>
-      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-        <button
-          className={`secondary-button ${showSuperseded ? "active" : ""}`}
-          onClick={() => setShowSuperseded(!showSuperseded)}
-          title="Toggle superseded knowledge and updates lineage"
-          aria-pressed={showSuperseded}
-        >
-          <History size={15} style={{ marginRight: "0.35rem" }} />
-          {showSuperseded ? "Hide history" : "Show history"}
-        </button>
-        <button className="secondary-button" onClick={() => setList(!list)}>{list ? "Graph view" : "Accessible list"}</button>
-      </div>
-    </div>
-    <div className="graph-canvas" onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; drag.current = { x: e.clientX, y: e.clientY, originX: pan.x, originY: pan.y }; e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={(e) => { if (drag.current) setPan({ x: drag.current.originX + e.clientX - drag.current.x, y: drag.current.originY + e.clientY - drag.current.y }); }} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
-      <div className="graph-controls">
-        <button aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(2, z + 0.15))}><ZoomIn size={17} /></button>
-        <button aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, z - 0.15))}><ZoomOut size={17} /></button>
-        <button aria-label="Reset graph" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}><Maximize2 size={17} /></button>
-        <button aria-label="Pan left" onClick={() => move(-40, 0)}><ArrowLeft size={17} /></button>
-        <button aria-label="Pan right" onClick={() => move(40, 0)}><ArrowRight size={17} /></button>
-        <button aria-label="Pan up" onClick={() => move(0, -40)}><ArrowUp size={17} /></button>
-        <button aria-label="Pan down" onClick={() => move(0, 40)}><ArrowDown size={17} /></button>
-      </div>
-      {list ? (
-        <div className="graph-list"><h2>Knowledge relationships</h2>{visible.map((n) => <button className="preview-row" key={n.id} onClick={() => setSelected(n.id)}><strong>{n.label}</strong><span>{n.type}</span><ArrowRight size={16} /></button>)}</div>
-      ) : (
-        <div className="graph-inner" style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
-          <svg viewBox="0 0 760 430" preserveAspectRatio="none" aria-hidden="true">{edges.filter((e) => visible.some((n) => n.id === e.source) && visible.some((n) => n.id === e.target)).map((e) => { const a = byId.get(e.source)!, b = byId.get(e.target)!; return <line key={e.source + e.target + e.edgeType} x1={a.x} y1={a.y} x2={b.x} y2={b.y} style={{ stroke: edgeColor(e.edgeType), strokeDasharray: e.edgeType === "updates" ? "4 3" : undefined, strokeWidth: e.edgeType === "updates" ? 2 : 1 }} />; })}</svg>
-          {visible.map((n) => <button key={n.id} className={`graph-node node-${n.type.toLowerCase()}`} style={{ left: `${(n.x / 760) * 100}%`, top: `${(n.y / 430) * 100}%` }} onClick={() => setSelected(n.id)} aria-label={`${n.label}, ${n.type}`}>{n.label}</button>)}
-        </div>
-      )}
-      <div className="graph-legend">
-        <strong>Legend</strong>
-        {["Source", "Approved", ...(showSuperseded ? ["Superseded"] : [])].map((x) => <span key={x}><i />{x}</span>)}
-        {showSuperseded && <span style={{ color: "var(--violet, #8b5cf6)" }}><i style={{ background: "var(--violet, #8b5cf6)" }} />Updates lineage</span>}
-      </div>
-    </div>
-    {selectedNode && <Detail title={selectedNode.label} onClose={() => setSelected(null)}><span className="status-pill">{selectedNode.type}</span><p>{selectedNode.detail}</p><h3>Connected records</h3>{edges.filter((e) => e.source === selectedNode.id || e.target === selectedNode.id).map((e) => byId.get(e.source === selectedNode.id ? e.target : e.source)!).map((n) => <button key={n.id} className="preview-row" onClick={() => setSelected(n.id)}><span>{n.label}</span><ArrowRight size={16} /></button>)}</Detail>}
-  </>;
 }
 
 const AGENT_READ_SCOPES = KNOWN_SCOPES.filter(scope => scope.endsWith(":read") || scope === "brain:ask");
