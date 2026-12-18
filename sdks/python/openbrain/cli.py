@@ -100,7 +100,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
 
     print(
-        f"{bold('Open Intelligence Brain')} v2.8.0: {green('● ONLINE')} {dim(f'({latency_ms:.1f}ms)')}"
+        f"{bold('Open Intelligence Brain')} v2.8.1: {green('● ONLINE')} {dim(f'({latency_ms:.1f}ms)')}"
     )
     print(f"  {dim('URL:')}       {client.base_url}")
     print(f"  {dim('Workspace:')} {client.workspace_id}")
