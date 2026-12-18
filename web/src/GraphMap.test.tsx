@@ -44,11 +44,34 @@ function renderGraph(
   );
 }
 
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    top,
+    right: left + width,
+    bottom: top + height,
+    left,
+    width,
+    height,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function stubCanvasViewport(canvas: HTMLElement, width: number, height: number) {
+  Object.defineProperties(canvas, {
+    clientWidth: { configurable: true, value: width },
+    clientHeight: { configurable: true, value: height },
+  });
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 0, width, height));
+}
+
 beforeEach(() => {
   window.sessionStorage.clear();
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.sessionStorage.clear();
 });
@@ -180,6 +203,48 @@ describe("graph map", () => {
     const percentage = screen.getByText("100%");
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(percentage).toHaveTextContent("120%");
+  });
+
+  it("re-fits the map after a branch toggle and caps fit scale at 100%", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    const canvas = await waitFor(() => {
+      const element = document.querySelector(".ob-graph-canvas");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    const world = canvas.querySelector<HTMLElement>(".ob-graph-world")!;
+    const before = world.style.transform;
+    stubCanvasViewport(canvas, 760, 560);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^HuntOS/ }));
+
+    await waitFor(() => expect(world.style.transform).not.toBe(before));
+    const scale = Number(world.style.transform.match(/scale\(([^)]+)\)/)?.[1]);
+    expect(scale).toBeGreaterThanOrEqual(0.35);
+    expect(scale).toBeLessThanOrEqual(1);
+  });
+
+  it("fits within the free width when the source panel is open", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    const canvas = await waitFor(() => {
+      const element = document.querySelector(".ob-graph-canvas");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    stubCanvasViewport(canvas, 1200, 1000);
+    fireEvent.click(await screen.findByRole("button", { name: /^HuntOS/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Fit graph to screen" }));
+    const fullWidthFit = Number(screen.getByText(/^\d+%$/).textContent?.replace("%", ""));
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Tech spec/ }));
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(rect(720, 650, 400, 300));
+    fireEvent.click(screen.getByRole("button", { name: "Fit graph to screen" }));
+
+    const panelInsetFit = Number(screen.getByText(/^\d+%$/).textContent?.replace("%", ""));
+    expect(panelInsetFit).toBeLessThan(fullWidthFit);
   });
 
   it("refetches replaced facts when the Filters popover checkbox is enabled", async () => {

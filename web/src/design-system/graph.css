@@ -239,6 +239,7 @@
   top: 0;
   left: 0;
   transform-origin: 0 0;
+  transition: transform var(--ob-duration-fast) var(--ob-ease);
 }
 
 :root[data-surface="console"] .ob-graph-connectors {
@@ -323,12 +324,12 @@
   height: 40px;
 }
 
-:root[data-surface="console"] .ob-graph-node.is-open {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-open {
   border-color: var(--ob-color-accent);
   color: var(--ob-color-accent);
 }
 
-:root[data-surface="console"] .ob-graph-node.is-selected {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-selected {
   border-color: var(--ob-color-accent-fill);
   background: var(--ob-color-accent-fill);
   box-shadow: 0 0 0 6px var(--ob-color-accent-soft);
@@ -356,7 +357,7 @@
   font-weight: var(--ob-weight-regular);
 }
 
-:root[data-surface="console"] .ob-graph-node.is-selected .ob-graph-node-count {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-selected .ob-graph-node-count {
   color: var(--ob-color-on-accent);
 }
 
@@ -683,5 +684,11 @@
     max-height: 60%;
     padding: var(--ob-space-4) var(--ob-space-4) calc(var(--ob-space-4) + env(safe-area-inset-bottom, 0px));
     border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-surface="console"] .ob-graph-world {
+    transition: none;
   }
 }

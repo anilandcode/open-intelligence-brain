@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowUpRight, ChevronRight, FileText, Maximize, Minus, Network, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import type { Graph, GraphMemory } from "./api";
 import { buildTree, matches, prettyLabel, segments, treeHit, type TreeNode } from "./graphTree";
-import { defaultOpenBranches, layoutTree, matchingOpenBranches, type Placed } from "./graphLayout";
+import { defaultOpenBranches, layoutTree, matchingOpenBranches, type GraphBounds, type Placed } from "./graphLayout";
 import { useBrainClient } from "./client";
 import { EmptyState, LoadingState } from "./LivePages";
 import { BrandMark } from "./shell/BrandMark";
@@ -59,8 +59,10 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [view, setView] = useState<PanZoom>({ x: 0, y: 0, k: 1 });
   const canvas = useRef<HTMLDivElement>(null);
+  const sourcePanel = useRef<HTMLElement | null>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
   const fitted = useRef(false);
+  const fittedBounds = useRef<GraphBounds | null>(null);
   const modeTabs = useRef<Record<GraphMode, HTMLButtonElement | null>>({ map: null, outline: null });
   const filtersButton = useRef<HTMLButtonElement>(null);
   const filtersPopover = useRef<HTMLDivElement>(null);
@@ -116,24 +118,78 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
     return ids;
   }, [placedById, selectedId, lastToggledId]);
 
-  const fit = useCallback(() => {
+  const fitViewport = useCallback(() => {
     const el = canvas.current;
-    if (!el || !el.clientWidth || !el.clientHeight) return false;
+    if (!el || !el.clientWidth || !el.clientHeight) return null;
+    let width = el.clientWidth;
+    let height = el.clientHeight;
+    const panel = sourcePanel.current;
+    if (panel) {
+      const canvasRect = el.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      if (panelRect.width && panelRect.height) {
+        if (isNarrow) height = Math.min(height, Math.max(0, panelRect.top - canvasRect.top));
+        else width = Math.min(width, Math.max(0, panelRect.left - canvasRect.left));
+      }
+    }
+    return { width, height };
+  }, [isNarrow]);
+
+  const fit = useCallback(() => {
+    const viewport = fitViewport();
+    if (!viewport?.width || !viewport.height) return false;
     const padding = 44;
-    const k = Math.max(0.35, Math.min(1.1, (el.clientWidth - padding * 2) / bounds.width, (el.clientHeight - padding * 2) / bounds.height));
-    setView({ k, x: (el.clientWidth - bounds.width * k) / 2, y: (el.clientHeight - bounds.height * k) / 2 });
+    const k = Math.max(0.35, Math.min(1, (viewport.width - padding * 2) / bounds.width, (viewport.height - padding * 2) / bounds.height));
+    setView({ k, x: (viewport.width - bounds.width * k) / 2, y: (viewport.height - bounds.height * k) / 2 });
+    fitted.current = true;
+    fittedBounds.current = bounds;
     return true;
-  }, [bounds]);
+  }, [bounds, fitViewport]);
 
   useLayoutEffect(() => {
-    if (!data || mode !== "map" || fitted.current) return;
-    if (fit()) fitted.current = true;
-  }, [data, mode, placed, fit]);
+    if (!data || mode !== "map") return;
+    if (!fitted.current || fittedBounds.current !== bounds) fit();
+  }, [bounds, data, fit, mode]);
 
   useLayoutEffect(() => {
     if (!selectedId) return;
     panelCloseButton.current?.focus();
   }, [selectedId]);
+
+  const keepSelectedSourceInView = useCallback(() => {
+    if (mode !== "map" || !selectedId) return;
+    const el = canvas.current;
+    const node = mapNodeRefs.current.get(selectedId);
+    if (!el || !node) return;
+    const canvasRect = el.getBoundingClientRect();
+    if (!canvasRect.width || !canvasRect.height) return;
+    const freeArea = {
+      left: canvasRect.left,
+      right: canvasRect.right,
+      top: canvasRect.top,
+      bottom: canvasRect.bottom,
+    };
+    const panel = sourcePanel.current;
+    if (panel) {
+      const panelRect = panel.getBoundingClientRect();
+      if (panelRect.width && panelRect.height) {
+        if (isNarrow) freeArea.bottom = Math.min(freeArea.bottom, panelRect.top);
+        else freeArea.right = Math.min(freeArea.right, panelRect.left);
+      }
+    }
+    const nodeRect = node.getBoundingClientRect();
+    const x = nodeRect.left < freeArea.left
+      ? freeArea.left - nodeRect.left
+      : nodeRect.right > freeArea.right ? freeArea.right - nodeRect.right : 0;
+    const y = nodeRect.top < freeArea.top
+      ? freeArea.top - nodeRect.top
+      : nodeRect.bottom > freeArea.bottom ? freeArea.bottom - nodeRect.bottom : 0;
+    if (x || y) setView((current) => ({ ...current, x: current.x + x, y: current.y + y }));
+  }, [isNarrow, mode, selectedId]);
+
+  useLayoutEffect(() => {
+    keepSelectedSourceInView();
+  }, [keepSelectedSourceInView]);
 
   useLayoutEffect(() => {
     if (!focusOutlineOnRender.current || mode !== "outline") return;
@@ -296,7 +352,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
     if (!selected) return null;
     const approvedCount = selected.memories.length;
     return (
-      <section className="ob-graph-source-panel" role="dialog" aria-labelledby="ob-graph-source-title">
+      <section ref={sourcePanel} className="ob-graph-source-panel" role="dialog" aria-labelledby="ob-graph-source-title">
         <header className="ob-graph-source-header">
           <FileText size={18} aria-hidden="true" />
           <h2 id="ob-graph-source-title">{selectedTitle}</h2>
@@ -484,7 +540,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
               <span aria-live="polite" aria-atomic="true">{Math.round(view.k * 100)}%</span>
               <button type="button" aria-label="Zoom in" onClick={() => zoomAt(1.2)}><Plus size={15} aria-hidden="true" /></button>
               <span className="ob-graph-zoom-divider" aria-hidden="true" />
-              <button type="button" className="ob-graph-fit" aria-label="Fit graph to screen" onClick={() => { if (fit()) fitted.current = true; }}>
+              <button type="button" className="ob-graph-fit" aria-label="Fit graph to screen" onClick={fit}>
                 <Maximize size={15} aria-hidden="true" /><span>Fit</span>
               </button>
             </div>
