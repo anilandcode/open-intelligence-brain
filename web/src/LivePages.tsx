@@ -168,10 +168,10 @@ export function OverviewView({
           <span aria-hidden="true">{" · "}</span>
           <span><strong>{overview.sources}</strong> {overview.sources === 1 ? "source" : "sources"}</span>
           <span aria-hidden="true">{" · "}</span>
-          <span><strong>{overview.pending_reviews}</strong> to review</span>
+          <span className="ob-home-review-count"><span className="ob-home-marker" aria-hidden="true"/><strong>{overview.pending_reviews}</strong> to review</span>
           {attentionCount > 0 && (
             <button type="button" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
-              · <strong>{attentionCount}</strong> need attention
+              <span className="ob-home-marker" aria-hidden="true"/><strong>{attentionCount}</strong> need attention
             </button>
           )}
         </p>
@@ -244,7 +244,7 @@ export function OverviewView({
                         <span className="ob-home-source-kind">{homeKindLabel(source.kind)}</span>
                         <span className="ob-home-source-meta-divider" aria-hidden="true">·</span>
                         <span id={statusId} className={reviewCount > 0 ? "ob-home-review-status ob-home-review-status--pending" : "ob-home-review-status"}>
-                          {reviewCount > 0 ? <><CircleDashed size={15} aria-hidden="true"/>{reviewCount} to review</> : <><CircleCheck size={15} aria-hidden="true"/>Up to date</>}
+                          {reviewCount > 0 ? <><span className="ob-home-marker" aria-hidden="true"/>{reviewCount} to review</> : <><CircleCheck size={15} aria-hidden="true"/>Up to date</>}
                         </span>
                       </span>
                     </span>

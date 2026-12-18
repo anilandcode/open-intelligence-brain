@@ -59,12 +59,32 @@
 }
 
 :root[data-surface="console"] .ob-home-stats button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ob-color-accent);
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: var(--ob-space-2);
+  padding: 0 var(--ob-space-3);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-ink);
   cursor: pointer;
   font: inherit;
+}
+
+:root[data-surface="console"] .ob-home-review-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ob-space-2);
+}
+
+:root[data-surface="console"] .ob-home-marker {
+  display: inline-block;
+  width: var(--ob-marker-size);
+  height: var(--ob-marker-size);
+  flex: none;
+  background: var(--ob-color-brand);
+  vertical-align: middle;
 }
 
 :root[data-surface="console"] .ob-home-ask {
@@ -76,7 +96,7 @@
   padding: var(--ob-space-3) var(--ob-space-4) var(--ob-space-3) var(--ob-space-5);
   border: 1px solid var(--ob-color-line);
   border-radius: var(--ob-radius-lg);
-  background: var(--ob-color-surface);
+  background: var(--ob-color-surface-sunken);
   box-shadow: var(--ob-shadow-card);
 }
 
@@ -387,7 +407,11 @@
 }
 
 :root[data-surface="console"] .ob-home-review-status--pending {
-  color: var(--ob-color-accent);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-home-review-status:not(.ob-home-review-status--pending) {
+  color: var(--ob-color-success);
 }
 
 :root[data-surface="console"] .ob-home-row-time {
@@ -416,7 +440,7 @@
 }
 
 :root[data-surface="console"] .ob-home-row-state {
-  color: var(--ob-color-accent);
+  color: var(--ob-color-success);
 }
 
 :root[data-surface="console"] .ob-home-row-state--attention {
@@ -459,7 +483,7 @@
 
 @media (max-width: 880px) {
   :root[data-surface="console"] {
-    --ob-text-display: 32px;
+    --ob-text-display: 30px;
   }
 
   :root[data-surface="console"] .ob-home {
