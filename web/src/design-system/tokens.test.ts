@@ -40,4 +40,13 @@ describe("console design tokens", () => {
     const darkColors = new Set([...darkTokens.matchAll(/(--ob-color-[\w-]+)\s*:/g)].map((match) => match[1]));
     expect(lightColors.filter((token) => !darkColors.has(token))).toEqual([]);
   });
+
+  it("defines brand, success, and focus colors in both themes", () => {
+    const lightTokens = blockFor(':root[data-surface="console"]');
+    const darkTokens = blockFor(':root[data-surface="console"][data-theme="dark"]');
+    for (const token of ["--ob-color-brand", "--ob-color-success", "--ob-color-focus"]) {
+      expect(lightTokens).toMatch(new RegExp(`${token}\\s*:\\s*#[\\da-f]{6};`, "i"));
+      expect(darkTokens).toMatch(new RegExp(`${token}\\s*:\\s*#[\\da-f]{6};`, "i"));
+    }
+  });
 });

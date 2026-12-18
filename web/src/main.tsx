@@ -10,6 +10,8 @@ import "@fontsource/inter/latin-400.css";
 import "@fontsource/inter/latin-500.css";
 import "@fontsource/inter/latin-600.css";
 import "@fontsource/inter/latin-700.css";
+import "@fontsource/playfair-display/latin-400.css";
+import "@fontsource/playfair-display/latin-400-italic.css";
 import "@fontsource/source-serif-4/latin-400.css";
 import "@fontsource/source-serif-4/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
@@ -25,8 +27,7 @@ import "./product.css";
 import "./console-theme.css";
 import "./caret.css";
 import "./landing.css";
-// Arc loads last so its semantic tokens win the few shared names, and its
-// glue maps the Geist/Inter faces every Arc item expects.
+// Arc loads before the console design system, which maps its semantic tokens.
 import "./components/arc/foundation.css";
 import "./arc-theme.css";
 import "./gate.css";
