@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.0 — Truly Agentic design system
+
+- **Console redesign**: Restyled sign-in, navigation, Home, Review, Graph and every other console view with the Truly Agentic Optimism design system. Added a Continuum Gate mark, keyboard-scrollable Review evidence, and axe accessibility checks (#33).
+
 ## 2.7.0 — Redesigned console
 
 - **Design system and navigation**: Introduced the shared console design system, top and bottom navigation, and the three-column Review experience (#29).
