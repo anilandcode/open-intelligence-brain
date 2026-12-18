@@ -137,6 +137,22 @@ describe("graph map", () => {
     expect(within(panel).getByText("1 approved fact")).toBeInTheDocument();
   });
 
+  it("marks live camelCase superseded memories as replaced", async () => {
+    const replacedGraph: Graph = {
+      ...graph,
+      documents: graph.documents.map((document) => document.id === "s1"
+        ? { ...document, memories: [{ ...document.memories[0], supersededBy: "s2-m0" }] }
+        : document),
+    };
+    const { client } = testClient(replacedGraph);
+    renderGraph(client);
+    fireEvent.click(await screen.findByRole("button", { name: /^HuntOS, 2 facts/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Tech spec, 1 fact/ }));
+
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
+    expect(within(panel).getByText("Replaced")).toBeInTheDocument();
+  });
+
   it("dims sources that do not match the search", async () => {
     const { client } = testClient();
     renderGraph(client);
@@ -171,6 +187,26 @@ describe("graph map", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Tech spec" })).not.toBeInTheDocument());
     expect(source).toHaveFocus();
+  });
+
+  it("does not handle Escape from another open native dialog", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    fireEvent.click(await screen.findByRole("button", { name: /^HuntOS, 2 facts/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Tech spec, 1 fact/ }));
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
+
+    const nativeDialog = document.createElement("dialog");
+    nativeDialog.setAttribute("open", "");
+    const child = document.createElement("button");
+    nativeDialog.append(child);
+    document.body.append(nativeDialog);
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    child.dispatchEvent(escape);
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(panel).toBeInTheDocument();
+    nativeDialog.remove();
   });
 
   it("switches Map and Outline tabs with click and keyboard navigation", async () => {
@@ -224,6 +260,38 @@ describe("graph map", () => {
     fireEvent.keyDown(source, { key: "Enter" });
     const panel = await screen.findByRole("dialog", { name: "Tech spec" });
     expect(within(panel).getByText("1 approved fact")).toBeInTheDocument();
+  });
+
+  it("keeps search focused when typing after selecting a source in Outline", async () => {
+    const pilotGraph: Graph = {
+      ...graph,
+      documents: graph.documents.map((document) => {
+        if (document.id === "s1") return { ...document, title: "Projects — Pilot — PILOT_BRIEF" };
+        if (document.id === "s2") return { ...document, title: "Projects — Pilot — PILOT_TEST" };
+        return document;
+      }),
+    };
+    const { client } = testClient(pilotGraph);
+    renderGraph(client, vi.fn(), vi.fn(), "outline");
+    const tree = await screen.findByRole("tree");
+    const root = within(tree).getByRole("treeitem", { name: /^Personal Brain/ });
+    fireEvent.keyDown(root, { key: "ArrowDown" });
+    const area = within(tree).getByRole("treeitem", { name: /^Projects/ });
+    fireEvent.keyDown(area, { key: "ArrowRight" });
+    const topic = within(tree).getByRole("treeitem", { name: /^Pilot/ });
+    fireEvent.keyDown(topic, { key: "ArrowRight" });
+    fireEvent.keyDown(topic, { key: "ArrowRight" });
+    const source = within(tree).getByRole("treeitem", { name: /^Pilot brief/ });
+    expect(source).toHaveFocus();
+    fireEvent.keyDown(source, { key: "Enter" });
+    await screen.findByRole("dialog", { name: "Pilot brief" });
+
+    const search = screen.getByRole("searchbox", { name: "Find a source or fact" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "pilot" } });
+
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("pilot");
   });
 
   it("changes the live zoom percentage with the zoom controls", async () => {

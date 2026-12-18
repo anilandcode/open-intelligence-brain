@@ -38,7 +38,7 @@ function displayLabel(node: TreeNode): string {
 }
 
 function replacementMemory(memory: GraphMemory): boolean {
-  return Boolean(memory.superseded_by || memory.valid_to);
+  return Boolean(memory.supersededBy ?? memory.superseded_by ?? memory.validTo ?? memory.valid_to);
 }
 
 export function GraphMap({ onOpenFact, onOpenSource }: {
@@ -225,6 +225,9 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const target = event.target as Element | null;
+      const nativeDialog = target?.closest?.("dialog[open]");
+      if (nativeDialog && !sourcePanel.current?.contains(nativeDialog)) return;
       if (filtersOpen) {
         event.preventDefault();
         setFiltersOpen(false);
@@ -297,8 +300,14 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   };
 
   const setOutlineFocus = (id: string) => {
-    focusOutlineOnRender.current = true;
     setActiveOutlineId(id);
+    const target = outlineNodeRefs.current.get(id);
+    if (target) {
+      focusOutlineOnRender.current = false;
+      target.focus();
+    } else {
+      focusOutlineOnRender.current = true;
+    }
   };
   const handleOutlineKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number, item: OutlineEntry) => {
     const node = item.node;
@@ -342,7 +351,6 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
       event.preventDefault();
       if (canToggle) toggleBranch(node.id);
       else if (node.kind === "source") {
-        setOutlineFocus(node.id);
         setSelectedId((current) => current === node.id ? null : node.id);
       }
     }
@@ -411,7 +419,13 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
           <label className="ob-graph-search">
             <Search size={16} aria-hidden="true" />
             <span className="ob-visually-hidden">Find a source or fact</span>
-            <input type="search" placeholder="Find a source or fact" value={query} onChange={(event) => setQuery(event.target.value)} />
+            <input
+              type="search"
+              placeholder="Find a source or fact"
+              value={query}
+              onFocus={() => { focusOutlineOnRender.current = false; }}
+              onChange={(event) => setQuery(event.target.value)}
+            />
           </label>
           {needle && <span className="ob-graph-search-count" aria-live="polite">{hitCount} {hitCount === 1 ? "source match" : "sources match"}</span>}
           <div className="ob-graph-filters">
@@ -547,7 +561,17 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
           </div>
         ) : (
           <div id="ob-graph-outline-panel" className="ob-graph-outline-panel" role="tabpanel" aria-labelledby="ob-graph-tab-outline">
-            <div className="ob-graph-outline" role="tree" aria-label="Brain knowledge graph">
+            <div
+              className="ob-graph-outline"
+              role="tree"
+              aria-label="Brain knowledge graph"
+              onBlur={(event) => {
+                const target = event.relatedTarget;
+                if (!(target instanceof Node) || !event.currentTarget.contains(target)) {
+                  focusOutlineOnRender.current = false;
+                }
+              }}
+            >
               {outlineNodes.map((item, index) => {
                 const { node } = item;
                 const branch = node.kind === "root" || node.kind === "area" || node.kind === "topic";

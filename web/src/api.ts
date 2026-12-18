@@ -540,6 +540,8 @@ export type GraphMemory = {
   content: string | null;
   version: number;
   memoryRelations: Record<string, string>;
+  validTo?: string | null;
+  supersededBy?: string | null;
   valid_from?: string | null;
   valid_to?: string | null;
   superseded_by?: string | null;

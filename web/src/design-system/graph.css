@@ -478,7 +478,8 @@
   width: min(400px, calc(100% - var(--ob-space-8)));
   max-height: 60%;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--ob-space-4);
   border: 1px solid var(--ob-color-line);
   border-radius: var(--ob-radius-lg);
@@ -534,11 +535,9 @@
 }
 
 :root[data-surface="console"] .ob-graph-facts {
-  flex: 1;
-  min-height: 0;
+  flex: none;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
   list-style: none;
 }
 
@@ -684,6 +683,17 @@
     max-height: 60%;
     padding: var(--ob-space-4) var(--ob-space-4) calc(var(--ob-space-4) + env(safe-area-inset-bottom, 0px));
     border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+  }
+}
+
+@media (max-width: 880px) and (max-height: 480px) {
+  :root[data-surface="console"] .ob-graph-source-panel {
+    max-height: 85%;
+    padding: var(--ob-space-2) var(--ob-space-3) calc(var(--ob-space-2) + env(safe-area-inset-bottom, 0px));
+  }
+
+  :root[data-surface="console"] .ob-graph-approved-kicker {
+    margin: var(--ob-space-2) 0 var(--ob-space-1);
   }
 }
 
