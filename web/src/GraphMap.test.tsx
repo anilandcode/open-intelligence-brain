@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { GraphMap } from "./GraphMap";
 import { buildTree, prettyLabel } from "./graphTree";
@@ -21,6 +21,38 @@ const graph: Graph = {
   edges: [{ source: "s1-m0", target: "s2-m0", edgeType: "extends" }],
 };
 
+function testClient(value: Graph = graph) {
+  const graphCall = vi.fn(() => Promise.resolve(value));
+  return {
+    client: { ...createDemoClient(), graph: graphCall } as BrainClient,
+    graphCall,
+  };
+}
+
+function renderGraph(
+  client: BrainClient,
+  onOpenFact = vi.fn(),
+  onOpenSource = vi.fn(),
+  initialMode: "map" | "outline" | null = "map",
+) {
+  if (initialMode) window.sessionStorage.setItem("ob-graph-mode", initialMode);
+  else window.sessionStorage.removeItem("ob-graph-mode");
+  return render(
+    <BrainClientContext.Provider value={client}>
+      <GraphMap onOpenFact={onOpenFact} onOpenSource={onOpenSource} />
+    </BrainClientContext.Provider>,
+  );
+}
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+});
+
 describe("graph tree", () => {
   it("groups sources by area and topic, collapsing single-source topics", () => {
     const tree = buildTree(graph.documents);
@@ -39,44 +71,133 @@ describe("graph tree", () => {
 
 describe("graph map", () => {
   it("shows areas and topics first, then a source's facts in a side panel without markdown", async () => {
-    const client = { ...createDemoClient(), graph: async () => graph } as BrainClient;
-    render(<BrainClientContext.Provider value={client}><GraphMap onOpenFact={vi.fn()} /></BrainClientContext.Provider>);
+    const { client } = testClient();
+    renderGraph(client);
     const topic = await screen.findByRole("button", { name: /^HuntOS, 2 facts, collapsed/ });
     expect(screen.queryByRole("button", { name: /^Tech spec/ })).toBeNull();
     expect(screen.queryByText(/lead scoring/)).toBeNull();
     fireEvent.click(topic);
     fireEvent.click(await screen.findByRole("button", { name: /^Tech spec, 1 fact/ }));
-    const panel = await screen.findByRole("complementary", { name: "Source details" });
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
     expect(panel.textContent).toContain("Primary: lead scoring");
     expect(panel.textContent).not.toContain("**");
+    expect(within(panel).getByText("1 approved fact")).toBeInTheDocument();
   });
 
   it("dims sources that do not match the search", async () => {
-    const client = { ...createDemoClient(), graph: async () => graph } as BrainClient;
-    render(<BrainClientContext.Provider value={client}><GraphMap onOpenFact={vi.fn()} /></BrainClientContext.Provider>);
+    const { client } = testClient();
+    renderGraph(client);
     await screen.findByRole("button", { name: /^HuntOS/ });
-    fireEvent.change(screen.getByPlaceholderText("Find a source or fact…"), { target: { value: "metro" } });
-    await waitFor(() => expect(screen.getByText("1 source matches")).toBeTruthy());
+    fireEvent.change(screen.getByRole("searchbox", { name: "Find a source or fact" }), { target: { value: "metro" } });
+    await waitFor(() => expect(screen.getByText("1 source match")).toBeTruthy());
     expect(screen.getByRole("button", { name: /^Vision/ }).className).not.toContain("is-dim");
     expect(screen.getByRole("button", { name: /^Flowmarc/ }).className).toContain("is-dim");
   });
 
-  it("sends selected fact ids to the caller", async () => {
-    const client = { ...createDemoClient(), graph: async () => graph } as BrainClient;
+  it("sends selected fact and source ids to their callers", async () => {
+    const { client } = testClient();
     const onOpenFact = vi.fn();
-    render(<BrainClientContext.Provider value={client}><GraphMap onOpenFact={onOpenFact} /></BrainClientContext.Provider>);
+    const onOpenSource = vi.fn();
+    renderGraph(client, onOpenFact, onOpenSource);
     fireEvent.click(await screen.findByRole("button", { name: /^HuntOS, 2 facts/ }));
     fireEvent.click(await screen.findByRole("button", { name: /^Tech spec, 1 fact/ }));
-    const panel = await screen.findByRole("complementary", { name: "Source details" });
-    fireEvent.click(within(panel).getByRole("button", { name: /Primary: lead scoring/ }));
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Primary: lead scoring" }));
     expect(onOpenFact).toHaveBeenCalledWith("s1-m0");
+    fireEvent.click(within(panel).getByRole("button", { name: "Open source: Projects — HuntOS — TECH_SPEC" }));
+    expect(onOpenSource).toHaveBeenCalledWith("s1");
+  });
+
+  it("closes the source dialog on Escape and restores focus to its source pill", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    fireEvent.click(await screen.findByRole("button", { name: /^HuntOS, 2 facts/ }));
+    const source = await screen.findByRole("button", { name: /^Tech spec, 1 fact/ });
+    fireEvent.click(source);
+    await screen.findByRole("dialog", { name: "Tech spec" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Tech spec" })).not.toBeInTheDocument());
+    expect(source).toHaveFocus();
+  });
+
+  it("switches Map and Outline tabs with click and keyboard navigation", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    const map = screen.getByRole("tab", { name: "Map" });
+    const outline = screen.getByRole("tab", { name: "Outline" });
+    expect(map).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(map, { key: "ArrowRight" });
+    expect(outline).toHaveAttribute("aria-selected", "true");
+    expect(outline).toHaveFocus();
+    await screen.findByRole("tree");
+    fireEvent.keyDown(outline, { key: "Home" });
+    expect(map).toHaveAttribute("aria-selected", "true");
+    expect(map).toHaveFocus();
+    fireEvent.click(outline);
+    expect(outline).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("defaults to Outline when the narrow media query matches", async () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+    const { client } = testClient();
+    renderGraph(client, vi.fn(), vi.fn(), null);
+    expect(screen.getByRole("tab", { name: "Outline" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByRole("tree");
+  });
+
+  it("supports Outline tree navigation and source selection keys", async () => {
+    const { client } = testClient();
+    renderGraph(client, vi.fn(), vi.fn(), "outline");
+    const tree = await screen.findByRole("tree");
+    const root = within(tree).getByRole("treeitem", { name: /^Personal Brain/ });
+    fireEvent.keyDown(root, { key: "ArrowDown" });
+    const area = within(tree).getByRole("treeitem", { name: /^Projects/ });
+    expect(area).toHaveFocus();
+    fireEvent.keyDown(area, { key: "ArrowRight" });
+    const topic = within(tree).getByRole("treeitem", { name: /^HuntOS/ });
+    expect(topic).toHaveFocus();
+    fireEvent.keyDown(topic, { key: "ArrowLeft" });
+    expect(area).toHaveFocus();
+    fireEvent.keyDown(area, { key: "ArrowRight" });
+    fireEvent.keyDown(topic, { key: "Enter" });
+    expect(topic).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(topic, { key: "ArrowRight" });
+    const source = within(tree).getByRole("treeitem", { name: /^Tech spec/ });
+    expect(source).toHaveFocus();
+    fireEvent.keyDown(source, { key: "Enter" });
+    const panel = await screen.findByRole("dialog", { name: "Tech spec" });
+    expect(within(panel).getByText("1 approved fact")).toBeInTheDocument();
+  });
+
+  it("changes the live zoom percentage with the zoom controls", async () => {
+    const { client } = testClient();
+    renderGraph(client);
+    await screen.findByRole("button", { name: "Zoom in" });
+    const percentage = screen.getByText("100%");
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(percentage).toHaveTextContent("120%");
+  });
+
+  it("refetches replaced facts when the Filters popover checkbox is enabled", async () => {
+    const { client, graphCall } = testClient();
+    renderGraph(client);
+    await waitFor(() => expect(graphCall).toHaveBeenCalledWith(false));
+    const filterButton = screen.getByRole("button", { name: "Filters" });
+    fireEvent.click(filterButton);
+    expect(filterButton).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show replaced facts" }));
+    await waitFor(() => expect(graphCall).toHaveBeenCalledWith(true));
   });
 
   it("uses the same demo knowledge records in the graph and Brain list", async () => {
     const demo = createDemoClient();
     const knowledge = await demo.knowledge();
-    const graph = await demo.graph();
-    const graphFacts = graph.documents.flatMap(document => document.memories);
+    const graphData = await demo.graph();
+    const graphFacts = graphData.documents.flatMap(document => document.memories);
     expect(graphFacts.map(fact => fact.id).sort()).toEqual(knowledge.map(item => item.id).sort());
     for (const fact of graphFacts) {
       expect((await demo.knowledgeRecord(fact.id)).statement).toBe(fact.memory);

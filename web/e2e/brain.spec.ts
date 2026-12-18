@@ -16,6 +16,14 @@ test.describe("Open Intelligence Brain E2E Suite", () => {
     await expect(page.getByText(/approved facts? · \d+ sources? · \d+ to review/i)).toBeVisible();
   });
 
+  test("renders Graph with one page heading and switches to its accessible outline", async ({ page }) => {
+    await page.goto("/#/demo/graph");
+    await expect(page.getByRole("heading", { name: "Graph", level: 1 })).toHaveCount(1);
+    await expect(page.locator("#main-content")).toHaveAttribute("data-layout", "canvas");
+    await page.getByRole("tab", { name: "Outline" }).click();
+    await expect(page.getByRole("tree", { name: "Brain knowledge graph" })).toBeVisible();
+  });
+
   test("Inbox review flow: inspect candidate proposals and batch governance", async ({ page }) => {
     await page.goto("/#/demo/inbox");
     await expect(page.locator("h1")).toContainText(/Review/i);

@@ -150,6 +150,15 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: knowledge.statement })).toBeInTheDocument();
   });
 
+  it("renders Graph with its own heading and full-bleed canvas layout", async () => {
+    window.history.replaceState(null, "", "#/demo/graph");
+    render(<App />);
+
+    await screen.findByRole("tablist", { name: "Graph view" });
+    expect(screen.getAllByRole("heading", { level: 1, name: "Graph" })).toHaveLength(1);
+    expect(document.getElementById("main-content")).toHaveAttribute("data-layout", "canvas");
+  });
+
   it("exchanges a one-time local claim fragment for the owner token", async () => {
     clearToken();
     window.history.replaceState(null, "", "#claim=single-use-local-code");

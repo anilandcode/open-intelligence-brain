@@ -284,6 +284,19 @@
   outline: none;
 }
 
+:root[data-surface="console"] .app-shell #main-content.ob-main-content[data-layout="canvas"] {
+  display: flex;
+  width: 100%;
+  max-width: none;
+  height: calc(100dvh - var(--ob-nav-height));
+  min-height: 0;
+  flex: 0 0 auto;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
 :root[data-surface="console"] .ob-page-heading {
   display: flex;
   min-width: 0;
@@ -368,6 +381,10 @@
 }
 
 @media (max-width: 880px) {
+  :root[data-surface="console"] .app-shell #main-content.ob-main-content[data-layout="canvas"] {
+    height: calc(100dvh - var(--ob-nav-height-compact) - var(--ob-bottom-nav-height) - env(safe-area-inset-bottom, 0px));
+  }
+
   :root[data-surface="console"] .ob-topnav {
     display: none;
   }

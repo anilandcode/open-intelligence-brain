@@ -729,8 +729,8 @@ export default function App() {
         />
       )}
       <div className="ob-main-column" inert={compact && mobileMoreOpen}>
-        <main id="main-content" className="ob-main-content" data-layout={["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
-          {view !== "overview" && (
+        <main id="main-content" className="ob-main-content" data-layout={view === "graph" ? "canvas" : ["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
+          {!["overview", "graph"].includes(view) && (
             <header className="ob-page-heading">
               <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
               {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
@@ -774,7 +774,7 @@ export default function App() {
               {view === "analytics" && <AnalyticsPreview overview={overview} knowledge={knowledge} integrity={integrity} />}
               {view === "audit" && overview && <AuditView overview={overview} integrity={integrity} />}
               {view === "agents" && <AgentsView connections={mcpConnections} />}
-              {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} />}
+              {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} onOpenSource={id => navigate("sources", id)} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
               {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
