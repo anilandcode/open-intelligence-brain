@@ -730,12 +730,14 @@ export default function App() {
       )}
       <div className="ob-main-column" inert={compact && mobileMoreOpen}>
         <main id="main-content" className="ob-main-content" data-layout={["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
-          <header className="ob-page-heading">
-            <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
-            {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
-            {view === "sources" && <button className="primary-button btn--pill" onClick={capture}><Plus size={17} /> Add source</button>}
-            {view === "audit" && route.screen !== "demo" && <button className="secondary-button btn--pill" onClick={() => setShowBackup(true)}><Download size={17} /> Export / Restore data</button>}
-          </header>
+          {view !== "overview" && (
+            <header className="ob-page-heading">
+              <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
+              {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
+              {view === "sources" && <button className="primary-button btn--pill" onClick={capture}><Plus size={17} /> Add source</button>}
+              {view === "audit" && route.screen !== "demo" && <button className="secondary-button btn--pill" onClick={() => setShowBackup(true)}><Download size={17} /> Export / Restore data</button>}
+            </header>
+          )}
 
           {view === "settings" && (
             <nav className="ob-settings-nav" aria-label="Settings navigation">
