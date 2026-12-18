@@ -49,6 +49,7 @@
   --ob-radius-md: 12px;
   --ob-radius-lg: 18px;
   --ob-radius-pill: 999px;
+  --ob-radius-full: var(--ob-radius-pill);
   --ob-shadow-card: 0 6px 22px #1b3f2910, 0 1px 4px #1b3f2909;
   --ob-shadow-pop: 0 16px 40px #18282224, 0 2px 8px #18282212;
   --ob-duration-fast: 120ms;
