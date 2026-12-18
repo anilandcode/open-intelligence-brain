@@ -763,7 +763,7 @@ export default function App() {
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
             <>
               {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
-              {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} onOpenSource={id => navigate("sources", id)} />}
+              {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} total={overview?.canonical} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "sources" && <SourcesView recordId={route.record} onSelect={id=>navigate("sources", id ?? undefined)} sources={sources} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "ask" && <AskView initialQuestion={askSeed || undefined} onSeedConsumed={() => setAskSeed("")} />}

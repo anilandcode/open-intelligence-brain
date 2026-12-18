@@ -1,5 +1,5 @@
 import { EvidenceCitation } from "./Evidence";
-import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUpDown, ArrowUpRight, BookOpen, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
@@ -310,15 +310,16 @@ function Metric({ label, value, detail, icon, tone, share, shareNote }: {
   );
 }
 
-export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSource }: { proposals: Proposal[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void }) {
+export function InboxView({ proposals, onChanged, onNotice, onError }: { proposals: Proposal[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [selectedId, setSelectedId] = useState(proposals[0]?.id ?? "");
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [confirmDismiss, setConfirmDismiss] = useState("");
   const [pane, setPane] = useState<"queue" | "detail">("queue");
   const [busy, setBusy] = useState(false);
-  const selected = proposals.find((proposal) => proposal.id === selectedId) ?? proposals[0];
-  const selectedIndex = Math.max(0, proposals.findIndex((proposal) => proposal.id === selected?.id));
+  const [sourceDialogProposal, setSourceDialogProposal] = useState<Proposal | null>(null);
+  const sourceTriggerRef = useRef<HTMLButtonElement>(null);
+  const pagerFocusRef = useRef<{ variant: "desktop" | "mobile"; which: "prev" | "next" } | null>(null);
   // One group per source, in the order sources first appear in the queue, so a
   // reviewer can take what matters from a note and clear the rest together.
   const groups = useMemo(() => {
@@ -330,26 +331,42 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
     }
     return [...bySource.values()];
   }, [proposals]);
+  const ordered = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+  const selected = ordered.find((proposal) => proposal.id === selectedId) ?? ordered[0];
+  const selectedIndex = Math.max(0, ordered.findIndex((proposal) => proposal.id === selected?.id));
   const pendingIds = useMemo(() => new Set(proposals.map((proposal) => proposal.id)), [proposals]);
   const checkedIds = useMemo(() => [...checked].filter((id) => pendingIds.has(id)), [checked, pendingIds]);
 
   useEffect(() => {
+    const focus = pagerFocusRef.current;
+    if (!focus || !selected?.id) return;
+    const pager = document.querySelector(`[data-pager-variant="${focus.variant}"]`);
+    const button = pager?.querySelector<HTMLButtonElement>(`[data-pager="${focus.which}"]`);
+    const otherButton = pager?.querySelector<HTMLButtonElement>(`[data-pager="${focus.which === "next" ? "prev" : "next"}"]`);
+    (button?.disabled ? otherButton : button)?.focus();
+    pagerFocusRef.current = null;
+  }, [selected?.id]);
+
+  useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if ((event.target as HTMLElement)?.closest?.("dialog[open]")) {
+        return;
+      }
       if (["INPUT", "TEXTAREA", "SELECT"].includes((event.target as HTMLElement)?.tagName)) {
         return;
       }
       if (event.key === "j" || event.key === "ArrowDown") {
         event.preventDefault();
-        const currentIndex = proposals.findIndex((p) => p.id === (selected?.id ?? ""));
-        if (currentIndex < proposals.length - 1) {
-          setSelectedId(proposals[currentIndex + 1].id);
+        const currentIndex = ordered.findIndex((proposal) => proposal.id === (selected?.id ?? ""));
+        if (currentIndex < ordered.length - 1) {
+          setSelectedId(ordered[currentIndex + 1].id);
           setPane("detail");
         }
       } else if (event.key === "k" || event.key === "ArrowUp") {
         event.preventDefault();
-        const currentIndex = proposals.findIndex((p) => p.id === (selected?.id ?? ""));
+        const currentIndex = ordered.findIndex((proposal) => proposal.id === (selected?.id ?? ""));
         if (currentIndex > 0) {
-          setSelectedId(proposals[currentIndex - 1].id);
+          setSelectedId(ordered[currentIndex - 1].id);
           setPane("detail");
         }
       } else if (event.key === "x" && selected) {
@@ -364,7 +381,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [proposals, selected]);
+  }, [ordered, selected]);
 
   if (!selected) return <section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section>;
 
@@ -409,25 +426,26 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
     setConfirmDismiss("");
   }
 
-  function moveSelection(offset: number) {
+  function moveSelection(offset: number, pager?: { variant: "desktop" | "mobile"; which: "prev" | "next" }) {
     const nextIndex = selectedIndex + offset;
-    if (nextIndex < 0 || nextIndex >= proposals.length) return;
-    selectProposal(proposals[nextIndex].id);
+    if (nextIndex < 0 || nextIndex >= ordered.length) return;
+    if (pager) pagerFocusRef.current = pager;
+    selectProposal(ordered[nextIndex].id);
   }
 
-  const renderPager = (variant: string) => (
-    <div className={`ob-review-pager ${variant}`} aria-label="Proposal pagination">
-      <button type="button" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1)}>
+  const renderPager = (variant: "desktop" | "mobile") => (
+    <div className={`ob-review-pager ob-review-pager--${variant}`} data-pager-variant={variant} aria-label="Proposal pagination">
+      <button type="button" data-pager="prev" aria-label="Previous proposal" disabled={selectedIndex === 0} onClick={() => moveSelection(-1, { variant, which: "prev" })}>
         <ChevronLeft size={18} aria-hidden="true"/>
       </button>
-      <span className="ob-review-pager__position">{selectedIndex + 1} of {proposals.length}</span>
-      <button type="button" aria-label="Next proposal" disabled={selectedIndex >= proposals.length - 1} onClick={() => moveSelection(1)}>
+      <span className="ob-review-pager__position">{selectedIndex + 1} of {ordered.length}</span>
+      <button type="button" data-pager="next" aria-label="Next proposal" disabled={selectedIndex >= ordered.length - 1} onClick={() => moveSelection(1, { variant, which: "next" })}>
         <ChevronRight size={18} aria-hidden="true"/>
       </button>
     </div>
   );
-  const pager = renderPager("ob-review-pager--mobile");
-  const desktopPager = renderPager("ob-review-pager--desktop");
+  const pager = renderPager("mobile");
+  const desktopPager = renderPager("desktop");
 
   return (
     <section className="ob-review-shell">
@@ -510,13 +528,14 @@ export function InboxView({ proposals, onChanged, onNotice, onError, onOpenSourc
           ))}
         </div>
       </aside>
-      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenSource={onOpenSource} desktopPager={desktopPager}/>
+      <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenEvidence={setSourceDialogProposal} sourceTriggerRef={sourceTriggerRef} desktopPager={desktopPager}/>
+      {sourceDialogProposal && <SourceEvidenceDialog key={sourceDialogProposal.id} proposal={sourceDialogProposal} onClose={() => setSourceDialogProposal(null)} sourceTriggerRef={sourceTriggerRef}/>}
       </div>
     </section>
   );
 }
 
-function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, desktopPager }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenSource?: (sourceId: string) => void; desktopPager: ReactNode }) {
+function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, sourceTriggerRef, desktopPager }: { proposal: Proposal; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void; onOpenEvidence: (proposal: Proposal) => void; sourceTriggerRef: RefObject<HTMLButtonElement | null>; desktopPager: ReactNode }) {
   const client = useBrainClient();
   const [statement, setStatement] = useState(proposal.statement);
   const [rationale, setRationale] = useState(proposal.rationale);
@@ -585,6 +604,26 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, de
           {typeof proposal.confidence === "number" && <span className="ob-review-kicker__badge">{Math.round(proposal.confidence * 100)}% confident</span>}
           {desktopPager}
         </header>
+        {(proposal.conflict_with_id || target !== null) && (
+          <div className="ob-review-panels">
+            {proposal.conflict_with_id && (
+              <div className="ob-conflict-panel" role="alert">
+                <div className="ob-conflict-panel__heading"><TriangleAlert size={16} aria-hidden="true"/><span>Conflict Radar Alert</span></div>
+                <p>{proposal.conflict_note || "This proposal contradicts active canonical knowledge."}</p>
+                <label>
+                  <input type="checkbox" checked={supersedeConflict} onChange={(event) => setSupersedeConflict(event.target.checked)}/>
+                  <span>Supersede conflicting item ({proposal.conflict_with_id}) on approval</span>
+                </label>
+              </div>
+            )}
+            {target !== null && (
+              <div className="ob-relation-panel">
+                <p><strong>{proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
+                <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)}/><span>Add as a separate item instead of revising it</span></label>
+              </div>
+            )}
+          </div>
+        )}
         <div className="ob-wording-field">
           <div className="ob-wording-label-row">
             <label className="ob-field-label" htmlFor={`statement-${proposal.id}`}>Proposed wording</label>
@@ -605,13 +644,11 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, de
         <aside className="ob-evidence-panel">
           <div className="ob-evidence-heading"><h2>Exact evidence</h2><Fingerprint size={17} aria-hidden="true"/></div>
           <div className="ob-evidence-source">
-            {onOpenSource ? (
-              <button type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenSource(proposal.source_id)}>
-                <FileText size={15} aria-hidden="true"/>
-                <span>{proposal.source_title}</span>
-                <ArrowUpRight size={16} aria-hidden="true"/>
-              </button>
-            ) : <span>{proposal.source_title}</span>}
+            <button ref={sourceTriggerRef} type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenEvidence(proposal)}>
+              <FileText size={15} aria-hidden="true"/>
+              <span>{proposal.source_title}</span>
+              <ArrowUpRight size={16} aria-hidden="true"/>
+            </button>
           </div>
           <blockquote>{proposal.source_excerpt}</blockquote>
           <div className="ob-evidence-meta"><ShieldCheck size={15} aria-hidden="true"/>Original preserved · {timeAgo(proposal.created_at)}</div>
@@ -669,22 +706,6 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, de
               </div>
             </div>
           </details>
-          {proposal.conflict_with_id && (
-            <div className="ob-conflict-panel" role="alert">
-              <div className="ob-conflict-panel__heading"><TriangleAlert size={16} aria-hidden="true"/><span>Conflict Radar Alert</span></div>
-              <p>{proposal.conflict_note || "This proposal contradicts active canonical knowledge."}</p>
-              <label>
-                <input type="checkbox" checked={supersedeConflict} onChange={(event) => setSupersedeConflict(event.target.checked)}/>
-                <span>Supersede conflicting item ({proposal.conflict_with_id}) on approval</span>
-              </label>
-            </div>
-          )}
-          {target !== null && (
-            <div className="ob-relation-panel">
-              <p><strong>{proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
-              <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)}/><span>Add as a separate item instead of revising it</span></label>
-            </div>
-          )}
           {proposal.critic_notes && (() => {
             try {
               const notes = JSON.parse(proposal.critic_notes);
@@ -735,6 +756,85 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenSource, de
         </footer>
       </form>
     </article>
+  );
+}
+
+function SourceEvidenceDialog({ proposal, onClose, sourceTriggerRef }: { proposal: Proposal; onClose: () => void; sourceTriggerRef: RefObject<HTMLButtonElement | null> }) {
+  const client = useBrainClient();
+  const [versions, setVersions] = useState<SourceVersion[] | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const markRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void client.sourceVersions(proposal.source_id)
+      .then((result) => { if (active) setVersions(result); })
+      .catch((requestError) => { if (active) setError(requestError instanceof Error ? requestError.message : "Could not load source versions."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [client, proposal.source_id]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const trigger = sourceTriggerRef.current;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    closeButtonRef.current?.focus();
+    return () => {
+      if (dialog.open && typeof dialog.close === "function") dialog.close();
+      trigger?.focus();
+    };
+  }, [sourceTriggerRef]);
+
+  const newestFirst = useMemo(() => versions ? [...versions].sort((a, b) => b.version - a.version || new Date(b.created_at).getTime() - new Date(a.created_at).getTime()) : [], [versions]);
+  const matchingVersion = newestFirst.find((version) => proposal.source_excerpt && version.content.includes(proposal.source_excerpt));
+  const displayVersion = matchingVersion ?? newestFirst[0];
+  const excerptStart = displayVersion && matchingVersion ? displayVersion.content.indexOf(proposal.source_excerpt) : -1;
+
+  useEffect(() => {
+    if (excerptStart >= 0 && typeof markRef.current?.scrollIntoView === "function") {
+      markRef.current.scrollIntoView({ block: "center" });
+    }
+  }, [displayVersion?.id, excerptStart]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="ob-source-evidence-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={`source-evidence-title-${proposal.id}`}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+    >
+      <header>
+        <h2 id={`source-evidence-title-${proposal.id}`}>{proposal.source_title}</h2>
+        <button ref={closeButtonRef} type="button" className="ob-source-evidence-close" aria-label="Close source evidence" onClick={onClose}><X size={20} aria-hidden="true"/></button>
+      </header>
+      <div className="ob-source-evidence-body">
+        {loading && <p role="status">Loading source versions…</p>}
+        {error && <p className="ob-source-evidence-error" role="alert">{error}</p>}
+        {!loading && !error && versions?.length === 0 && <p role="status">No stored versions of this source.</p>}
+        {!loading && !error && displayVersion && (
+          <>
+            <p className="ob-source-evidence-version">Version {displayVersion.version} of {newestFirst.length} · {calendarDate(displayVersion.created_at)}</p>
+            {!matchingVersion && <p className="ob-source-evidence-warning" role="alert">The quoted text isn't in any stored version of this source.</p>}
+            <div className="ob-source-evidence-content">
+              {excerptStart >= 0 ? (
+                <>
+                  {displayVersion.content.slice(0, excerptStart)}
+                  <mark ref={markRef}>{proposal.source_excerpt}</mark>
+                  {displayVersion.content.slice(excerptStart + proposal.source_excerpt.length)}
+                </>
+              ) : displayVersion.content}
+            </div>
+          </>
+        )}
+      </div>
+    </dialog>
   );
 }
 

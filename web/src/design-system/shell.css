@@ -530,7 +530,7 @@
     text-align: left;
   }
 
-  :root[data-surface="console"] .ob-main-content {
+  :root[data-surface="console"] .app-shell #main-content.ob-main-content {
     padding: var(--ob-space-6) var(--ob-space-5) calc(var(--ob-space-10) + var(--ob-bottom-nav-height) + env(safe-area-inset-bottom, 0px));
   }
 

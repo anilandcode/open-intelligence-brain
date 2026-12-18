@@ -345,11 +345,19 @@
   min-height: 100%;
   grid-template-areas:
     "header evidence"
+    "panels evidence"
     "wording evidence"
     "fields evidence"
     "footer footer";
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  grid-template-rows: auto auto 1fr auto;
+  grid-template-rows: auto auto auto 1fr auto;
+}
+
+:root[data-surface="console"] .ob-review-panels {
+  display: grid;
+  grid-area: panels;
+  gap: var(--ob-space-3);
+  padding: 0 var(--ob-space-6);
 }
 
 :root[data-surface="console"] .ob-review-kicker {
@@ -582,6 +590,106 @@
   color: var(--ob-color-text);
   font-size: var(--ob-text-sm);
   line-height: 1.55;
+}
+
+:root[data-surface="console"] dialog.ob-source-evidence-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(760px, calc(100vw - var(--ob-space-8)));
+  max-width: calc(100vw - var(--ob-space-8));
+  max-height: calc(100dvh - var(--ob-space-8));
+  margin: auto;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+  color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] dialog.ob-source-evidence-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-surface="console"] dialog.ob-source-evidence-dialog::backdrop {
+  background: var(--ob-color-ink);
+  opacity: 0.55;
+}
+
+:root[data-surface="console"] .ob-source-evidence-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ob-space-4);
+  padding: var(--ob-space-5) var(--ob-space-6);
+  border-bottom: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .ob-source-evidence-dialog h2 {
+  margin: 0;
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-lg);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-source-evidence-close {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: var(--ob-radius-pill);
+  background: transparent;
+  color: var(--ob-color-muted);
+  cursor: pointer;
+}
+
+:root[data-surface="console"] .ob-source-evidence-body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--ob-space-5) var(--ob-space-6) var(--ob-space-6);
+}
+
+:root[data-surface="console"] .ob-source-evidence-version {
+  margin: 0 0 var(--ob-space-4);
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-sm);
+}
+
+:root[data-surface="console"] .ob-source-evidence-content {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-serif);
+  font-size: var(--ob-text-lg);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+:root[data-surface="console"] .ob-source-evidence-content mark {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-source-evidence-warning,
+:root[data-surface="console"] .ob-source-evidence-error {
+  margin: 0 0 var(--ob-space-4);
+  padding: var(--ob-space-3);
+  border: 1px solid var(--ob-color-warning);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-warning-soft);
+  color: var(--ob-color-warning);
+  font-size: var(--ob-text-sm);
+}
+
+:root[data-surface="console"] .ob-source-evidence-error {
+  border-color: var(--ob-color-danger);
+  background: var(--ob-color-danger-soft);
+  color: var(--ob-color-danger);
 }
 
 :root[data-surface="console"] .ob-review-fields {
@@ -853,12 +961,17 @@
     min-height: 0;
     grid-template-areas:
       "header"
+      "panels"
       "wording"
       "evidence"
       "fields"
       "footer";
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
+  }
+
+  :root[data-surface="console"] .ob-review-panels {
+    padding: 0 var(--ob-space-4);
   }
 
   :root[data-surface="console"] .ob-review-kicker {
