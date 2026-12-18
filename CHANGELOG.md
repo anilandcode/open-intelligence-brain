@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.1 — Phone layout polish
+
+- **Phone layouts**: Borderless Today strip, active marker at the top of the bottom bar, single-row scrollable filters, header actions stacked under titles, unified form fields and labels, and cards that keep their contents inside (#35).
+
 ## 2.8.0 — Truly Agentic design system
 
 - **Console redesign**: Restyled sign-in, navigation, Home, Review, Graph and every other console view with the Truly Agentic Optimism design system. Added a Continuum Gate mark, keyboard-scrollable Review evidence, and axe accessibility checks (#33).
