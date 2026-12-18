@@ -73,7 +73,7 @@
   line-height: 1.08;
 }
 
-:root[data-surface="console"] .app-shell #main-content :is(.section-kicker, .eyebrow, .field-heading, .brain-list-heading, .ob-evidence-heading) {
+:root[data-surface="console"] .app-shell #main-content :is(.section-kicker, .eyebrow, .brain-list-heading, .ob-evidence-heading) {
   color: var(--ob-color-muted);
   font-family: var(--ob-font-mono);
   font-size: 11px;
@@ -216,7 +216,8 @@
 
 :root[data-surface="console"] .app-shell #main-content :is(.form-field, .import-form, .ingest-form, .revision-form) label {
   color: var(--ob-color-ink);
-  font-size: 13px;
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
   font-weight: var(--ob-weight-medium);
 }
 
@@ -500,6 +501,8 @@
 }
 
 :root[data-surface="console"] .app-shell .palette-field {
+  box-sizing: border-box;
+  min-width: 0;
   min-height: 60px;
   padding: var(--ob-space-2) var(--ob-space-4);
   border-bottom: 1px solid var(--ob-color-line);
@@ -508,7 +511,12 @@
 }
 
 :root[data-surface="console"] .app-shell .palette-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
   min-height: 44px;
+  padding: 0;
   border: 0;
   border-radius: var(--ob-radius-pill);
   background: transparent;
@@ -899,5 +907,272 @@
 @media (max-width: 880px) {
   :root[data-surface="console"] .app-shell #main-content .detail-drawer {
     border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+  }
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-home .today-panel.panel-card {
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-home .today-panel.panel-card > * {
+  padding-inline: 0;
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-home .today-panel.panel-card .today-list li button {
+  height: 40px;
+  min-height: 40px;
+  gap: 6px;
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-home .today-panel.panel-card .today-count {
+  min-width: 0;
+  font-weight: 500;
+}
+
+:root[data-surface="console"] .app-shell .field-heading,
+:root[data-surface="console"] .app-shell .field-heading label,
+:root[data-surface="console"] .app-shell :is(.form-field, .import-form, .ingest-form, .revision-form) label:not(.sr-only) {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+:root[data-surface="console"] .app-shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="range"]):not([type="color"]):not([type="hidden"]), select, textarea) {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 var(--ob-space-3);
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: 12px;
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+}
+
+:root[data-surface="console"] .app-shell textarea {
+  min-height: 112px;
+  padding: var(--ob-space-3);
+}
+
+:root[data-surface="console"] .app-shell :is(.search-field, .memory-search) input[type="search"] {
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell :is(.search-field, .memory-search) input[type="search"]:focus-visible {
+  outline: 0;
+}
+
+:root[data-surface="console"] .app-shell :is(input, select, textarea):focus-visible {
+  border-color: var(--ob-color-focus);
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 2px;
+}
+
+:root[data-surface="console"] .app-shell #main-content .brain-workspace > .brain-toolbar {
+  padding: var(--ob-space-4);
+}
+
+:root[data-surface="console"] .app-shell #main-content .memory-card > .memory-search {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 var(--ob-space-4) var(--ob-space-4);
+  padding: var(--ob-space-2) var(--ob-space-3);
+}
+
+:root[data-surface="console"] .app-shell #main-content .source-toolbar {
+  padding: var(--ob-space-4);
+}
+
+:root[data-surface="console"] .app-shell #main-content .connection-list .connection-row .connection-alias {
+  min-width: max-content;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+
+:root[data-surface="console"] .app-shell #main-content .connection-list .connection-row .connection-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+:root[data-surface="console"] .app-shell #main-content .insight-lead {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+:root[data-surface="console"] .app-shell #main-content .insight-lead > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+:root[data-surface="console"] .app-shell dialog.capture-dialog .tabs {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: var(--ob-space-1);
+  margin-bottom: var(--ob-space-4);
+  padding: var(--ob-space-1);
+  overflow-x: auto;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface-sunken);
+  scrollbar-width: none;
+}
+
+:root[data-surface="console"] .app-shell dialog.capture-dialog .tabs::-webkit-scrollbar {
+  display: none;
+}
+
+:root[data-surface="console"] .app-shell dialog.capture-dialog .tabs > button {
+  min-height: 40px;
+  flex: 0 0 auto;
+  padding: 0 var(--ob-space-3);
+  border: 0;
+  border-radius: var(--ob-radius-pill);
+  background: transparent;
+  color: var(--ob-color-muted);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+:root[data-surface="console"] .app-shell dialog.capture-dialog .tabs > button:is(.active, [aria-selected="true"]) {
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-card);
+}
+
+@media (max-width: 640px) {
+  :root[data-surface="console"] .app-shell #main-content .ob-page-heading {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .ob-page-heading > div {
+    width: 100%;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .ob-page-heading > :is(button, a) {
+    align-self: flex-start;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row) {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row)::-webkit-scrollbar {
+    display: none;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row) > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .insight-lead {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .brain-workspace .knowledge-list.knowledge-table {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .panel-card .table {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout {
+    min-width: 0;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout > :is(.metric-strip, .analytics-grid) {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .metric-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .metric-strip > *,
+  :root[data-surface="console"] .app-shell #main-content .analytics-grid > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .analytics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card {
+    overflow-x: auto;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card .table {
+    width: max-content;
+    min-width: 360px;
+    max-width: none;
+    table-layout: auto;
+    white-space: nowrap;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .panel-card .table :is(th, td) {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card .table :is(th, td) {
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .connection-list .connection-row {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content .memory-card > * {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
   }
 }

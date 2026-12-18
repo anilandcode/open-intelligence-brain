@@ -363,6 +363,11 @@
   margin: 0 0 var(--ob-space-6);
   overflow-x: auto;
   border-bottom: 1px solid var(--ob-color-line);
+  scrollbar-width: none;
+}
+
+:root[data-surface="console"] .ob-settings-nav::-webkit-scrollbar {
+  display: none;
 }
 
 :root[data-surface="console"] .ob-settings-nav button {
@@ -472,7 +477,7 @@
     min-width: 52px;
     min-height: 50px;
     flex: 1;
-    grid-template-rows: 32px 12px 6px;
+    grid-template-rows: 24px 12px;
     align-content: center;
     justify-items: center;
     row-gap: var(--ob-space-1);
@@ -488,10 +493,12 @@
   }
 
   :root[data-surface="console"] .ob-bottomnav-item[aria-current="page"]::after {
+    position: absolute;
+    top: calc(4px - var(--ob-space-2) - 1px);
+    left: 50%;
     width: var(--ob-marker-size);
     height: var(--ob-marker-size);
-    align-self: center;
-    justify-self: center;
+    transform: translateX(-50%);
     background: var(--ob-color-brand);
     content: "";
   }
