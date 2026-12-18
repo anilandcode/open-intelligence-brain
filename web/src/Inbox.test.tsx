@@ -97,6 +97,31 @@ describe("review inbox", () => {
     expect(relationPanel.compareDocumentPosition(relationWording) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 
+  it("keeps proposal details and exact evidence in keyboard-reachable regions", () => {
+    renderInbox({});
+    const details = screen.getByRole("region", { name: "Proposal details" });
+    const evidence = screen.getByRole("region", { name: "Exact evidence" });
+    expect(details).toHaveAttribute("tabindex", "0");
+    expect(details.parentElement).toContainElement(evidence);
+    expect(evidence).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve wording/ })).toBeInTheDocument();
+  });
+
+  it("does not use review shortcuts while typing in a proposal field", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Proposed wording" }), { key: "j" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+  });
+
+  it("keeps arrow keys available for scrolling focused review regions", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.keyDown(screen.getByRole("region", { name: "Proposal details" }), { key: "ArrowDown" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+  });
+
   it("sends the reviewer's people, companies and projects with the approval", async () => {
     const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
     const suggested: Proposal = { ...proposal("p7", "s7", "Renewals", "Dana Lee owns the Acme renewal."), entities: [{ name: "Dana Lee", kind: "person" }, { name: "Renewals", kind: "topic" }] };

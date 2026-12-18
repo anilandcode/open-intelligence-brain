@@ -412,10 +412,14 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
       if (sourceDialogProposal) {
         return;
       }
-      if ((event.target as HTMLElement)?.closest?.("dialog[open]")) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("dialog[open]")) {
         return;
       }
-      if (["INPUT", "TEXTAREA", "SELECT"].includes((event.target as HTMLElement)?.tagName)) {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "")) {
+        return;
+      }
+      if (target?.matches?.(".ob-review-scroll, .ob-evidence-panel") && ["ArrowDown", "ArrowUp"].includes(event.key)) {
         return;
       }
       if (event.key === "j" || event.key === "ArrowDown") {
@@ -592,7 +596,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
         </div>
       </aside>
       <ReviewEditor key={selected.id} proposal={selected} onChanged={onChanged} onNotice={onNotice} onError={onError} onOpenEvidence={setSourceDialogProposal} sourceTriggerRef={sourceTriggerRef} desktopPager={desktopPager}/>
-      {sourceDialogProposal && <SourceEvidenceDialog key={sourceDialogProposal.id} proposal={sourceDialogProposal} onClose={() => setSourceDialogProposal(null)} sourceTriggerRef={sourceTriggerRef}/>}
+      {sourceDialogProposal && <SourceEvidenceDialog key={`source-evidence-${sourceDialogProposal.id}`} proposal={sourceDialogProposal} onClose={() => setSourceDialogProposal(null)} sourceTriggerRef={sourceTriggerRef}/>}
       </div>
     </section>
   );
@@ -667,6 +671,8 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
           {typeof proposal.confidence === "number" && <span className="ob-review-kicker__badge">{Math.round(proposal.confidence * 100)}% confident</span>}
           {desktopPager}
         </header>
+        <div className="ob-review-body">
+        <div className="ob-review-scroll" role="region" aria-label="Proposal details" tabIndex={0}>
         {(proposal.conflict_with_id || target !== null) && (
           <div className="ob-review-panels">
             {proposal.conflict_with_id && (
@@ -704,19 +710,6 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
             minLength={3}
           />
         </div>
-        <aside className="ob-evidence-panel">
-          <div className="ob-evidence-heading"><h2>Exact evidence</h2><Fingerprint size={17} aria-hidden="true"/></div>
-          <div className="ob-evidence-source">
-            <button ref={sourceTriggerRef} type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenEvidence(proposal)}>
-              <FileText size={15} aria-hidden="true"/>
-              <span>{proposal.source_title}</span>
-              <ArrowUpRight size={16} aria-hidden="true"/>
-            </button>
-          </div>
-          <blockquote>{proposal.source_excerpt}</blockquote>
-          <div className="ob-evidence-meta"><ShieldCheck size={15} aria-hidden="true"/>Original preserved · {timeAgo(proposal.created_at)}</div>
-          {proposal.summary && <p className="ob-evidence-summary">{proposal.summary}</p>}
-        </aside>
         <div className="ob-review-fields">
           <div className="ob-review-field">
             <label className="ob-field-label" htmlFor={`rationale-${proposal.id}`}>Why we believe this</label>
@@ -807,6 +800,21 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
               <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => { setRejectMode(false); setRejectReason(""); }}>Cancel</button>
             </div>
           )}
+        </div>
+        </div>
+        <aside className="ob-evidence-panel" role="region" aria-labelledby={`evidence-heading-${proposal.id}`} tabIndex={0}>
+          <div className="ob-evidence-heading"><h2 id={`evidence-heading-${proposal.id}`}>Exact evidence</h2><Fingerprint size={17} aria-hidden="true"/></div>
+          <div className="ob-evidence-source">
+            <button ref={sourceTriggerRef} type="button" aria-label={`Open source ${proposal.source_title}`} onClick={() => onOpenEvidence(proposal)}>
+              <FileText size={15} aria-hidden="true"/>
+              <span>{proposal.source_title}</span>
+              <ArrowUpRight size={16} aria-hidden="true"/>
+            </button>
+          </div>
+          <blockquote>{proposal.source_excerpt}</blockquote>
+          <div className="ob-evidence-meta"><ShieldCheck size={15} aria-hidden="true"/>Original preserved · {timeAgo(proposal.created_at)}</div>
+          {proposal.summary && <p className="ob-evidence-summary">{proposal.summary}</p>}
+        </aside>
         </div>
         <footer className="ob-review-actions">
           <p><ShieldCheck size={15} aria-hidden="true"/>Approval creates an immutable first revision.</p>
