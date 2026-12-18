@@ -21,6 +21,17 @@ const overview = {
   },
 };
 const integrity = { stale_count: 0, conflict_count: 0, issues: [] };
+const gardening = {
+  generated_at: "2026-01-02T00:00:00Z",
+  due_for_review: [],
+  expired: [],
+  source_changed: [],
+  conflicts: [],
+  duplicates: [],
+  unused: [],
+  counts: { due_for_review: 0, expired: 0, source_changed: 0, conflicts: 0, duplicates: 0, unused: 0 },
+  total: 0,
+};
 const source = { id: "src_1", title: "Interview", kind: "interview", sensitivity: "private", content: "A sufficiently long source note for this fixture.", created_at: new Date().toISOString(), proposal_count: 1, current_version: 1, content_hash: "a".repeat(64) };
 const proposal = { id: "prop_1", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Approved context makes generated work more distinctive.", rationale: "Candidate extracted from source.", source_excerpt: "Approved context makes generated work more distinctive.", status: "proposed", critic_notes: "", summary: "Candidate extracted from source.", tags: '["context"]', created_at: new Date().toISOString() };
 const knowledge = { id: "know_1", proposal_id: "prop_0", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Proprietary context improves generated work.", rationale: "Grounded in experience.", source_excerpt: "Proprietary context improves generated work.", status: "canonical", version: 1, approved_at: new Date().toISOString(), revision_count: 1, stale: false, conflict_ids: [] };
@@ -101,6 +112,7 @@ describe("App", () => {
       if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/integrity")) return mockJson(integrity);
+      if (url.endsWith("/api/v1/gardening")) return mockJson(gardening);
       if (url.includes("/sources")) return mockJson([source]);
       if (url.includes("/proposals")) return mockJson([proposal]);
       if (url.includes("/knowledge/know_1/revisions")) return mockJson([revision]);

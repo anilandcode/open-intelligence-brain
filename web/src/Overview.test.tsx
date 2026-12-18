@@ -1,7 +1,7 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { Knowledge, Overview, Proposal, Source } from "./api";
+import type { Gardening, Integrity, Knowledge, Overview, Proposal, Source } from "./api";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { OverviewView } from "./LivePages";
@@ -63,9 +63,30 @@ function knowledge(id: string, statement: string): Knowledge {
   };
 }
 
+function gardeningReport(total: number): Gardening {
+  return {
+    generated_at: "2026-12-01T12:00:00Z",
+    due_for_review: [],
+    expired: [],
+    source_changed: [],
+    conflicts: [],
+    duplicates: [],
+    unused: [],
+    counts: {
+      due_for_review: 0,
+      expired: 0,
+      source_changed: 0,
+      conflicts: 0,
+      duplicates: 0,
+      unused: 0,
+    },
+    total,
+  };
+}
+
 type HomeProps = Parameters<typeof OverviewView>[0];
 
-function renderHome(overrides: Partial<HomeProps> = {}) {
+function renderHome(overrides: Partial<HomeProps> = {}, client = createDemoClient()) {
   const props: HomeProps = {
     overview,
     proposals: [],
@@ -78,7 +99,7 @@ function renderHome(overrides: Partial<HomeProps> = {}) {
     ...overrides,
   };
   render(
-    <BrainClientContext.Provider value={createDemoClient()}>
+    <BrainClientContext.Provider value={client}>
       <OverviewView {...props}/>
     </BrainClientContext.Provider>,
   );
@@ -94,6 +115,34 @@ describe("Home overview", () => {
   it("pluralizes fact and source counts", () => {
     renderHome({ overview: { ...overview, canonical: 2, sources: 3, pending_reviews: 0 } });
     expect(screen.getByLabelText("Workspace statistics")).toHaveTextContent(/2 approved facts · 3 sources · 0 to review/);
+  });
+
+  it("shows the gardening report total as the attention count", async () => {
+    const client = createDemoClient();
+    vi.spyOn(client, "gardening").mockResolvedValue(gardeningReport(3));
+    renderHome({}, client);
+
+    expect(await screen.findByRole("button", { name: /3 need attention/ })).toBeInTheDocument();
+    expect(client.gardening).toHaveBeenCalledOnce();
+  });
+
+  it("ignores integrity counts when the gardening total is zero", async () => {
+    const client = createDemoClient();
+    vi.spyOn(client, "gardening").mockResolvedValue(gardeningReport(0));
+    const integrity: Integrity = { stale_count: 5, conflict_count: 4, issues: [] };
+    renderHome({ integrity }, client);
+
+    await waitFor(() => expect(client.gardening).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button", { name: /need attention/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the attention button hidden when gardening fails", async () => {
+    const client = createDemoClient();
+    vi.spyOn(client, "gardening").mockRejectedValue(new Error("Gardening unavailable"));
+    renderHome({}, client);
+
+    await waitFor(() => expect(client.gardening).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button", { name: /need attention/ })).not.toBeInTheDocument();
   });
 
   it("switches activity tabs with arrow, Home and End keys", async () => {
@@ -138,6 +187,8 @@ describe("Home overview", () => {
     const currentRow = screen.getByRole("button", { name: "Open source: Interview" });
     expect(within(pendingRow).getByText("2 to review")).toBeInTheDocument();
     expect(within(currentRow).getByText("Up to date")).toBeInTheDocument();
+    expect(pendingRow).toHaveAccessibleDescription("2 to review");
+    expect(currentRow).toHaveAccessibleDescription("Up to date");
     await user.click(pendingRow);
     expect(onNavigate).toHaveBeenCalledWith("sources", "source-1");
   });

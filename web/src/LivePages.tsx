@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
@@ -116,15 +116,17 @@ function homeKindLabel(kind: string) {
 type HomeActivityTab = "sources" | "approved";
 
 export function OverviewView({
-  overview, proposals, knowledge, sources, integrity, onNavigate, onAsk,
+  overview, proposals, knowledge, sources, onNavigate, onAsk,
 }: {
   overview: Overview; proposals: Proposal[]; knowledge: Knowledge[]; sources: Source[]; integrity: Integrity | null;
   onNavigate: (view: View, record?: string) => void; onAsk: (question: string) => void; onCapture: () => void;
 }) {
+  const client = useBrainClient();
   const [question, setQuestion] = useState("");
   const [activeTab, setActiveTab] = useState<HomeActivityTab>("sources");
+  const [gardening, setGardening] = useState<Gardening | null>(null);
   const tabRefs = useRef<Record<HomeActivityTab, HTMLButtonElement | null>>({ sources: null, approved: null });
-  const attentionCount = (integrity?.stale_count ?? 0) + (integrity?.conflict_count ?? 0);
+  const attentionCount = gardening?.total ?? 0;
   const sourceReviewCounts = useMemo(() => {
     const counts = new Map<string, number>();
     proposals.forEach((proposal) => counts.set(proposal.source_id, (counts.get(proposal.source_id) ?? 0) + 1));
@@ -133,6 +135,14 @@ export function OverviewView({
   const recentSources = useMemo(() => [...sources]
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     .slice(0, 5), [sources]);
+
+  useEffect(() => {
+    let live = true;
+    client.gardening()
+      .then((value) => { if (live) setGardening(Array.isArray(value?.due_for_review) ? value : null); })
+      .catch(() => { if (live) setGardening(null); });
+    return () => { live = false; };
+  }, [client]);
 
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
     const currentIndex = activeTab === "sources" ? 0 : 1;
@@ -224,15 +234,16 @@ export function OverviewView({
             <div className="ob-home-rows">
               {recentSources.map((source) => {
                 const reviewCount = sourceReviewCounts.get(source.id) ?? 0;
+                const statusId = `home-source-status-${source.id}`;
                 return (
-                  <button key={source.id} className="ob-home-row ob-home-source-row" type="button" aria-label={`Open source: ${source.title}`} onClick={() => onNavigate("sources", source.id)}>
+                  <button key={source.id} className="ob-home-row ob-home-source-row" type="button" aria-label={`Open source: ${source.title}`} aria-describedby={statusId} onClick={() => onNavigate("sources", source.id)}>
                     <span className="ob-home-source-icon">{sourceKindIcon(source.kind)}</span>
                     <span className="ob-home-source-main">
                       <strong className="ob-home-row-title" title={source.title}>{source.title}</strong>
                       <span className="ob-home-source-meta">
                         <span className="ob-home-source-kind">{homeKindLabel(source.kind)}</span>
                         <span className="ob-home-source-meta-divider" aria-hidden="true">·</span>
-                        <span className={reviewCount > 0 ? "ob-home-review-status ob-home-review-status--pending" : "ob-home-review-status"}>
+                        <span id={statusId} className={reviewCount > 0 ? "ob-home-review-status ob-home-review-status--pending" : "ob-home-review-status"}>
                           {reviewCount > 0 ? <><CircleDashed size={15} aria-hidden="true"/>{reviewCount} to review</> : <><CircleCheck size={15} aria-hidden="true"/>Up to date</>}
                         </span>
                       </span>
@@ -270,7 +281,7 @@ export function OverviewView({
         </div>
       </section>
 
-      <div id="gardening"><GardeningPanel/></div>
+      <div id="gardening"><GardeningPanel report={gardening}/></div>
     </div>
   );
 }
