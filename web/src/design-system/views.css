@@ -95,7 +95,7 @@
   font-weight: 500;
 }
 
-:root[data-surface="console"] .app-shell #main-content :is(.panel-card, .studio-card, .source-card, .answer-card, .hero-card, .pipeline-card, .preview-panel, .connection-row, .timeline-card, .coverage-card, .integrity-card, .memory-card, .metric-item, .insight-lead, .pack-panel, .chat-import-panel, .chat-import-result, .transfer-panel, .transfer-preview) {
+:root[data-surface="console"] .app-shell #main-content :is(.panel-card, .studio-card, .source-card, .answer-card, .hero-card, .pipeline-card, .preview-panel, .connection-row, .timeline-card, .coverage-card, .integrity-card, .memory-card, .metric-item, .pack-panel, .chat-import-panel, .chat-import-result, .transfer-panel, .transfer-preview) {
   border: 1px solid var(--ob-color-line);
   border-radius: var(--ob-radius-md);
   background: var(--ob-color-surface);
