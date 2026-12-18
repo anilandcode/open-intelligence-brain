@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.0 — Redesigned console
+
+- **Design system and navigation**: Introduced the shared console design system, top and bottom navigation, and the three-column Review experience (#29).
+- **Home**: Rebuilt the Home page around Ask, recent activity, and the Gardening panel (#30).
+- **Graph**: Added the two-sided map, accessible Outline, and source facts panel (#31).
+
 ## 2.6.0 — Simpler console and readable Brain graph
 
 - **Console navigation and Home**: A seven-item primary sidebar with a collapsible More group; Home brings Ask your Brain and recent sources together.
