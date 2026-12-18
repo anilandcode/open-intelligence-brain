@@ -7,15 +7,13 @@ test.describe("Open Intelligence Brain E2E Suite", () => {
 
   test("loads the Overview dashboard with Today items and navigation", async ({ page }) => {
     await expect(page).toHaveTitle(/Open Brain/i);
-    await expect(page.locator("h1")).toContainText(/Overview/i);
+    await expect(page.locator("h1")).toContainText(/Personal Brain/i);
 
     // Verify Today section with actionable review counters
     await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
     await expect(page.getByRole("button", { name: /suggestions to review/i })).toBeVisible();
 
-    // Verify Workspace summary metrics
-    await expect(page.getByText(/Approved knowledge/i).first()).toBeVisible();
-    await expect(page.getByText(/Waiting for review/i).first()).toBeVisible();
+    await expect(page.getByText(/approved facts? · \d+ sources? · \d+ to review/i)).toBeVisible();
   });
 
   test("Inbox review flow: inspect candidate proposals and batch governance", async ({ page }) => {

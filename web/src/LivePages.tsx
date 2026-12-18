@@ -1,6 +1,6 @@
 import { EvidenceCitation } from "./Evidence";
-import { FormEvent, ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ArrowRight, ArrowUpDown, ArrowUpRight, BookOpen, Brain, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
@@ -12,9 +12,9 @@ import { TodayPanel, UnansweredPanel } from "./Today";
 import { Detail } from "./Detail";
 import type { View } from "./routes";
 import { Button } from "@/components/arc/button/button";
-import { MetricCard } from "@/components/arc/metric-card/metric-card";
 import { Badge } from "@/components/arc/badge/badge";
 import { plainText } from "./text";
+import { BrandMark } from "./shell/BrandMark";
 
 type BrainSort = "recent" | "revisions" | "attention" | "alpha";
 
@@ -95,133 +95,182 @@ export function LoadingState() {
   );
 }
 
+function sourceKindIcon(kind: string): ReactNode {
+  switch (kind.trim().toLowerCase()) {
+    case "note": return <FileText size={18} aria-hidden="true"/>;
+    case "interview": return <AudioLines size={18} aria-hidden="true"/>;
+    case "calendar": return <CalendarDays size={18} aria-hidden="true"/>;
+    case "document":
+    case "file":
+    case "pdf": return <BookOpen size={18} aria-hidden="true"/>;
+    case "chat":
+    case "conversation": return <MessageSquareText size={18} aria-hidden="true"/>;
+    default: return <FileText size={18} aria-hidden="true"/>;
+  }
+}
+
+function homeKindLabel(kind: string) {
+  return kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : kind;
+}
+
+type HomeActivityTab = "sources" | "approved";
+
 export function OverviewView({
-  overview, proposals, knowledge, sources, integrity, onNavigate, onAsk, onCapture,
+  overview, proposals, knowledge, sources, integrity, onNavigate, onAsk,
 }: {
   overview: Overview; proposals: Proposal[]; knowledge: Knowledge[]; sources: Source[]; integrity: Integrity | null;
   onNavigate: (view: View, record?: string) => void; onAsk: (question: string) => void; onCapture: () => void;
 }) {
   const [question, setQuestion] = useState("");
+  const [activeTab, setActiveTab] = useState<HomeActivityTab>("sources");
+  const tabRefs = useRef<Record<HomeActivityTab, HTMLButtonElement | null>>({ sources: null, approved: null });
   const attentionCount = (integrity?.stale_count ?? 0) + (integrity?.conflict_count ?? 0);
+  const sourceReviewCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    proposals.forEach((proposal) => counts.set(proposal.source_id, (counts.get(proposal.source_id) ?? 0) + 1));
+    return counts;
+  }, [proposals]);
+  const recentSources = useMemo(() => [...sources]
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 5), [sources]);
+
+  function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const currentIndex = activeTab === "sources" ? 0 : 1;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % 2;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex + 1) % 2;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab: HomeActivityTab = nextIndex === 0 ? "sources" : "approved";
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  }
+
   return (
-    <div className="overview-layout">
-      <section className="workspace-ask-card panel-card">
-        <h2>Ask your Brain</h2>
-        <form className="workspace-ask-form" onSubmit={(event) => { event.preventDefault(); if (question.trim()) onAsk(question.trim()); }}>
-          <label className="sr-only" htmlFor="home-question">Ask a question about anything you've saved</label>
-          <input
-            id="home-question"
-            type="text"
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Ask a question about anything you've saved…"
-          />
-          <Button type="submit" disabled={!question.trim()}>Ask</Button>
-        </form>
-        <div className="workspace-ask-actions">
-          <Button variant="secondary" onClick={() => proposals.length ? onNavigate("inbox") : onCapture()}>
-            {proposals.length ? `Review ${proposals.length} proposals` : "Capture a source"}
-          </Button>
-          <Button variant="ghost" onClick={() => onNavigate("import")}>Import chats</Button>
-        </div>
+    <div className="ob-home">
+      <section className="ob-home-hero">
+        <p className="ob-home-kicker"><Lock size={15} aria-hidden="true"/>Workspace</p>
+        <h1>Personal Brain</h1>
+        <p className="ob-home-stats" aria-label="Workspace statistics">
+          <span><strong>{overview.canonical}</strong> approved {overview.canonical === 1 ? "fact" : "facts"}</span>
+          <span aria-hidden="true">{" · "}</span>
+          <span><strong>{overview.sources}</strong> {overview.sources === 1 ? "source" : "sources"}</span>
+          <span aria-hidden="true">{" · "}</span>
+          <span><strong>{overview.pending_reviews}</strong> to review</span>
+          {attentionCount > 0 && (
+            <button type="button" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              · <strong>{attentionCount}</strong> need attention
+            </button>
+          )}
+        </p>
       </section>
-      <section className="panel-card recent-sources">
-        <div className="card-heading">
-          <div><span className="section-kicker">Library</span><h2>Recent sources</h2></div>
-          <Button variant="ghost" size="sm" onClick={() => onNavigate("sources")}>View sources <ArrowRight size={15} /></Button>
-        </div>
-        {sources.length ? (
-          <div className="recent-source-list">
-            {[...sources]
-              .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-              .slice(0, 5)
-              .map((source) => (
-                <button key={source.id} type="button" onClick={() => onNavigate("sources", source.id)} aria-label={`Open source: ${source.title}`}>
-                  <strong title={source.title}>{source.title}</strong>
-                  <span className="type-chip">{source.kind}</span>
-                  <time dateTime={source.created_at}>{timeAgo(source.created_at)}</time>
-                </button>
-              ))}
-          </div>
-        ) : <EmptyState icon={<Archive />} title="No sources yet">Captured originals will appear here.</EmptyState>}
-      </section>
-      <TodayPanel onNavigate={onNavigate} />
-      <section className="metric-strip" aria-label="Workspace summary">
-        <MetricCard label="Approved knowledge" value={overview.canonical} context="Ready to reuse" />
-        <MetricCard label="Waiting for review" value={overview.pending_reviews} context="Human approval required" />
-        <MetricCard label="Source material" value={overview.sources} context="Originals preserved" />
-        <MetricCard label="Integrity signals" value={attentionCount} context={integrity ? attentionCount ? "Needs attention" : "No issues found" : "Status unavailable"} />
-      </section>
-      <section className="work-grid">
-        <div className="panel-card queue-preview">
-          <div className="card-heading"><div><span className="section-kicker">Needs judgement</span><h2>Review queue</h2><p className="section-sub">Nothing enters the canon until a person approves the exact wording.</p></div><Button variant="ghost" size="sm" onClick={() => onNavigate("inbox")}>Open inbox <ArrowRight size={15} /></Button></div>
-          {proposals.length ? (
-            <div className="overview-table-scroll">
-              <table className="overview-table">
-                <thead>
-                  <tr>
-                    <th scope="col" className="num">#</th>
-                    <th scope="col">Proposed statement</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Source</th>
-                    <th scope="col" className="num">Added</th>
-                    <th scope="col"><span className="sr-only">Action</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {proposals.slice(0, 4).map((proposal, index) => (
-                    <tr key={proposal.id}>
-                      <td className="num overview-table-index">{String(index + 1).padStart(2, "0")}</td>
-                      <td className="overview-table-statement" title={plainText(proposal.statement)}>{plainText(proposal.statement)}</td>
-                      <td><span className="type-chip">{proposal.type}</span></td>
-                      <td className="overview-table-source" title={proposal.source_title}>{proposal.source_title}</td>
-                      <td className="num overview-table-age">{timeAgo(proposal.created_at)}</td>
-                      <td className="num">
-                        <Button variant="ghost" size="sm" onClick={() => onNavigate("inbox")} aria-label={`Review proposal: ${plainText(proposal.statement)}`}>Review<ArrowRight size={14} /></Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : <EmptyState icon={<Check />} title="Inbox clear">New extractions will appear here when you capture another source.</EmptyState>}
+
+      <form className="ob-home-ask" onSubmit={(event) => { event.preventDefault(); if (question.trim()) onAsk(question.trim()); }}>
+        <BrandMark/>
+        <label className="sr-only" htmlFor="home-question">Ask a question about anything you've saved</label>
+        <input
+          id="home-question"
+          type="text"
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          placeholder="Ask a question about anything you've saved…"
+        />
+        <button className="ob-home-ask-submit" type="submit" disabled={!question.trim()}>
+          Ask<ArrowUp size={17} aria-hidden="true"/>
+        </button>
+      </form>
+
+      <TodayPanel onNavigate={onNavigate}/>
+
+      <section className="ob-home-activity" aria-labelledby="home-activity-heading">
+        <div className="ob-home-activity-heading">
+          <h2 id="home-activity-heading">Recent activity</h2>
+          <button className="ob-home-review-link" type="button" onClick={() => onNavigate("inbox")}>
+            <Inbox size={17} aria-hidden="true"/>
+            Review queue
+            {proposals.length > 0 && <span className="ob-home-count">{proposals.length}</span>}
+          </button>
         </div>
 
-        <div className="panel-card recent-preview">
-          <div className="card-heading"><div><span className="section-kicker">Current canon</span><h2>Recently approved</h2><p className="section-sub">The positions your team and agents can safely reuse today.</p></div><Button variant="ghost" size="sm" onClick={() => onNavigate("brain")}>View Brain <ArrowRight size={15} /></Button></div>
-          {knowledge.length ? (
-            <div className="overview-table-scroll">
-              <table className="overview-table overview-table--canon">
-                <thead>
-                  <tr>
-                    <th scope="col">Approved statement</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Ver</th>
-                    <th scope="col" className="num">Approved</th>
-                    <th scope="col"><span className="sr-only">State</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {knowledge.slice(0, 4).map((item) => (
-                    <tr key={item.id}>
-                      <td className="overview-table-statement" title={plainText(item.statement)}>{plainText(item.statement)}</td>
-                      <td><span className="type-chip">{item.type}</span></td>
-                      <td><span className="version-chip">v{item.version}</span></td>
-                      <td className="num overview-table-age">{timeAgo(item.approved_at)}</td>
-                      <td className="num">
-                        {needsAttention(item)
-                          ? <TriangleAlert size={16} className="attention-icon" aria-label="Needs attention" />
-                          : <CheckCircle2 size={16} className="verified-icon" aria-label="Verified" />}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <div className="ob-home-tabs" role="tablist" aria-label="Recent activity">
+          <button
+            ref={(node) => { tabRefs.current.sources = node; }}
+            id="home-tab-sources"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "sources"}
+            aria-controls="home-panel-sources"
+            tabIndex={activeTab === "sources" ? 0 : -1}
+            onClick={() => setActiveTab("sources")}
+            onKeyDown={handleTabKeyDown}
+          >Sources</button>
+          <button
+            ref={(node) => { tabRefs.current.approved = node; }}
+            id="home-tab-approved"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "approved"}
+            aria-controls="home-panel-approved"
+            tabIndex={activeTab === "approved" ? 0 : -1}
+            onClick={() => setActiveTab("approved")}
+            onKeyDown={handleTabKeyDown}
+          >Recently approved</button>
+        </div>
+
+        <div id="home-panel-sources" className="ob-home-tabpanel" role="tabpanel" aria-labelledby="home-tab-sources" tabIndex={0} hidden={activeTab !== "sources"}>
+          {sources.length > 0 ? (
+            <div className="ob-home-rows">
+              {recentSources.map((source) => {
+                const reviewCount = sourceReviewCounts.get(source.id) ?? 0;
+                return (
+                  <button key={source.id} className="ob-home-row ob-home-source-row" type="button" aria-label={`Open source: ${source.title}`} onClick={() => onNavigate("sources", source.id)}>
+                    <span className="ob-home-source-icon">{sourceKindIcon(source.kind)}</span>
+                    <span className="ob-home-source-main">
+                      <strong className="ob-home-row-title" title={source.title}>{source.title}</strong>
+                      <span className="ob-home-source-meta">
+                        <span className="ob-home-source-kind">{homeKindLabel(source.kind)}</span>
+                        <span className="ob-home-source-meta-divider" aria-hidden="true">·</span>
+                        <span className={reviewCount > 0 ? "ob-home-review-status ob-home-review-status--pending" : "ob-home-review-status"}>
+                          {reviewCount > 0 ? <><CircleDashed size={15} aria-hidden="true"/>{reviewCount} to review</> : <><CircleCheck size={15} aria-hidden="true"/>Up to date</>}
+                        </span>
+                      </span>
+                    </span>
+                    <time className="ob-home-row-time" dateTime={source.created_at}>{timeAgo(source.created_at)}</time>
+                    <ChevronRight className="ob-home-row-chevron" size={17} aria-hidden="true"/>
+                  </button>
+                );
+              })}
+            </div>
+          ) : <EmptyState icon={<Archive />} title="No sources yet">Captured originals will appear here.</EmptyState>}
+          <button className="ob-home-footer-link" type="button" onClick={() => onNavigate("sources")}>All sources <ArrowRight size={16} aria-hidden="true"/></button>
+        </div>
+
+        <div id="home-panel-approved" className="ob-home-tabpanel" role="tabpanel" aria-labelledby="home-tab-approved" tabIndex={0} hidden={activeTab !== "approved"}>
+          {knowledge.length > 0 ? (
+            <div className="ob-home-rows">
+              {knowledge.slice(0, 5).map((item) => (
+                <button key={item.id} className="ob-home-row ob-home-approved-row" type="button" onClick={() => onNavigate("brain", item.id)}>
+                  <span className="ob-home-approved-main">
+                    <strong className="ob-home-row-title" title={plainText(item.statement)}>{plainText(item.statement)}</strong>
+                    <span className="ob-home-approved-mobile-meta">{homeKindLabel(item.type)} · v{item.version} · {timeAgo(item.approved_at)}</span>
+                  </span>
+                  <span className="ob-home-approved-kind">{homeKindLabel(item.type)}</span>
+                  <span className="ob-home-approved-version">v{item.version}</span>
+                  <time className="ob-home-row-time" dateTime={item.approved_at}>{timeAgo(item.approved_at)}</time>
+                  {needsAttention(item)
+                    ? <TriangleAlert className="ob-home-row-state ob-home-row-state--attention" size={17} aria-label="Needs attention"/>
+                    : <CheckCircle2 className="ob-home-row-state" size={17} aria-label="Verified"/>}
+                </button>
+              ))}
             </div>
           ) : <EmptyState icon={<BookOpen />} title="No canonical knowledge">Approve a proposal to begin building the Brain.</EmptyState>}
+          <button className="ob-home-footer-link" type="button" onClick={() => onNavigate("brain")}>All knowledge <ArrowRight size={16} aria-hidden="true"/></button>
         </div>
       </section>
-      <div id="gardening"><GardeningPanel /></div>
+
+      <div id="gardening"><GardeningPanel/></div>
     </div>
   );
 }

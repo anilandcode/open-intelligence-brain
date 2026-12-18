@@ -131,7 +131,7 @@ describe("App", () => {
   it("loads the dashboard and navigates to approved knowledge", async () => {
     const user = userEvent.setup();
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Personal Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Brain" }));
     expect(screen.getByRole("heading", { name: "Your Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
@@ -143,7 +143,7 @@ describe("App", () => {
     window.history.replaceState(null, "", "#claim=single-use-local-code");
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Personal Brain" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("local-claim-owner-token");
     expect(window.location.hash).not.toContain("claim");
     expect(fetch).toHaveBeenCalledWith(
@@ -172,7 +172,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Team" })).toBeInTheDocument();
     expect(screen.getByText("Settings for team are not connected in this UI phase.")).toBeInTheDocument();
     await user.click(within(navigation).getByRole("button", { name: "Back" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Personal Brain" })).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -190,7 +190,7 @@ describe("App", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Recent sources");
+    await screen.findByRole("heading", { name: "Recent activity" });
     const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
     const labels = Array.from(navigation.querySelectorAll(".ob-nav-link"))
       .map((button) => button.querySelector("span")?.textContent);
@@ -214,7 +214,7 @@ describe("App", () => {
   it("navigates from Home and submits the seeded question once", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Recent sources");
+    await screen.findByRole("heading", { name: "Recent activity" });
     const question = "Which decision was approved last week?";
     const questionInput = screen.getByPlaceholderText("Ask a question about anything you've saved…");
     await user.type(questionInput, question);
@@ -342,7 +342,7 @@ describe("App", () => {
     // The page must not disclose the workspace it is guarding, so nothing is
     // requested and none of the workspace's own copy is on screen.
     expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByRole("heading", { name: "Home" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Personal Brain" })).toBeNull();
     expect(screen.queryByText("Personal Brain")).toBeNull();
 
     // A presented token is what lets the workspace load.
@@ -350,7 +350,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Welcome to your Brain." })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Access token"), "test-token");
     await user.click(screen.getByRole("button", { name: "Open the Brain" }));
-    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Personal Brain" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
   });
 

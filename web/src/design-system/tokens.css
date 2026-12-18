@@ -30,6 +30,7 @@
   --ob-text-lg: 19px;
   --ob-text-xl: 23px;
   --ob-text-2xl: 30px;
+  --ob-text-display: 44px;
   --ob-weight-regular: 400;
   --ob-weight-medium: 500;
 
@@ -129,6 +130,8 @@
   --ob-color-scrim: #00000099;
   --ob-shadow-card: 0 6px 24px #0002;
   --ob-shadow-pop: 0 16px 40px #0008, 0 2px 8px #0005;
+
+  --ob-text-display: 44px;
 
   --canvas: var(--ob-color-canvas);
   --surface: var(--ob-color-surface);
