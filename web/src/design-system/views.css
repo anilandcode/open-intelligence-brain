@@ -1,0 +1,899 @@
+:root[data-surface="console"] .app-shell {
+  --surface-base: var(--ob-color-canvas);
+  --surface-card: var(--ob-color-surface);
+  --surface-raised: var(--ob-color-surface);
+  --surface-hover: var(--ob-color-surface-sunken);
+  --surface-muted: var(--ob-color-surface-sunken);
+  --surface-sunken: var(--ob-color-surface-sunken);
+  --surface-skeleton: var(--ob-color-surface-sunken);
+  --surface-border: var(--ob-color-line);
+  --surface-border-soft: var(--ob-color-line);
+  --surface-border-strong: var(--ob-color-line-strong);
+  --pill-bg: var(--ob-color-surface-sunken);
+  --pill-bg-active: var(--ob-color-accent-soft);
+  --pill-border: var(--ob-color-line);
+  --pill-border-active: var(--ob-color-line-strong);
+  --muted: var(--ob-color-muted);
+  --muted-soft: var(--ob-color-muted);
+  --fg-muted: var(--ob-color-muted);
+  --fg-subtle: var(--ob-color-muted);
+  --fg-faint: var(--ob-color-muted);
+  --green: var(--ob-color-success);
+  --green-soft: var(--ob-color-success-soft);
+  --success: var(--ob-color-success);
+  --success-soft: var(--ob-color-success-soft);
+  --amber: var(--ob-color-warning);
+  --amber-soft: var(--ob-color-warning-soft);
+  --amber-ink: var(--ob-color-warning);
+  --red: var(--ob-color-danger);
+  --danger: var(--ob-color-danger);
+  --danger-soft: var(--ob-color-danger-soft);
+  --blue: var(--ob-color-focus);
+  --blue-soft: var(--ob-color-accent-soft);
+  --violet: var(--ob-color-muted);
+  --violet-soft: var(--ob-color-surface-sunken);
+  --focus-ring: var(--ob-color-focus);
+  --control-on: var(--ob-color-accent-fill);
+  --control-glyph: var(--ob-color-on-accent);
+  --control-track: var(--ob-color-line-strong);
+  --control-track-hover: var(--ob-color-muted);
+  --control-thumb: var(--ob-color-surface);
+  --control-thumb-on: var(--ob-color-on-accent);
+  --control-fill: var(--ob-color-accent-fill);
+  --shadow-resting: var(--ob-shadow-card);
+  --shadow-raised: var(--ob-shadow-pop);
+  --shadow-floating: var(--ob-shadow-pop);
+  --shadow-sm: var(--ob-shadow-card);
+  --shadow-md: var(--ob-shadow-card);
+  --shadow-lg: var(--ob-shadow-pop);
+  --chart-1: var(--ob-color-accent);
+  --chart-2: var(--ob-color-success);
+  --chart-3: var(--ob-color-warning);
+  --chart-4: var(--ob-color-focus);
+  --chart-5: var(--ob-color-muted);
+  --arc-gradient-from: var(--ob-color-surface-sunken);
+  --arc-gradient-to: var(--ob-color-surface);
+  --arc-gradient: linear-gradient(100deg, var(--ob-color-surface-sunken), var(--ob-color-surface));
+  --arc-gradient-soft: linear-gradient(135deg, var(--ob-color-surface-sunken), var(--ob-color-surface));
+  --arc-gradient-line: linear-gradient(100deg, var(--ob-color-line-strong), var(--ob-color-line));
+  --arc-gradient-ink: linear-gradient(100deg, var(--ob-color-ink), var(--ob-color-text));
+  --arc-gradient-foreground: var(--ob-color-ink);
+  --radius-control: var(--ob-radius-pill);
+  --radius-panel: var(--ob-radius-lg);
+  --radius-surface: var(--ob-radius-lg);
+  --radius-card: var(--ob-radius-md);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.ob-page-heading h1, .page-heading h1, .preview-page > h1) {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: clamp(32px, 3vw, 40px);
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.section-kicker, .eyebrow, .field-heading, .brain-list-heading, .ob-evidence-heading) {
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-mono);
+  font-size: 11px;
+  font-weight: var(--ob-weight-regular);
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.section-sub, .panel-intro, .field-help, .preview-footnote, .muted-line, .studio-meta, .connection-meta, .pack-note) {
+  color: var(--ob-color-muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(h1, h2, h3, h4) {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-weight: 500;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.panel-card, .studio-card, .source-card, .answer-card, .hero-card, .pipeline-card, .preview-panel, .connection-row, .timeline-card, .coverage-card, .integrity-card, .memory-card, .metric-item, .insight-lead, .pack-panel, .chat-import-panel, .chat-import-result, .transfer-panel, .transfer-preview) {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.metric-strip, .studio-grid, .source-grid, .intent-grid, .request-metrics, .insight-kpis, .analytics-grid, .work-grid) {
+  gap: var(--ob-tray-gap);
+  padding: var(--ob-tray-gap);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.preview-panel, .panel-card) > .card-heading,
+:root[data-surface="console"] .app-shell #main-content .preview-panel > header {
+  border-bottom: 1px solid var(--ob-color-line);
+  background: transparent;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.preview-panel, .panel-card) > .card-heading h2,
+:root[data-surface="console"] .app-shell #main-content .preview-panel > header h2 {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.primary-button, .btn--pill) {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-accent-fill);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-accent-fill);
+  color: var(--ob-color-on-accent);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+  font-weight: var(--ob-weight-medium);
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.primary-button, .btn--pill):hover:not(:disabled) {
+  border-color: var(--ob-color-ink);
+  background: var(--ob-color-ink);
+  color: var(--ob-color-on-accent);
+}
+
+:root[data-surface="console"] .app-shell #main-content .secondary-button {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+  font-weight: var(--ob-weight-medium);
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content .secondary-button:hover:not(:disabled) {
+  border-color: var(--ob-color-ink);
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell #main-content .text-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ob-color-ink);
+  text-decoration: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content .text-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:root[data-surface="console"] .app-shell #main-content .ghost-icon {
+  display: inline-grid;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell #main-content .ghost-icon:hover {
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.danger-button, .danger-action, .ob-review-button--danger) {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-danger);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-danger);
+  font-family: var(--ob-font-sans);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.danger-button, .danger-action, .ob-review-button--danger):hover:not(:disabled) {
+  background: var(--ob-color-danger-soft);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.form-field, .form-row, .form-pair, .import-form, .ingest-form, .revision-form) {
+  min-width: 0;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.form-field, .import-form, .ingest-form, .revision-form) label {
+  color: var(--ob-color-ink);
+  font-size: 13px;
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.form-field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .form-field select, .form-field textarea, .form-row input, .form-row select, .form-row textarea, .import-form input, .import-form select, .import-form textarea, .ingest-form input, .ingest-form select, .ingest-form textarea, .revision-form input, .revision-form textarea, .input) {
+  min-height: 44px;
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.form-field textarea, .form-row textarea, .import-form textarea, .ingest-form textarea, .revision-form textarea) {
+  min-height: 112px;
+  padding: var(--ob-space-3);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search) {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search) input {
+  min-width: 0;
+  min-height: 40px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ob-color-ink);
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.form-field input, .form-field select, .form-field textarea, .form-row input, .form-row select, .form-row textarea, .import-form input, .import-form select, .import-form textarea, .ingest-form input, .ingest-form select, .ingest-form textarea, .revision-form input, .revision-form textarea, .search-field, .memory-search):focus,
+:root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search):focus-within {
+  border-color: var(--ob-color-focus);
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--ob-color-accent-fill);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.type-chip, .status-pill, .status-chip, .version-chip, .grounded-badge, .locked-chip, .pack-chip, .entity-chip, .policy-chip) {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: var(--ob-space-1);
+  padding: 2px var(--ob-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+  font-size: 12px;
+  font-weight: var(--ob-weight-medium);
+  line-height: 1.2;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.status-pill, .status-chip, .signal-pill, .verified-dot, .verified-icon, .all-clear, .grounded-badge):is([class*="success"], [class*="approved"], [class*="connected"], [class*="healthy"], [class*="complete"], [class*="active"], [class*="ready"]) {
+  border-color: transparent;
+  background: var(--ob-color-success-soft);
+  color: var(--ob-color-success);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.status-pill, .status-chip, .warning-chip, .signal-pill):is([class*="warning"], [class*="pending"], [class*="review"], [class*="amber"], [class*="warn"], [class*="deterministic"]) {
+  border-color: transparent;
+  background: var(--ob-color-warning-soft);
+  color: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.status-pill, .status-chip, .warning-chip, .signal-pill, .danger-chip):is([class*="danger"], [class*="error"], [class*="failed"], [class*="blocked"], [class*="degraded"], [class*="red"]) {
+  border-color: transparent;
+  background: var(--ob-color-danger-soft);
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.warning-chip, .ob-conflict-badge) {
+  background: var(--ob-color-warning-soft);
+  color: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row) {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ob-space-1);
+  padding: var(--ob-space-1);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row) > button {
+  min-height: 40px;
+  flex: 1 1 auto;
+  padding: 0 var(--ob-space-3);
+  border: 0;
+  border-radius: var(--ob-radius-pill);
+  background: transparent;
+  color: var(--ob-color-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.segmented, .filter-tabs, .tabs, .studio-tabs, .policy-row) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], .is-on) {
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-card);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table, .source-table, .overview-table, .table) {
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--ob-color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table, .source-table, .overview-table, .table) :is(thead, .knowledge-table-head, .source-table-head) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table, .source-table, .overview-table, .table) :is(th, td, .knowledge-table-row, .source-table-row) {
+  border-bottom: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table, .source-table, .overview-table, .table) :is(th, .knowledge-table-head, .source-table-head) {
+  font-size: 11px;
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table-row, .source-table-row, .preview-row, .connection-row)[aria-selected="true"],
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table-row, .source-table-row, .preview-row, .connection-row)[aria-current="true"] {
+  position: relative;
+  background: var(--ob-color-accent-soft);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table-row, .source-table-row, .preview-row, .connection-row)[aria-selected="true"]::before,
+:root[data-surface="console"] .app-shell #main-content :is(.knowledge-table-row, .source-table-row, .preview-row, .connection-row)[aria-current="true"]::before {
+  position: absolute;
+  top: 50%;
+  left: var(--ob-space-2);
+  width: var(--ob-marker-size);
+  height: var(--ob-marker-size);
+  background: var(--ob-color-brand);
+  content: "";
+  transform: translateY(-50%);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.empty-state, .preview-empty, .timeline-empty, .evidence-empty, .activate-empty, .all-clear, .error-state, .denied-state, .loading-state) {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.inline-error, .alert--error, .chat-import-warning, .transfer-blockers) {
+  border-color: var(--ob-color-danger);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-danger-soft);
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.inline-notice, .preview-banner) {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.ob-evidence-panel blockquote, .knowledge-evidence blockquote, .citations blockquote, .revision-list blockquote, .source-version-list blockquote, .history-disclosure blockquote, .version-disclosure blockquote, .evidence-copy blockquote, .draft-content blockquote) {
+  color: var(--ob-color-text);
+  font-family: var(--ob-font-serif);
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(mark, .evidence-highlight, .quote-highlight) {
+  background: var(--ob-color-highlight);
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--ob-color-ink);
+  text-underline-offset: 2px;
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.citations a, .answer-cite, .draft-citations a, .knowledge-evidence a, .source-version-list a) {
+  color: var(--ob-color-accent);
+  text-decoration-color: currentColor;
+  text-underline-offset: 2px;
+}
+
+:root[data-surface="console"] .app-shell #main-content [class*="skeleton"] {
+  background-color: var(--ob-color-surface-sunken);
+  background-image: none;
+}
+
+:root[data-surface="console"] .app-shell :is(.ob-popover, .ob-account-popover, .ob-mobile-sheet) {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell :is(.ob-popover, .ob-account-popover) :is(button, a)[aria-current="page"],
+:root[data-surface="console"] .app-shell :is(.ob-popover, .ob-account-popover) :is(button, a)[aria-checked="true"] {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell .ob-mobile-sheet-backdrop {
+  background: var(--ob-color-scrim);
+}
+
+:root[data-surface="console"] .app-shell .ob-mobile-sheet {
+  border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+}
+
+:root[data-surface="console"] .app-shell .ob-mobile-sheet :is(button, a) {
+  min-height: 44px;
+}
+
+:root[data-surface="console"] .app-shell .capture-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: var(--ob-space-6);
+  overflow: auto;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] .app-shell .ob-source-evidence-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] .app-shell .palette {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(640px, calc(100vw - 32px));
+  max-width: min(640px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: 11vh auto auto;
+  padding: 0;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+  overflow: hidden;
+}
+
+:root[data-surface="console"] .app-shell dialog::backdrop {
+  background: var(--ob-color-scrim);
+  opacity: 1;
+}
+
+:root[data-surface="console"] .app-shell .palette-field {
+  min-height: 60px;
+  padding: var(--ob-space-2) var(--ob-space-4);
+  border-bottom: 1px solid var(--ob-color-line);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell .palette-field input {
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--ob-radius-pill);
+  background: transparent;
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell .palette-field input:focus-visible {
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 2px;
+}
+
+:root[data-surface="console"] .app-shell .palette-group-label {
+  padding: var(--ob-space-2) var(--ob-space-3) var(--ob-space-1);
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-mono);
+  font-size: 11px;
+  font-weight: var(--ob-weight-regular);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:root[data-surface="console"] .app-shell .palette-item {
+  min-height: 44px;
+  padding: var(--ob-space-2) var(--ob-space-3);
+  border: 0;
+  border-radius: var(--ob-radius-sm);
+  background: transparent;
+  color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] .app-shell .palette-item-icon {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-sm);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell .palette-item--active {
+  background: var(--ob-color-accent-soft);
+  box-shadow: inset var(--ob-marker-size) 0 0 var(--ob-color-brand);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell .palette-item--active .palette-item-icon {
+  border-color: var(--ob-color-line);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell .palette-foot {
+  border-top: 1px solid var(--ob-color-line);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) :is(header, footer) {
+  border-color: var(--ob-color-line);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ob-space-4);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) header h1 {
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 500;
+  letter-spacing: -0.04em;
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ob-space-2);
+  margin-top: var(--ob-space-5);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) .ghost-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--ob-radius-full);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) :is(.primary-button, .btn--pill) {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-accent-fill);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-accent-fill);
+  color: var(--ob-color-on-accent);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) .secondary-button {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell :is(.capture-dialog, .palette, .ob-source-evidence-dialog) .danger-button {
+  border-color: var(--ob-color-danger);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] [class*="dialog-module__overlay"] {
+  background: var(--ob-color-scrim);
+  backdrop-filter: none;
+}
+
+:root[data-surface="console"] [class*="dialog-module__content"] {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] [class*="dialog-module__header"] {
+  border-color: var(--ob-color-line);
+}
+
+:root[data-surface="console"] [class*="dialog-module__close"] {
+  width: 44px;
+  height: 44px;
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] [class*="dropdown-menu-module__menu"] {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] [class*="dropdown-menu-module__item"][data-highlighted],
+:root[data-surface="console"] [class*="dropdown-menu-module__item"]:hover {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] [class*="select-module__content"] {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] [class*="select-module__item"][data-highlighted] {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] [class*="select-module__trigger"] {
+  min-height: 44px;
+  border-color: var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] [role="dialog"][data-state] {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] [class*="overlay"][data-state] {
+  background: var(--ob-color-scrim);
+  backdrop-filter: none;
+}
+
+:root[data-surface="console"] [role="menu"][data-state] {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-lg);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] [role="menuitem"][data-highlighted],
+:root[data-surface="console"] [role="option"][data-highlighted] {
+  border-radius: var(--ob-radius-sm);
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] [role="listbox"][data-state] {
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] .app-shell [role="combobox"] {
+  min-height: 44px;
+  border-color: var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell button[role="switch"] {
+  min-height: 44px;
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell button[role="switch"] > span:first-child {
+  border: 1px solid var(--ob-color-line-strong);
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell button[role="switch"][data-state="checked"] > span:first-child {
+  border-color: var(--ob-color-accent-fill);
+  background: var(--ob-color-accent-fill);
+}
+
+:root[data-surface="console"] .app-shell button[role="switch"] > span:first-child > span {
+  background: var(--ob-color-surface);
+}
+
+:root[data-surface="console"] .app-shell button[role="switch"][data-state="checked"] > span:first-child > span {
+  background: var(--ob-color-on-accent);
+}
+
+:root[data-surface="console"] .app-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 880px) {
+  :root[data-surface="console"] .app-shell #main-content :is(button, [role="button"], input, select, textarea, .ghost-icon, .secondary-button, .primary-button) {
+    min-height: 44px;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content :is(.form-row, .form-pair, .preview-toolbar, .source-toolbar, .evidence-toolbar) {
+    flex-wrap: wrap;
+  }
+
+  :root[data-surface="console"] .app-shell #main-content :is(.form-row, .form-pair) > * {
+    min-width: min(100%, 240px);
+  }
+
+  :root[data-surface="console"] .app-shell .detail-backdrop {
+    align-items: flex-end;
+    justify-content: stretch;
+    background: var(--ob-color-scrim);
+  }
+
+  :root[data-surface="console"] .app-shell .detail-drawer {
+    width: 100%;
+    height: min(82dvh, 760px);
+    max-height: 82dvh;
+    border: 1px solid var(--ob-color-line);
+    border-bottom: 0;
+    border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+    background: var(--ob-color-surface);
+    box-shadow: var(--ob-shadow-pop);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-surface="console"] .app-shell [class*="skeleton"] {
+    animation: none;
+    transition: none;
+  }
+}
+
+:root[data-surface="console"] .app-shell #main-content .file-preview {
+  min-height: 44px;
+  align-items: center;
+  border: 1px solid var(--ob-color-ink);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-ink);
+  color: var(--ob-color-on-accent);
+}
+
+:root[data-surface="console"] .app-shell #main-content .file-preview:hover {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.signal-pill, .status-light, .status-dot--green, .engine-dot) {
+  background: var(--ob-color-success);
+}
+
+:root[data-surface="console"] .app-shell #main-content .signal-pill {
+  border-color: transparent;
+  background: var(--ob-color-success-soft);
+  color: var(--ob-color-success);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.signal-pill--attention, .engine-note--deterministic) {
+  border-color: transparent;
+  background: var(--ob-color-warning-soft);
+  color: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content .engine-note--deterministic .engine-dot {
+  background: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.signal-pill--engine.engine-note--degraded, .engine-note--degraded) {
+  border-color: transparent;
+  background: var(--ob-color-danger-soft);
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .app-shell #main-content .engine-note--degraded .engine-dot {
+  background: var(--ob-color-danger);
+  animation: none;
+}
+
+:root[data-surface="console"] .app-shell #main-content .status-dot--amber {
+  background: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content .status-dot--blue {
+  background: var(--ob-color-focus);
+}
+
+:root[data-surface="console"] .app-shell #main-content .status-dot--danger {
+  background: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.chat-import-warning, .warning-chip, .ob-conflict-badge) {
+  border-color: var(--ob-color-warning);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-warning-soft);
+  color: var(--ob-color-warning);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.inline-error, .transfer-blockers) {
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .app-shell #main-content .inline-notice {
+  border-color: var(--ob-color-success);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-success-soft);
+  color: var(--ob-color-success);
+}
+
+:root[data-surface="console"] .app-shell #main-content :is(.chat-import-selection, .chat-import-result, .transfer-preview, .insight-kpis > div, .request-metrics > div, .transfer-counts > div) {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+}
+
+:root[data-surface="console"] .app-shell #main-content .chat-import-selection__actions {
+  border-color: var(--ob-color-line);
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .app-shell #main-content .detail-backdrop {
+  background: var(--ob-color-scrim);
+}
+
+:root[data-surface="console"] .app-shell #main-content .detail-drawer {
+  border-color: var(--ob-color-line);
+  border-radius: var(--ob-radius-lg) 0 0 var(--ob-radius-lg);
+  box-shadow: var(--ob-shadow-pop);
+}
+
+:root[data-surface="console"] .app-shell #main-content .preview-row[aria-selected="true"],
+:root[data-surface="console"] .app-shell #main-content .preview-row.is-selected {
+  background: var(--ob-color-accent-soft);
+  box-shadow: inset var(--ob-marker-size) 0 0 var(--ob-color-brand);
+  color: var(--ob-color-ink);
+}
+
+@media (max-width: 880px) {
+  :root[data-surface="console"] .app-shell #main-content .detail-drawer {
+    border-radius: var(--ob-radius-lg) var(--ob-radius-lg) 0 0;
+  }
+}

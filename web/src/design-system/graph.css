@@ -336,6 +336,10 @@
   color: var(--ob-color-on-accent);
 }
 
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-source.is-selected {
+  padding-left: var(--ob-space-5);
+}
+
 :root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-source.is-selected::before {
   position: absolute;
   top: 50%;

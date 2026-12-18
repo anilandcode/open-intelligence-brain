@@ -84,8 +84,8 @@
 
 :root[data-surface="console"] .ob-gate-theme {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 24px;
+  right: 24px;
   display: grid;
   width: 44px;
   height: 44px;
@@ -159,22 +159,38 @@
   width: 100%;
 }
 
+:root[data-surface="console"] .ob-gate-tabs > div[data-overflow] {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+}
+
+:root[data-surface="console"] .ob-gate-tabs > div[data-overflow] > div {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
 :root[data-surface="console"] .ob-gate-tabs .ob-gate-tabs-list {
   display: flex;
   width: 100%;
   min-width: 0;
   gap: 4px;
+  padding: 4px;
 }
 
 :root[data-surface="console"] .ob-gate-tabs .ob-gate-tab {
   min-width: 0;
   min-height: 40px;
   flex: 1 1 0;
+  padding-inline: 8px;
   border-radius: var(--ob-radius-full);
   color: var(--ob-color-muted);
   font-family: var(--ob-font-sans);
   font-size: 13px;
   font-weight: var(--ob-weight-medium);
+  white-space: nowrap;
 }
 
 :root[data-surface="console"] .ob-gate-tabs .ob-gate-tab[data-state="active"] {
@@ -368,7 +384,7 @@
 
   :root[data-surface="console"] .ob-gate-theme {
     top: 12px;
-    right: 20px;
+    right: 24px;
   }
 
   :root[data-surface="console"] .ob-gate-form {
