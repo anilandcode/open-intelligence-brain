@@ -7,7 +7,7 @@ on:
         description: Version from deploy/oracle-vm/releases.tsv
         required: true
         type: string
-        default: v2.6.0
+        default: v2.7.0
       dry_run:
         description: Validate the release locally without contacting Oracle
         required: true
