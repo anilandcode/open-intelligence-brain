@@ -97,6 +97,50 @@ describe("review inbox", () => {
     expect(relationPanel.compareDocumentPosition(relationWording) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 
+  it("keeps proposal details and exact evidence in keyboard-reachable regions", () => {
+    renderInbox({});
+    const details = screen.getByRole("region", { name: "Proposal details" });
+    const evidence = screen.getByRole("region", { name: "Exact evidence" });
+    expect(details).toHaveAttribute("tabindex", "0");
+    expect(details.parentElement).toContainElement(evidence);
+    expect(evidence).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve wording/ })).toBeInTheDocument();
+  });
+
+  it("does not use review shortcuts while typing in a proposal field", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Proposed wording" }), { key: "j" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+  });
+
+  it("keeps arrow keys available for scrolling focused review regions", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.keyDown(screen.getByRole("region", { name: "Proposal details" }), { key: "ArrowDown" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+  });
+
+  it("keeps unsaved wording when ArrowDown starts on a control inside evidence", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    const wording = screen.getByRole("textbox", { name: "Proposed wording" });
+    fireEvent.change(wording, { target: { value: "Unsaved wording stays with this proposal." } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Open source Pricing notes" }), { key: "ArrowDown" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+    expect(wording).toHaveValue("Unsaved wording stays with this proposal.");
+  });
+
+  it("navigates to the next proposal when ArrowDown starts on a queue item", () => {
+    renderInbox({});
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    const queueItem = document.querySelector(".ob-queue-item-button")!;
+    fireEvent.keyDown(queueItem, { key: "ArrowDown", bubbles: true });
+    expect(within(pager()).getByText("2 of 3")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[1].statement);
+  });
+
   it("sends the reviewer's people, companies and projects with the approval", async () => {
     const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
     const suggested: Proposal = { ...proposal("p7", "s7", "Renewals", "Dana Lee owns the Acme renewal."), entities: [{ name: "Dana Lee", kind: "person" }, { name: "Renewals", kind: "topic" }] };

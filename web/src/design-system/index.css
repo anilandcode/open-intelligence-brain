@@ -1,6 +1,8 @@
 @import "./tokens.css";
 @import "./base.css";
+@import "./gate.css";
 @import "./shell.css";
 @import "./review.css";
 @import "./home.css";
 @import "./graph.css";
+@import "./views.css";

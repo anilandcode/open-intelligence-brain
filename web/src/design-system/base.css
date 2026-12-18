@@ -10,8 +10,18 @@
   -webkit-font-smoothing: antialiased;
 }
 
+:root[data-surface="console"] .app-shell :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--ob-font-sans);
+  font-weight: var(--ob-weight-medium);
+}
+
 :root[data-surface="console"] :focus-visible {
-  outline: 2px solid var(--ob-color-focus);
+  outline: 2px solid var(--ob-color-focus) !important;
+  outline-offset: 2px;
+}
+
+:root[data-surface="console"] .app-shell :focus-visible {
+  outline: 2px solid var(--ob-color-focus) !important;
   outline-offset: 2px;
 }
 

@@ -59,12 +59,32 @@
 }
 
 :root[data-surface="console"] .ob-home-stats button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ob-color-accent);
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: var(--ob-space-2);
+  padding: 0 var(--ob-space-3);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-pill);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-ink);
   cursor: pointer;
   font: inherit;
+}
+
+:root[data-surface="console"] .ob-home-review-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ob-space-2);
+}
+
+:root[data-surface="console"] .ob-home-marker {
+  display: inline-block;
+  width: var(--ob-marker-size);
+  height: var(--ob-marker-size);
+  flex: none;
+  background: var(--ob-color-brand);
+  vertical-align: middle;
 }
 
 :root[data-surface="console"] .ob-home-ask {
@@ -76,7 +96,7 @@
   padding: var(--ob-space-3) var(--ob-space-4) var(--ob-space-3) var(--ob-space-5);
   border: 1px solid var(--ob-color-line);
   border-radius: var(--ob-radius-lg);
-  background: var(--ob-color-surface);
+  background: var(--ob-color-surface-sunken);
   box-shadow: var(--ob-shadow-card);
 }
 
@@ -193,6 +213,7 @@
   height: 40px;
   min-height: 40px;
   align-items: center;
+  justify-content: flex-start;
   gap: var(--ob-space-2);
   padding: 0 var(--ob-space-3);
   border: 1px solid var(--ob-color-line);
@@ -205,8 +226,14 @@
 }
 
 :root[data-surface="console"] .ob-home .today-count {
+  flex: none;
+  margin: 0;
   color: var(--ob-color-accent);
-  font-weight: var(--ob-weight-medium);
+  font-weight: 500;
+}
+
+:root[data-surface="console"] .ob-home .today-text {
+  flex: 0 1 auto;
 }
 
 :root[data-surface="console"] .ob-home .today-text small,
@@ -387,7 +414,11 @@
 }
 
 :root[data-surface="console"] .ob-home-review-status--pending {
-  color: var(--ob-color-accent);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-home-review-status:not(.ob-home-review-status--pending) {
+  color: var(--ob-color-success);
 }
 
 :root[data-surface="console"] .ob-home-row-time {
@@ -416,7 +447,7 @@
 }
 
 :root[data-surface="console"] .ob-home-row-state {
-  color: var(--ob-color-accent);
+  color: var(--ob-color-success);
 }
 
 :root[data-surface="console"] .ob-home-row-state--attention {
@@ -444,22 +475,157 @@
 }
 
 :root[data-surface="console"] .ob-home #gardening .gardening-panel {
-  padding: var(--ob-space-6) 0;
-  border: 0;
-  border-top: 1px solid var(--ob-color-line);
-  border-radius: 0;
-  background: transparent;
+  display: grid;
+  gap: 0;
+  padding: var(--ob-space-6);
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
   box-shadow: none;
 }
 
+:root[data-surface="console"] .ob-home #gardening .gardening-panel .card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ob-space-4);
+  margin-bottom: var(--ob-space-4);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-panel .section-kicker {
+  display: block;
+  margin: 0 0 var(--ob-space-2);
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-mono);
+  font-size: 11px;
+  font-weight: var(--ob-weight-regular);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 :root[data-surface="console"] .ob-home #gardening .gardening-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--ob-space-2);
+  margin: 0;
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-xl);
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.04em;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-panel h2 svg {
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-panel .section-sub {
+  margin: var(--ob-space-2) 0 0;
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-base);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-send {
+  display: grid;
+  justify-items: end;
+  gap: var(--ob-space-2);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-send .secondary-button {
+  min-height: 44px;
+  padding: 0 var(--ob-space-4);
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  font: inherit;
+  font-size: var(--ob-text-sm);
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section {
+  margin-top: var(--ob-space-4);
+  padding-top: var(--ob-space-4);
+  border-top: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--ob-space-2);
+  margin: 0;
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-mono);
+  font-size: 11px;
+  font-weight: var(--ob-weight-regular);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section h3 span {
+  display: inline-flex;
+  min-width: 22px;
+  min-height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--ob-space-1);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-surface-sunken);
   color: var(--ob-color-text);
-  font-size: var(--ob-text-lg);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section ul {
+  margin: var(--ob-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section li {
+  display: grid;
+  gap: var(--ob-space-1);
+  padding: var(--ob-space-3) 0;
+  border-top: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section li a {
+  color: var(--ob-color-text);
+  font-size: var(--ob-text-md);
+  text-decoration: none;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section li a:hover {
+  color: var(--ob-color-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:root[data-surface="console"] .ob-home #gardening .gardening-section li small,
+:root[data-surface="console"] .ob-home #gardening .gardening-send small {
+  color: var(--ob-color-muted);
+  font-size: var(--ob-text-sm);
+}
+
+@media (max-width: 600px) {
+  :root[data-surface="console"] .ob-home #gardening .gardening-panel {
+    padding: var(--ob-space-4);
+  }
+
+  :root[data-surface="console"] .ob-home #gardening .gardening-panel .card-heading {
+    flex-direction: column;
+  }
+
+  :root[data-surface="console"] .ob-home #gardening .gardening-send {
+    justify-items: start;
+  }
 }
 
 @media (max-width: 880px) {
   :root[data-surface="console"] {
-    --ob-text-display: 32px;
+    --ob-text-display: 30px;
   }
 
   :root[data-surface="console"] .ob-home {
