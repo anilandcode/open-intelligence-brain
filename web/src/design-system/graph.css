@@ -259,7 +259,7 @@
 
 :root[data-surface="console"] .ob-graph-connectors path.is-active {
   stroke: var(--ob-color-accent);
-  stroke-width: 2px;
+  stroke-width: 2.5px;
 }
 
 :root[data-surface="console"] .ob-graph-connectors path.is-dim {
@@ -308,7 +308,7 @@
   align-items: center;
   gap: var(--ob-space-2);
   padding: 0 var(--ob-space-3);
-  border: 1px solid var(--ob-color-line-strong);
+  border: 1px solid var(--ob-color-line);
   border-radius: var(--ob-radius-full);
   background: var(--ob-color-surface);
   color: var(--ob-color-ink);
@@ -334,6 +334,17 @@
   background: var(--ob-color-accent-fill);
   box-shadow: 0 0 0 6px var(--ob-color-accent-soft);
   color: var(--ob-color-on-accent);
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node.is-source.is-selected::before {
+  position: absolute;
+  top: 50%;
+  left: 6px;
+  width: var(--ob-marker-size);
+  height: var(--ob-marker-size);
+  background: var(--ob-color-brand);
+  content: "";
+  transform: translateY(-50%);
 }
 
 :root[data-surface="console"] .ob-graph-node.is-dim,
@@ -513,7 +524,7 @@
 :root[data-surface="console"] .ob-graph-approved-kicker {
   flex: none;
   margin: var(--ob-space-4) 0 var(--ob-space-2);
-  color: var(--ob-color-muted);
+  color: var(--ob-color-success);
   font-family: var(--ob-font-mono);
   font-size: var(--ob-text-xs);
   letter-spacing: 0.09em;
