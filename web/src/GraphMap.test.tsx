@@ -66,6 +66,36 @@ function stubCanvasViewport(canvas: HTMLElement, width: number, height: number) 
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(rect(0, 0, width, height));
 }
 
+function stubSourcePanelRect(panelRect: DOMRect) {
+  const getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("ob-graph-source-panel") ? panelRect : getBoundingClientRect.call(this);
+  });
+}
+
+async function prepareSourcePanTest(sourceRect: DOMRect, panelRect: DOMRect, narrow = false) {
+  if (narrow) {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+  }
+  const { client } = testClient();
+  renderGraph(client, vi.fn(), vi.fn(), "map");
+  const branch = await screen.findByRole("button", { name: /^HuntOS/ });
+  const canvas = document.querySelector<HTMLElement>(".ob-graph-canvas");
+  expect(canvas).not.toBeNull();
+  stubCanvasViewport(canvas!, narrow ? 390 : 1200, 800);
+  const world = canvas!.querySelector<HTMLElement>(".ob-graph-world")!;
+  fireEvent.click(branch);
+  const before = world.style.transform;
+  const source = await screen.findByRole("button", { name: /^Tech spec/ });
+  vi.spyOn(source, "getBoundingClientRect").mockReturnValue(sourceRect);
+  stubSourcePanelRect(panelRect);
+  return { world, before, source };
+}
+
 beforeEach(() => {
   window.sessionStorage.clear();
 });
@@ -245,6 +275,49 @@ describe("graph map", () => {
 
     const panelInsetFit = Number(screen.getByText(/^\d+%$/).textContent?.replace("%", ""));
     expect(panelInsetFit).toBeLessThan(fullWidthFit);
+  });
+
+  it("does not pan a selected source when it does not intersect the panel", async () => {
+    const { world, before, source } = await prepareSourcePanTest(
+      rect(780, 256, 240, 40),
+      rect(1000, 390, 400, 300),
+    );
+
+    fireEvent.click(source);
+    await screen.findByRole("dialog", { name: "Tech spec" });
+
+    expect(world.style.transform).toBe(before);
+  });
+
+  it("pans a selected source left by only its overlap with the desktop panel", async () => {
+    const { world, before, source } = await prepareSourcePanTest(
+      rect(780, 260, 240, 40),
+      rect(800, 250, 400, 300),
+    );
+
+    fireEvent.click(source);
+    await screen.findByRole("dialog", { name: "Tech spec" });
+
+    const beforeTranslation = before.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!;
+    const afterTranslation = world.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!;
+    expect(Number(afterTranslation[1])).toBeCloseTo(Number(beforeTranslation[1]) - 220);
+    expect(Number(afterTranslation[2])).toBeCloseTo(Number(beforeTranslation[2]));
+  });
+
+  it("pans a selected source up by only its overlap with the mobile sheet", async () => {
+    const { world, before, source } = await prepareSourcePanTest(
+      rect(80, 340, 220, 40),
+      rect(0, 360, 390, 300),
+      true,
+    );
+
+    fireEvent.click(source);
+    await screen.findByRole("dialog", { name: "Tech spec" });
+
+    const beforeTranslation = before.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!;
+    const afterTranslation = world.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!;
+    expect(Number(afterTranslation[1])).toBeCloseTo(Number(beforeTranslation[1]));
+    expect(Number(afterTranslation[2])).toBeCloseTo(Number(beforeTranslation[2]) - 20);
   });
 
   it("refetches replaced facts when the Filters popover checkbox is enabled", async () => {

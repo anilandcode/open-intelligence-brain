@@ -163,27 +163,27 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
     if (!el || !node) return;
     const canvasRect = el.getBoundingClientRect();
     if (!canvasRect.width || !canvasRect.height) return;
-    const freeArea = {
-      left: canvasRect.left,
-      right: canvasRect.right,
-      top: canvasRect.top,
-      bottom: canvasRect.bottom,
-    };
+    const nodeRect = node.getBoundingClientRect();
+    let x = nodeRect.left < canvasRect.left
+      ? canvasRect.left - nodeRect.left
+      : nodeRect.right > canvasRect.right ? canvasRect.right - nodeRect.right : 0;
+    let y = nodeRect.top < canvasRect.top
+      ? canvasRect.top - nodeRect.top
+      : nodeRect.bottom > canvasRect.bottom ? canvasRect.bottom - nodeRect.bottom : 0;
     const panel = sourcePanel.current;
     if (panel) {
       const panelRect = panel.getBoundingClientRect();
       if (panelRect.width && panelRect.height) {
-        if (isNarrow) freeArea.bottom = Math.min(freeArea.bottom, panelRect.top);
-        else freeArea.right = Math.min(freeArea.right, panelRect.left);
+        const intersectsPanel = nodeRect.left < panelRect.right
+          && nodeRect.right > panelRect.left
+          && nodeRect.top < panelRect.bottom
+          && nodeRect.bottom > panelRect.top;
+        if (intersectsPanel) {
+          if (isNarrow) y = Math.min(y, panelRect.top - nodeRect.bottom);
+          else x = Math.min(x, panelRect.left - nodeRect.right);
+        }
       }
     }
-    const nodeRect = node.getBoundingClientRect();
-    const x = nodeRect.left < freeArea.left
-      ? freeArea.left - nodeRect.left
-      : nodeRect.right > freeArea.right ? freeArea.right - nodeRect.right : 0;
-    const y = nodeRect.top < freeArea.top
-      ? freeArea.top - nodeRect.top
-      : nodeRect.bottom > freeArea.bottom ? freeArea.bottom - nodeRect.bottom : 0;
     if (x || y) setView((current) => ({ ...current, x: current.x + x, y: current.y + y }));
   }, [isNarrow, mode, selectedId]);
 
