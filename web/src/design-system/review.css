@@ -628,7 +628,10 @@
 }
 
 :root[data-surface="console"] .ob-source-evidence-dialog h2 {
+  min-width: 0;
+  flex: 1;
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--ob-color-ink);
   font-family: var(--ob-font-sans);
   font-size: var(--ob-text-lg);
@@ -653,6 +656,11 @@
   flex: 1;
   overflow-y: auto;
   padding: var(--ob-space-5) var(--ob-space-6) var(--ob-space-6);
+}
+
+:root[data-surface="console"] .ob-source-evidence-body:focus-visible {
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: -2px;
 }
 
 :root[data-surface="console"] .ob-source-evidence-version {

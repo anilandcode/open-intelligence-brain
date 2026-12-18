@@ -349,6 +349,9 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (sourceDialogProposal) {
+        return;
+      }
       if ((event.target as HTMLElement)?.closest?.("dialog[open]")) {
         return;
       }
@@ -381,7 +384,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [ordered, selected]);
+  }, [ordered, selected, sourceDialogProposal]);
 
   if (!selected) return <section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section>;
 
@@ -814,7 +817,7 @@ function SourceEvidenceDialog({ proposal, onClose, sourceTriggerRef }: { proposa
         <h2 id={`source-evidence-title-${proposal.id}`}>{proposal.source_title}</h2>
         <button ref={closeButtonRef} type="button" className="ob-source-evidence-close" aria-label="Close source evidence" onClick={onClose}><X size={20} aria-hidden="true"/></button>
       </header>
-      <div className="ob-source-evidence-body">
+      <div className="ob-source-evidence-body" tabIndex={0} role="region" aria-label="Source text">
         {loading && <p role="status">Loading source versions…</p>}
         {error && <p className="ob-source-evidence-error" role="alert">{error}</p>}
         {!loading && !error && versions?.length === 0 && <p role="status">No stored versions of this source.</p>}

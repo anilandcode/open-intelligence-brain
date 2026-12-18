@@ -199,7 +199,20 @@ describe("review inbox", () => {
     const dialog = await screen.findByRole("dialog", { name: "Pricing notes" });
     await waitFor(() => expect(dialog).toHaveTextContent("Version 1 of 2"));
     expect(dialog.querySelector("mark")?.textContent).toBe(item.source_excerpt);
+    expect(within(dialog).getByRole("region", { name: "Source text" })).toHaveAttribute("tabindex", "0");
     expect(sourceVersions).toHaveBeenCalledWith("s1");
+  });
+
+  it("ignores review shortcuts while source evidence is open", async () => {
+    const sourceVersions = vi.fn(async (): Promise<SourceVersion[]> => []);
+    renderInbox({ sourceVersions });
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    await screen.findByRole("dialog", { name: "Pricing notes" });
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "x" });
+    expect(within(pager()).getByText("1 of 3")).toBeInTheDocument();
+    expect(screen.getByLabelText("Select: Enterprise customers pay annually.")).not.toBeChecked();
   });
 
   it("preserves wording edits and restores focus after closing source evidence", async () => {
