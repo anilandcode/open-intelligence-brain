@@ -419,7 +419,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "")) {
         return;
       }
-      if (target?.matches?.(".ob-review-scroll, .ob-evidence-panel") && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      if (target?.closest?.(".ob-review-scroll, .ob-evidence-panel") && ["ArrowDown", "ArrowUp"].includes(event.key)) {
         return;
       }
       if (event.key === "j" || event.key === "ArrowDown") {

@@ -483,7 +483,7 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   width: min(640px, calc(100vw - 32px));
   max-width: min(640px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 11vh - 16px);
   margin: 11vh auto auto;
   padding: 0;
   border: 1px solid var(--ob-color-line);
@@ -537,6 +537,10 @@
   border-radius: var(--ob-radius-sm);
   background: transparent;
   color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] .app-shell .palette-group {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 :root[data-surface="console"] .app-shell .palette-item-icon {

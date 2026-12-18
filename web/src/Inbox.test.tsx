@@ -122,6 +122,25 @@ describe("review inbox", () => {
     expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
   });
 
+  it("keeps unsaved wording when ArrowDown starts on a control inside evidence", () => {
+    renderInbox({});
+    const pager = document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    const wording = screen.getByRole("textbox", { name: "Proposed wording" });
+    fireEvent.change(wording, { target: { value: "Unsaved wording stays with this proposal." } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Open source Pricing notes" }), { key: "ArrowDown" });
+    expect(within(pager).getByText("1 of 3")).toBeInTheDocument();
+    expect(wording).toHaveValue("Unsaved wording stays with this proposal.");
+  });
+
+  it("navigates to the next proposal when ArrowDown starts on a queue item", () => {
+    renderInbox({});
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    const queueItem = document.querySelector(".ob-queue-item-button")!;
+    fireEvent.keyDown(queueItem, { key: "ArrowDown", bubbles: true });
+    expect(within(pager()).getByText("2 of 3")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[1].statement);
+  });
+
   it("sends the reviewer's people, companies and projects with the approval", async () => {
     const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
     const suggested: Proposal = { ...proposal("p7", "s7", "Renewals", "Dana Lee owns the Acme renewal."), entities: [{ name: "Dana Lee", kind: "person" }, { name: "Renewals", kind: "topic" }] };
