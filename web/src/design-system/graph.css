@@ -43,7 +43,7 @@
   background: var(--ob-color-surface-sunken);
 }
 
-:root[data-surface="console"] .ob-graph-tabs button {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-tabs button {
   display: inline-flex;
   min-width: 62px;
   min-height: 36px;
@@ -51,7 +51,7 @@
   justify-content: center;
   padding: 0 var(--ob-space-3);
   border: 1px solid transparent;
-  border-radius: var(--ob-radius-pill);
+  border-radius: var(--ob-radius-full);
   background: transparent;
   color: var(--ob-color-muted);
   cursor: pointer;
@@ -90,14 +90,15 @@
   color: var(--ob-color-muted);
 }
 
-:root[data-surface="console"] .ob-graph-search:focus-within {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-search:focus-within {
   border-color: var(--ob-color-focus);
   outline: 2px solid var(--ob-color-focus);
   outline-offset: 2px;
 }
 
-:root[data-surface="console"] .ob-graph-search input {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-search input[type="search"] {
   width: 100%;
+  flex: 1;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -110,7 +111,7 @@
   font-size: var(--ob-text-sm);
 }
 
-:root[data-surface="console"] .ob-graph-search input::placeholder {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-search input[type="search"]::placeholder {
   color: var(--ob-color-muted);
   opacity: 1;
 }
@@ -299,7 +300,7 @@
   white-space: nowrap;
 }
 
-:root[data-surface="console"] .ob-graph-node {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node {
   position: absolute;
   display: flex;
   height: 44px;
@@ -307,7 +308,7 @@
   gap: var(--ob-space-2);
   padding: 0 var(--ob-space-3);
   border: 1px solid var(--ob-color-line-strong);
-  border-radius: var(--ob-radius-pill);
+  border-radius: var(--ob-radius-full);
   background: var(--ob-color-surface);
   color: var(--ob-color-ink);
   cursor: pointer;
@@ -375,7 +376,7 @@
   box-shadow: var(--ob-shadow-card);
 }
 
-:root[data-surface="console"] .ob-graph-zoom button {
+:root[data-surface="console"] .app-shell #main-content .ob-graph-zoom button {
   display: inline-flex;
   min-width: 40px;
   min-height: 40px;
@@ -384,7 +385,7 @@
   gap: var(--ob-space-1);
   padding: 0 var(--ob-space-2);
   border: 0;
-  border-radius: var(--ob-radius-pill);
+  border-radius: var(--ob-radius-full);
   background: transparent;
   color: var(--ob-color-text);
   cursor: pointer;
@@ -513,8 +514,22 @@
   color: var(--ob-color-muted);
   font-family: var(--ob-font-mono);
   font-size: var(--ob-text-xs);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
+}
+
+:root[data-surface="console"] .app-shell.app-shell .ob-graph-approved-kicker {
+  text-transform: uppercase !important;
+}
+
+:root[data-surface="console"] .app-shell #main-content .ob-graph-tabs,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-tabs button,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-node,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-zoom,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-zoom button,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-filter-button,
+:root[data-surface="console"] .app-shell #main-content .ob-graph-icon-button {
+  border-radius: var(--ob-radius-full);
 }
 
 :root[data-surface="console"] .ob-graph-facts {
@@ -596,7 +611,7 @@
     padding: 2px;
   }
 
-  :root[data-surface="console"] .ob-graph-tabs button {
+  :root[data-surface="console"] .app-shell #main-content .ob-graph-tabs button {
     min-width: 54px;
     min-height: 36px;
     padding: 0 var(--ob-space-2);
@@ -615,7 +630,7 @@
     padding: 0 var(--ob-space-2);
   }
 
-  :root[data-surface="console"] .ob-graph-search input {
+  :root[data-surface="console"] .app-shell #main-content .ob-graph-search input[type="search"] {
     font-size: var(--ob-text-xs);
   }
 
