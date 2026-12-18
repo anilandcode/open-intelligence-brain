@@ -7,6 +7,10 @@
   color: var(--ob-color-ink);
 }
 
+:root[data-surface="console"] .app-shell #main-content > .ob-home {
+  margin-inline: auto;
+}
+
 :root[data-surface="console"] .ob-home-hero {
   display: grid;
   justify-items: start;
@@ -24,6 +28,10 @@
   font-size: var(--ob-text-xs);
   letter-spacing: 0.09em;
   text-transform: uppercase;
+}
+
+:root[data-surface="console"] .app-shell.app-shell .ob-home-kicker {
+  text-transform: uppercase !important;
 }
 
 :root[data-surface="console"] .ob-home-hero h1 {
@@ -72,8 +80,9 @@
   box-shadow: var(--ob-shadow-card);
 }
 
-:root[data-surface="console"] .ob-home-ask:focus-within {
-  outline: 2px solid var(--ob-color-focus);
+:root[data-surface="console"] .app-shell.app-shell .ob-home-ask:focus-within {
+  border-color: var(--ob-color-focus);
+  outline: 2px solid var(--ob-color-focus) !important;
   outline-offset: 2px;
 }
 
@@ -84,26 +93,24 @@
   color: var(--ob-color-accent);
 }
 
-:root[data-surface="console"] .ob-home-ask input {
+:root[data-surface="console"] .app-shell #main-content .ob-home-ask input#home-question[type="text"] {
   width: 100%;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
   padding: var(--ob-space-2) 0;
   border: 0;
+  border-radius: 0;
   outline: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--ob-color-ink);
   font: inherit;
   font-size: var(--ob-text-lg);
 }
 
-:root[data-surface="console"] .ob-home-ask input::placeholder {
+:root[data-surface="console"] .app-shell #main-content .ob-home-ask input#home-question[type="text"]::placeholder {
   color: var(--ob-color-muted);
   opacity: 1;
-}
-
-:root[data-surface="console"] .ob-home-ask input:focus-visible {
-  outline: 0;
 }
 
 :root[data-surface="console"] .ob-home-ask-submit {
@@ -123,6 +130,10 @@
   font: inherit;
   font-size: var(--ob-text-base);
   font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .app-shell.app-shell .ob-home-ask-submit {
+  border-radius: var(--ob-radius-pill);
 }
 
 :root[data-surface="console"] .ob-home-ask-submit:disabled {
@@ -172,11 +183,15 @@
 
 :root[data-surface="console"] .ob-home .today-list li {
   min-width: 0;
+  width: auto;
+  flex: 0 1 auto;
 }
 
 :root[data-surface="console"] .ob-home .today-list li button {
   display: inline-flex;
-  min-height: 44px;
+  width: auto;
+  height: 40px;
+  min-height: 40px;
   align-items: center;
   gap: var(--ob-space-2);
   padding: 0 var(--ob-space-3);
@@ -467,16 +482,18 @@
     height: 28px;
   }
 
-  :root[data-surface="console"] .ob-home-ask input {
-    font-size: var(--ob-text-base);
+  :root[data-surface="console"] .ob-home-ask-submit {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    gap: 0;
+    padding: 0;
+    border-radius: var(--ob-radius-pill);
   }
 
-  :root[data-surface="console"] .ob-home-ask-submit {
-    min-width: 76px;
-    min-height: 44px;
-    gap: var(--ob-space-1);
-    padding: 0 var(--ob-space-3);
-    font-size: var(--ob-text-sm);
+  :root[data-surface="console"] .ob-home-ask-label {
+    display: none;
   }
 
   :root[data-surface="console"] .ob-home .today-panel {

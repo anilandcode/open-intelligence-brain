@@ -216,7 +216,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Recent activity" });
     const question = "Which decision was approved last week?";
-    const questionInput = screen.getByPlaceholderText("Ask a question about anything you've saved…");
+    const questionInput = screen.getByPlaceholderText("Ask your Brain…");
     await user.type(questionInput, question);
     await user.click(within(questionInput.closest("form") as HTMLFormElement).getByRole("button", { name: "Ask" }));
 

@@ -175,10 +175,10 @@ export function OverviewView({
           type="text"
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="Ask a question about anything you've saved…"
+          placeholder="Ask your Brain…"
         />
-        <button className="ob-home-ask-submit" type="submit" disabled={!question.trim()}>
-          Ask<ArrowUp size={17} aria-hidden="true"/>
+        <button className="ob-home-ask-submit" type="submit" aria-label="Ask" disabled={!question.trim()}>
+          <span className="ob-home-ask-label">Ask</span><ArrowUp size={17} aria-hidden="true"/>
         </button>
       </form>
 
