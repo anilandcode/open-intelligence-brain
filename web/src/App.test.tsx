@@ -800,6 +800,35 @@ describe("App", () => {
     expect(window.sessionStorage.getItem("brain.google.state")).toBeNull();
   });
 
+  it("uses the saved console theme on the login gate and lets it be changed there", async () => {
+    const previousTheme = window.localStorage.getItem("brain.theme");
+    clearToken();
+    window.localStorage.setItem("brain.theme", "light");
+    window.history.replaceState(null, "", "#/login");
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes("/auth/status")) return mockJson({ sign_in_available: true, provider: "google" });
+      return mockJson({});
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await waitFor(() => {
+        expect(document.documentElement.dataset.surface).toBe("console");
+        expect(document.documentElement.dataset.theme).toBe("light");
+      });
+      await user.click(await screen.findByRole("button", { name: "Switch to dark theme" }));
+      await waitFor(() => {
+        expect(document.documentElement.dataset.theme).toBe("dark");
+        expect(window.localStorage.getItem("brain.theme")).toBe("dark");
+      });
+      expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument();
+    } finally {
+      if (previousTheme === null) window.localStorage.removeItem("brain.theme");
+      else window.localStorage.setItem("brain.theme", previousTheme);
+    }
+  });
+
   it("exchanges a Google redirect return for a session and offers the claim step", async () => {
     // Returning from accounts.google.com: the ID token rides in the URL fragment
     // and is exchanged once for a session (regression test: the embedded Google

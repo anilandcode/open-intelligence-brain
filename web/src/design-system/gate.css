@@ -1,0 +1,399 @@
+:root[data-surface="console"] .ob-gate-frame {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
+  gap: 16px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 16px;
+  background: var(--ob-color-canvas);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-gate-plate {
+  box-sizing: border-box;
+  display: flex;
+  min-width: 0;
+  min-height: calc(100vh - 32px);
+  min-height: calc(100dvh - 32px);
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: clamp(28px, 3.2vw, 48px);
+  border-radius: var(--ob-radius-lg);
+  background-color: var(--ob-color-surface-sunken);
+  background-position: center;
+  background-size: cover;
+  color: var(--ob-color-on-image);
+}
+
+:root[data-surface="console"] .ob-gate-plate-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.02em;
+}
+
+:root[data-surface="console"] .ob-gate-plate .ob-brand-mark {
+  width: 38px;
+  height: 38px;
+  color: var(--ob-color-on-image);
+}
+
+:root[data-surface="console"] .ob-gate-motto {
+  margin: auto 0 22px;
+  font-family: var(--ob-font-display);
+  font-size: clamp(48px, 5.2vw, 76px);
+  font-weight: 400;
+  letter-spacing: -0.055em;
+  line-height: 1.06;
+}
+
+:root[data-surface="console"] .ob-gate-motto em {
+  font-style: italic;
+}
+
+:root[data-surface="console"] .ob-gate-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-family: var(--ob-font-mono);
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+:root[data-surface="console"] .ob-gate-caption span {
+  width: var(--ob-marker-size);
+  height: var(--ob-marker-size);
+  flex: none;
+  background: var(--ob-color-brand);
+}
+
+:root[data-surface="console"] .ob-gate-door {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  place-items: center;
+  padding: 58px 36px 32px;
+}
+
+:root[data-surface="console"] .ob-gate-theme {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid var(--ob-color-line);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  cursor: pointer;
+}
+
+:root[data-surface="console"] .ob-gate-theme:hover {
+  background: var(--ob-color-surface-sunken);
+}
+
+:root[data-surface="console"] .ob-gate-theme:focus-visible,
+:root[data-surface="console"] .ob-gate-form :is(button, input, a):focus-visible {
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 3px;
+}
+
+:root[data-surface="console"] .ob-gate-form {
+  display: grid;
+  width: min(420px, 100%);
+  min-width: 0;
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 20px;
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.04em;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-wordmark .ob-brand-mark {
+  width: 30px;
+  height: 30px;
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-title {
+  margin: 0;
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: clamp(32px, 3.2vw, 42px);
+  font-weight: var(--ob-weight-medium);
+  letter-spacing: -0.055em;
+  line-height: 1.08;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-copy {
+  margin: -8px 0 0;
+  color: var(--ob-color-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+:root[data-surface="console"] .ob-gate-tabs {
+  width: 100%;
+}
+
+:root[data-surface="console"] .ob-gate-tabs .ob-gate-tabs-list {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: 4px;
+}
+
+:root[data-surface="console"] .ob-gate-tabs .ob-gate-tab {
+  min-width: 0;
+  min-height: 40px;
+  flex: 1 1 0;
+  border-radius: var(--ob-radius-full);
+  color: var(--ob-color-muted);
+  font-family: var(--ob-font-sans);
+  font-size: 13px;
+  font-weight: var(--ob-weight-medium);
+}
+
+:root[data-surface="console"] .ob-gate-tabs .ob-gate-tab[data-state="active"] {
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-gate-tabs .ob-gate-tab[data-state="active"] > span[aria-hidden="true"] {
+  border-color: var(--ob-color-line);
+  border-radius: inherit;
+  background: var(--ob-color-surface);
+  box-shadow: var(--ob-shadow-card);
+}
+
+:root[data-surface="console"] .ob-gate-tabs .ob-gate-tab-content {
+  margin-top: 18px;
+  color: var(--ob-color-text);
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-panel {
+  display: grid;
+  gap: 16px;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-panel > p {
+  margin: 0;
+  color: var(--ob-color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ob-color-muted);
+  font-size: 12px;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-divider::before,
+:root[data-surface="console"] .ob-gate-form .gate-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--ob-color-line);
+  content: "";
+}
+
+:root[data-surface="console"] .ob-gate-form .field {
+  min-width: 0;
+}
+
+:root[data-surface="console"] .ob-gate-form .field label {
+  margin-bottom: 8px;
+  color: var(--ob-color-text);
+  font-size: 13px;
+}
+
+:root[data-surface="console"] .ob-gate-form input.ob-gate-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  border: 1px solid var(--ob-color-line-strong);
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-color-surface);
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+  outline: none;
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .ob-gate-form input.ob-gate-input::placeholder {
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-gate-form input.ob-gate-input:focus-visible {
+  outline: 2px solid var(--ob-color-focus) !important;
+  outline-offset: 3px;
+  border-color: var(--ob-color-focus);
+}
+
+:root[data-surface="console"] .ob-gate-form .field .description,
+:root[data-surface="console"] .ob-gate-form .field .error {
+  padding-top: 8px;
+  font-size: 12px;
+}
+
+:root[data-surface="console"] .ob-gate-form .field .description {
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-error,
+:root[data-surface="console"] .ob-gate-form [role="alert"] {
+  color: var(--ob-color-danger);
+}
+
+:root[data-surface="console"] .ob-gate-form .ob-gate-primary {
+  display: inline-flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ob-color-accent-fill);
+  border-radius: var(--ob-radius-full);
+  background: var(--ob-color-accent-fill);
+  color: var(--ob-color-on-accent);
+  font-family: var(--ob-font-sans);
+  font-size: 14px;
+  font-weight: var(--ob-weight-medium);
+  box-shadow: none;
+}
+
+:root[data-surface="console"] .ob-gate-form .ob-gate-primary:hover:not(:disabled, [aria-disabled="true"]) {
+  filter: brightness(0.92);
+}
+
+:root[data-surface="console"] .ob-gate-form .ob-gate-primary:disabled,
+:root[data-surface="console"] .ob-gate-form .ob-gate-primary[aria-disabled="true"] {
+  border-color: var(--ob-color-line);
+  background: var(--ob-color-surface-sunken);
+  color: var(--ob-color-muted);
+  filter: none;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-actions {
+  display: grid;
+  gap: 12px;
+  margin-top: 0;
+  text-align: center;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-hint {
+  color: var(--ob-color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-back,
+:root[data-surface="console"] .ob-gate-form a {
+  color: var(--ob-color-muted);
+}
+
+:root[data-surface="console"] .ob-gate-form .gate-back:hover,
+:root[data-surface="console"] .ob-gate-form a:hover {
+  color: var(--ob-color-ink);
+}
+
+@media (max-width: 880px) {
+  :root[data-surface="console"] .ob-gate-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 0;
+  }
+
+  :root[data-surface="console"] .ob-gate-plate {
+    min-height: 200px;
+    height: 200px;
+    flex: none;
+    padding: 20px 24px;
+    border-radius: 0 0 var(--ob-radius-lg) var(--ob-radius-lg);
+  }
+
+  :root[data-surface="console"] .ob-gate-plate-brand {
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  :root[data-surface="console"] .ob-gate-plate .ob-brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+
+  :root[data-surface="console"] .ob-gate-motto {
+    margin: auto 0 8px;
+    font-size: clamp(34px, 8vw, 46px);
+  }
+
+  :root[data-surface="console"] .ob-gate-caption {
+    font-size: 9px;
+  }
+
+  :root[data-surface="console"] .ob-gate-door {
+    display: block;
+    min-height: calc(100vh - 200px);
+    min-height: calc(100dvh - 200px);
+    padding: 64px 24px 28px;
+  }
+
+  :root[data-surface="console"] .ob-gate-theme {
+    top: 12px;
+    right: 20px;
+  }
+
+  :root[data-surface="console"] .ob-gate-form {
+    margin: 0 auto;
+    gap: 16px;
+  }
+
+  :root[data-surface="console"] .ob-gate-form .gate-title {
+    font-size: clamp(30px, 8vw, 38px);
+  }
+}
+
+@media (max-width: 360px) {
+  :root[data-surface="console"] .ob-gate-plate {
+    padding-inline: 20px;
+  }
+
+  :root[data-surface="console"] .ob-gate-door {
+    padding-inline: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-surface="console"] .ob-gate-theme,
+  :root[data-surface="console"] .ob-gate-form :is(button, input, a) {
+    transition-duration: 0.01ms;
+  }
+}

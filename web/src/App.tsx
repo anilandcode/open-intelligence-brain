@@ -1,6 +1,6 @@
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, MessageSquareText, Mic2, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -12,8 +12,10 @@ import ArchitecturePage from "./ArchitecturePage";
 import LandingPage from "./LandingPage";
 import { PreviewPage } from "./PreviewPages";
 import { GraphMap } from "./GraphMap";
+import vellum from "./assets/optimism/vellum.webp";
 import { PeopleView } from "./People";
 import { WorkingMemoryView } from "./WorkingMemory";
+import { BrandMark } from "./shell/BrandMark";
 import { MobileNav } from "./shell/MobileNav";
 import { TopNav } from "./shell/TopNav";
 import type { NavItem } from "./shell/navigation";
@@ -263,10 +265,51 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
   );
 }
 
+function GateFrame({
+  children,
+  theme,
+  onThemeChange,
+}: {
+  children: ReactNode;
+  theme: "light" | "dark";
+  onThemeChange: (theme: "light" | "dark") => void;
+}) {
+  const themeLabel = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  return (
+    <div className="gate-page ob-gate-frame">
+      <section
+        className="ob-gate-plate"
+        aria-hidden="true"
+        style={{ backgroundImage: `linear-gradient(180deg, var(--ob-color-scrim) 0%, transparent 26%, var(--ob-color-scrim) 100%), url("${vellum}")` }}
+      >
+        <div className="ob-gate-plate-brand"><BrandMark/><span>Truly Agentic</span></div>
+        <p className="ob-gate-motto">Your knowledge,<br/><em>in your hands.</em></p>
+        <p className="ob-gate-caption"><span aria-hidden="true"/>Personal intelligence</p>
+      </section>
+      <div className="ob-gate-door">
+        <button
+          type="button"
+          className="ob-gate-theme"
+          aria-label={themeLabel}
+          onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")}
+        >
+          {theme === "dark" ? <Sun size={19} aria-hidden="true"/> : <Moon size={19} aria-hidden="true"/>}
+        </button>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /* The access credential is deliberately not part of the bundle. An unauthenticated
    browser is met with a gate: machine token paste always works; human sign-in
    appears when the deployment has an identity provider configured. */
-function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => void }) {
+function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
+  refused: boolean;
+  onUnlock: () => void;
+  theme: "light" | "dark";
+  onThemeChange: (theme: "light" | "dark") => void;
+}) {
   const [value, setValue] = useState("");
   const [mode, setMode] = useState<"token" | "signin">("token");
   const [signInAvailable, setSignInAvailable] = useState(false);
@@ -343,7 +386,7 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
         <>
           {/* Minted at click, not render (see google-signin.ts): the state/nonce
               pair must survive untouched from click until the redirect returns. */}
-          <Button type="button" onClick={() => { window.location.assign(buildGoogleAuthUrl()); }}>
+          <Button className="ob-gate-primary" type="button" onClick={() => { window.location.assign(buildGoogleAuthUrl()); }}>
             Sign in with Google
           </Button>
           <div className="gate-divider"><span>or use a credential below</span></div>
@@ -351,6 +394,7 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
       )}
       <Input
         id="brain-token"
+        className="ob-gate-input"
         label={label}
         type="password"
         value={value}
@@ -362,7 +406,7 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
         autoFocus
       />
       <div className="gate-actions">
-        <Button type="submit" loading={busy} disabled={!value.trim()}>
+        <Button className="ob-gate-primary" type="submit" loading={busy} disabled={!value.trim()}>
           {mode === "signin" ? "Sign in" : "Open the Brain"}
         </Button>
         <span className="gate-hint">
@@ -382,21 +426,21 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
   );
 
   return (
-    <div className="gate-page">
-      <form className="gate-card" onSubmit={submit}>
+    <GateFrame theme={theme} onThemeChange={onThemeChange}>
+      <form className="gate-card ob-gate-form" onSubmit={submit}>
         <div className="gate-wordmark">
-          <Brain size={20} strokeWidth={2.2} aria-hidden="true" />
+          <BrandMark/>
           <span>Open Brain</span>
         </div>
         <h1 className="gate-title">{title}</h1>
         <p className="gate-copy">{copy}</p>
         {signInAvailable ? (
-          <Tabs value={mode} onValueChange={(next) => { setMode(next as "token" | "signin"); setLocalError(""); }}>
-            <TabsList aria-label="Sign-in method">
-              <TabsTrigger value="signin">Sign in</TabsTrigger>
-              <TabsTrigger value="token">Access token</TabsTrigger>
+          <Tabs className="ob-gate-tabs" value={mode} onValueChange={(next) => { setMode(next as "token" | "signin"); setLocalError(""); }}>
+            <TabsList className="ob-gate-tabs-list" aria-label="Sign-in method">
+              <TabsTrigger className="ob-gate-tab" value="signin">Sign in</TabsTrigger>
+              <TabsTrigger className="ob-gate-tab" value="token">Access token</TabsTrigger>
             </TabsList>
-            <TabsContent value={mode}>
+            <TabsContent className="ob-gate-tab-content" value={mode}>
               <div className="gate-panel">{panel}</div>
             </TabsContent>
           </Tabs>
@@ -404,7 +448,7 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
           <div className="gate-panel">{panel}</div>
         )}
       </form>
-    </div>
+    </GateFrame>
   );
 }
 
@@ -413,7 +457,11 @@ function AccessGate({ refused, onUnlock }: { refused: boolean; onUnlock: () => v
    claims ownership once — deliberately, and it stops working the moment anyone
    else is a member (POST /auth/bootstrap fails closed). Mirrors the access-gate
    look so the hand-off from sign-in is seamless. */
-function ClaimGate({ onClaimed }: { onClaimed: () => void }) {
+function ClaimGate({ onClaimed, theme, onThemeChange }: {
+  onClaimed: () => void;
+  theme: "light" | "dark";
+  onThemeChange: (theme: "light" | "dark") => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   async function claim() {
@@ -430,10 +478,10 @@ function ClaimGate({ onClaimed }: { onClaimed: () => void }) {
     }
   }
   return (
-    <div className="gate-page">
-      <div className="gate-card">
+    <GateFrame theme={theme} onThemeChange={onThemeChange}>
+      <div className="gate-card ob-gate-form">
         <div className="gate-wordmark">
-          <Brain size={20} strokeWidth={2.2} aria-hidden="true" />
+          <BrandMark/>
           <span>Open Brain</span>
         </div>
         <h1 className="gate-title">Claim this Brain.</h1>
@@ -443,11 +491,11 @@ function ClaimGate({ onClaimed }: { onClaimed: () => void }) {
         </p>
         {localError && <Alert tone="danger" title={localError} />}
         <div className="gate-actions">
-          <Button type="button" onClick={claim} loading={busy}>Claim this Brain</Button>
+          <Button className="ob-gate-primary" type="button" onClick={claim} loading={busy}>Claim this Brain</Button>
           <span className="gate-hint">Only works while the workspace is empty.</span>
         </div>
       </div>
-    </div>
+    </GateFrame>
   );
 }
 
@@ -498,8 +546,9 @@ export default function App() {
   }, [route.screen]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = route.screen === "landing" || route.screen === "login" ? "light" : theme;
-    document.documentElement.dataset.surface = route.screen === "landing" || route.screen === "login" ? "public" : "console";
+    const publicLanding = route.screen === "landing" && SHOW_LANDING;
+    document.documentElement.dataset.theme = publicLanding ? "light" : theme;
+    document.documentElement.dataset.surface = publicLanding ? "public" : "console";
   }, [route.screen, theme]);
 
   function changeTheme(next: "light" | "dark") {
@@ -679,11 +728,11 @@ export default function App() {
   const capture = () => route.screen === "demo" ? navigate("import") : setShowCapture(true);
 
   // Console-first builds keep the public site off unless VITE_SHOW_LANDING=true.
-  if (route.screen === "landing") return SHOW_LANDING ? <LandingPage /> : <AccessGate refused={tokenRefused} onUnlock={unlock} />;
+  if (route.screen === "landing") return SHOW_LANDING ? <LandingPage /> : <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
   // Architecture is always public (no credential) so the live site can document the trust model.
   if (route.screen === "architecture") return <ArchitecturePage />;
-  if (route.screen === "login" || (route.screen === "console" && tokenRequired)) return <AccessGate refused={tokenRefused} onUnlock={unlock} />;
-  if (route.screen === "console" && needsMembership) return <ClaimGate onClaimed={() => { setNeedsMembership(false); setLoading(true); }} />;
+  if (route.screen === "login" || (route.screen === "console" && tokenRequired)) return <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
+  if (route.screen === "console" && needsMembership) return <ClaimGate onClaimed={() => { setNeedsMembership(false); setLoading(true); }} theme={theme} onThemeChange={changeTheme} />;
 
   return (
     <BrainClientContext.Provider value={client}><div className="app-shell ob-app-shell" data-view={view}>
