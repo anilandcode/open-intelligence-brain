@@ -1,6 +1,6 @@
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, Menu, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, MessageSquareText, Mic2, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -14,10 +14,12 @@ import { PreviewPage } from "./PreviewPages";
 import { GraphMap } from "./GraphMap";
 import { PeopleView } from "./People";
 import { WorkingMemoryView } from "./WorkingMemory";
+import { MobileNav } from "./shell/MobileNav";
+import { TopNav } from "./shell/TopNav";
+import type { NavItem } from "./shell/navigation";
+import { useMediaQuery } from "./shell/useMediaQuery";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
 import { api, Draft, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
-
-type NavItem = { id: View; label: string; icon: typeof Home; future?: boolean };
 
 const primaryNav: NavItem[] = [
   { id: "overview", label: "Home", icon: Home },
@@ -46,16 +48,14 @@ const moreNav: NavItem[] = [
   { id: "requests", label: "Requests", icon: Activity, future: true },
   { id: "settings", label: "Settings", icon: ShieldCheck, future: true },
 ];
-const navGroups = [{ label: "Brain", items: primaryNav }, { label: "More", items: moreNav }];
 
 /** Preview pages are mock-ups: the demo shows them, the live console leaves them out. */
 function visibleNav(showPreviews: boolean) {
-  return navGroups.map(group => ({ ...group, items: group.items.filter(item => showPreviews || !item.future) })).filter(group => group.items.length > 0);
+  return {
+    primary: primaryNav.filter((item) => showPreviews || !item.future),
+    more: moreNav.filter((item) => showPreviews || !item.future),
+  };
 }
-
-const navLabel = Object.fromEntries(
-  navGroups.flatMap(group => group.items).map((item) => [item.id, item.label]),
-) as Record<View, string>;
 
 const titleMap: Record<View, { title: string; description: string }> = {
   overview: {
@@ -117,46 +117,6 @@ function readTheme(): "light" | "dark" {
   try { return localStorage.getItem("brain.theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
 }
 
-function readMoreNavExpanded() {
-  try { return localStorage.getItem("brain.nav.more") === "true"; } catch { return false; }
-}
-
-function AppNav({
-  label, items, view, proposalCount, onNavigate, expanded, onToggle,
-}: {
-  label: string; items: NavItem[]; view: View; proposalCount: number; onNavigate: (view: View) => void;
-  expanded?: boolean; onToggle?: () => void;
-}) {
-  const collapsible = onToggle !== undefined;
-  return (
-    <div className="nav-group">
-      {collapsible
-        ? <button className="nav-label nav-group-toggle" type="button" aria-expanded={expanded} aria-controls="more-navigation" onClick={onToggle}><span>{label}</span><ChevronRight size={14} aria-hidden="true" /></button>
-        : <span className="nav-label">{label}</span>}
-      <ul id={collapsible ? "more-navigation" : undefined} hidden={collapsible && !expanded}>
-        {items.map((item) => {
-          const Icon = item.icon;
-          return (
-            <li key={item.id}>
-              <button
-                className={view === item.id ? "active" : ""}
-                onClick={() => onNavigate(item.id)}
-                aria-current={view === item.id ? "page" : undefined}
-                aria-label={`${item.label}${item.id === "inbox" && proposalCount > 0 ? ` ${proposalCount}` : ""}${item.future ? " Preview" : ""}`}
-              >
-                <Icon size={17} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.id === "inbox" && proposalCount > 0 && <span className="nav-count">{proposalCount}</span>}
-                {item.future && view !== item.id && <span className="nav-preview">Preview</span>}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
 type PaletteItem = {
   id: string;
   label: string;
@@ -193,7 +153,11 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
   const items = useMemo<PaletteItem[]>(() => {
     const needle = query.toLowerCase().trim();
     const hit = (value: string) => !needle || value.toLowerCase().includes(needle);
-    const navRows = visibleNav(showPreviews).flatMap(({label,items}) => items.map(item => ({ item, group: label })));
+    const navGroups = visibleNav(showPreviews);
+    const navRows = [
+      ...navGroups.primary.map((item) => ({ item, group: "Primary" })),
+      ...navGroups.more.map((item) => ({ item, group: "More" })),
+    ];
     const nav: PaletteItem[] = navRows.map(({ item, group }) => {
       const Icon = item.icon;
       return {
@@ -507,37 +471,12 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [showCapture, setShowCapture] = useState(false);
   const [showBackup, setShowBackup] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState("General");
-  const [compact, setCompact] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 880px)").matches);
-  const sidebarRef = useRef<HTMLElement>(null);
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(max-width: 880px)");
-    const change = (event: MediaQueryListEvent) => setCompact(event.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  useEffect(() => {
-    if (!compact || !menuOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const opener = menuButtonRef.current;
-    const sidebar = sidebarRef.current;
-    const targets = () => Array.from(sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href]') ?? []).filter(element => !element.closest("[hidden]"));
-    targets()[0]?.focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); setMenuOpen(false); }
-      if (event.key !== "Tab") return;
-      const items = targets(); const first = items[0]; const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-    document.addEventListener("keydown", trap);
-    return () => { document.removeEventListener("keydown", trap); (opener ?? previous)?.focus(); };
-  }, [compact, menuOpen]);
+  const compact = useMediaQuery("(max-width: 880px)");
+  const medium = useMediaQuery("(max-width: 1180px)");
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [moreNavExpanded, setMoreNavExpanded] = useState(readMoreNavExpanded);
   const [askSeed, setAskSeed] = useState("");
   // The token is not in the bundle, so the page starts locked until this browser
   // presents one. `tokenRefused` only distinguishes a wrong token from none.
@@ -560,21 +499,12 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = route.screen === "landing" || route.screen === "login" ? "light" : theme;
-    document.documentElement.dataset.accent = "blue";
     document.documentElement.dataset.surface = route.screen === "landing" || route.screen === "login" ? "public" : "console";
   }, [route.screen, theme]);
 
   function changeTheme(next: "light" | "dark") {
     try { localStorage.setItem("brain.theme", next); } catch { /* Preference remains in memory. */ }
     setTheme(next);
-  }
-
-  function toggleMoreNav() {
-    setMoreNavExpanded((expanded) => {
-      const next = !expanded;
-      try { localStorage.setItem("brain.nav.more", String(next)); } catch { /* Preference remains in memory. */ }
-      return next;
-    });
   }
 
   async function refresh() {
@@ -712,7 +642,7 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setPaletteOpen(true);
-        setMenuOpen(false);
+        setMobileMoreOpen(false);
       }
     }
     document.addEventListener("keydown", handleCommandSearch);
@@ -722,7 +652,7 @@ export default function App() {
   function navigate(next: View, record?: string) {
     setRoute({ ...route, view: next, record });
     goTo(route.screen === "demo" ? "demo" : "console", next, record);
-    setMenuOpen(false);
+    setMobileMoreOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -732,9 +662,21 @@ export default function App() {
   }
 
   const current = titleMap[view];
-  const visibleGroups = visibleNav(route.screen === "demo");
-  const moreItems = visibleGroups.find((group) => group.label === "More")?.items ?? [];
-  const isMoreNavExpanded = moreNavExpanded || moreItems.some((item) => item.id === view);
+  const navigation = visibleNav(route.screen === "demo");
+  const proposalCount = loadedClient === client ? proposals.length : 0;
+  const accountStatus = route.screen === "demo"
+    ? "Demo workspace"
+    : ["localhost", "127.0.0.1"].includes(window.location.hostname)
+      ? "Local host"
+      : "Hosted interface";
+  const engineStatus = route.screen === "demo"
+    ? "sample"
+    : overview?.engine?.available
+      ? "available"
+      : overview
+        ? "unavailable"
+        : "unknown";
+  const capture = () => route.screen === "demo" ? navigate("import") : setShowCapture(true);
 
   // Console-first builds keep the public site off unless VITE_SHOW_LANDING=true.
   if (route.screen === "landing") return SHOW_LANDING ? <LandingPage /> : <AccessGate refused={tokenRefused} onUnlock={unlock} />;
@@ -744,75 +686,75 @@ export default function App() {
   if (route.screen === "console" && needsMembership) return <ClaimGate onClaimed={() => { setNeedsMembership(false); setLoading(true); }} />;
 
   return (
-    <BrainClientContext.Provider value={client}><div className="app-shell" data-view={view}>
-      <a className="skip-link" href="#main-content" onClick={e => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a>
-      <aside ref={sidebarRef} id="workspace-navigation" className={`sidebar ${menuOpen ? "sidebar--open" : ""}`} aria-label="Workspace navigation" role={compact ? "dialog" : undefined} aria-modal={compact && menuOpen ? true : undefined} aria-hidden={compact && !menuOpen ? true : undefined} inert={compact && !menuOpen}>
-        <button className="sidebar-close" aria-label="Close navigation drawer" onClick={() => setMenuOpen(false)}><X size={18}/></button>
-        <div className="brand">
-          <Brain size={22} strokeWidth={1.8} aria-hidden="true" />
-          <strong>Open Brain</strong>
-        </div>
-        <button className="command-button rail-command" aria-label="Search or jump to… ⌘K" aria-keyshortcuts="Meta+k Control+k" onClick={() => { setMenuOpen(false); setPaletteOpen(true); }}>
-          <Search size={15} aria-hidden="true" /><span>Search…</span><kbd>⌘K</kbd>
-        </button>
-        {view === "settings" ? <nav className="console-settings-nav" aria-label="Settings navigation">
-          <button className="settings-back" onClick={() => navigate("overview")}><ChevronRight size={14} aria-hidden="true"/><strong>Settings</strong></button>
-          <span className="nav-label">Organization</span>
-          {["General", "Governance", "Team", "Usage", "Advanced"].map(section => <button key={section} className={settingsSection === section ? "active" : ""} aria-current={settingsSection === section ? "page" : undefined} onClick={() => setSettingsSection(section)}><span>{section}</span>{section !== "General" && section !== "Governance" && <> <small>Preview</small></>}</button>)}
-          <span className="nav-label">Personal</span>
-          <button className={settingsSection === "Account" ? "active" : ""} aria-current={settingsSection === "Account" ? "page" : undefined} onClick={() => setSettingsSection("Account")}><span>Account</span> <small>Preview</small></button>
-        </nav> : <nav aria-label="Primary navigation">
-          {visibleGroups.map(group => <AppNav
-            key={group.label}
-            label={group.label}
-            items={group.items}
-            view={view}
-            proposalCount={loadedClient === client ? proposals.length : 0}
-            onNavigate={navigate}
-            expanded={group.label === "More" ? isMoreNavExpanded : undefined}
-            onToggle={group.label === "More" ? toggleMoreNav : undefined}
-          />)}
-        </nav>}
-        <div className="sidebar-footer">
-          <div className="rail-status">
-            <span className="status-light" aria-hidden="true" />
-            <span><strong>{route.screen === "demo" ? "Demo workspace" : ["localhost", "127.0.0.1"].includes(window.location.hostname) ? "Local host" : "Hosted interface"}</strong><small>Engine: {route.screen === "demo" ? "sample" : overview?.engine?.available ? "available" : overview ? "unavailable" : "unknown"}</small></span>
-            <ShieldCheck size={15} aria-hidden="true" />
-          </div>
-          <div className="rail-account">
-            <span className="workspace-avatar">L</span>
-            <span><strong>{route.screen === "demo" ? "Sample workspace" : "Token access"}</strong><small>{route.screen === "demo" ? "No API connection" : loadedClient === client ? "Authenticated with token" : "Token supplied · status unknown"}</small></span>
-            {route.screen !== "demo" && <button className="rail-action" aria-label="Change access token" title="Change access token" onClick={()=>goTo("login")}><KeyRound size={15}/></button>}
-            {route.screen !== "demo" && <button className="rail-action" onClick={() => setShowBackup(true)} title="Backup and restore workspace" aria-label="Backup and restore workspace"><Download size={15} /></button>}
-          </div>
-        </div>
-      </aside>
-
-      {menuOpen && <button className="scrim" tabIndex={-1} aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
-
-      <div className="main-column" inert={compact && menuOpen}>
-        <header className="topbar">
-          <div className="topbar-start">
-            <button ref={menuButtonRef} className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={menuOpen}><Menu size={20} /></button>
-            <button className="workspace-switcher" aria-label="Current workspace: Personal Brain" onClick={() => navigate("workspaces")}>
-              <span className="workspace-avatar">P</span><strong>Personal Brain</strong><span className="workspace-mode">{route.screen === "demo" ? "Demo" : "Workspace"}</span><ChevronRight size={13} aria-hidden="true" />
-            </button>
-            <nav className="topbar-crumbs" aria-label="Breadcrumb"><ChevronRight size={12} aria-hidden="true"/><span>{view === "settings" ? settingsSection : navLabel[view]}</span></nav>
-          </div>
-          <div className="topbar-actions">
-            {compact && <button className="mobile-search-button" aria-label="Open search" onClick={() => setPaletteOpen(true)}><Search size={16} aria-hidden="true"/></button>}
-            <button className="theme-button" type="button" onClick={() => changeTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
-            <button className="capture-button" onClick={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)}><Plus size={17} /> Capture source</button>
-          </div>
-        </header>
-
-        <main id="main-content" data-layout={["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
-          <header className="page-heading">
+    <BrainClientContext.Provider value={client}><div className="app-shell ob-app-shell" data-view={view}>
+      <a className="skip-link" href="#main-content" inert={compact && mobileMoreOpen} onClick={e => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a>
+      {compact ? (
+        <MobileNav
+          primaryItems={navigation.primary}
+          moreItems={navigation.more}
+          view={view}
+          proposalCount={proposalCount}
+          demo={route.screen === "demo"}
+          status={accountStatus}
+          engineStatus={engineStatus}
+          theme={theme}
+          moreOpen={mobileMoreOpen}
+          searchButtonRef={searchButtonRef}
+          onMoreOpenChange={setMobileMoreOpen}
+          onNavigate={navigate}
+          onSearch={() => setPaletteOpen(true)}
+          onThemeChange={changeTheme}
+          onCapture={capture}
+          onChangeAccessToken={() => goTo("login")}
+          onBackup={() => setShowBackup(true)}
+        />
+      ) : (
+        <TopNav
+          primaryItems={navigation.primary}
+          moreItems={navigation.more}
+          view={view}
+          proposalCount={proposalCount}
+          medium={medium}
+          demo={route.screen === "demo"}
+          status={accountStatus}
+          engineStatus={engineStatus}
+          theme={theme}
+          searchButtonRef={searchButtonRef}
+          onNavigate={navigate}
+          onSearch={() => setPaletteOpen(true)}
+          onThemeChange={changeTheme}
+          onCapture={capture}
+          onChangeAccessToken={() => goTo("login")}
+          onBackup={() => setShowBackup(true)}
+        />
+      )}
+      <div className="ob-main-column" inert={compact && mobileMoreOpen}>
+        <main id="main-content" className="ob-main-content" data-layout={["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
+          <header className="ob-page-heading">
             <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
             {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
-            {view === "sources" && <button className="primary-button btn--pill" onClick={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)}><Plus size={17} /> Add source</button>}
+            {view === "sources" && <button className="primary-button btn--pill" onClick={capture}><Plus size={17} /> Add source</button>}
             {view === "audit" && route.screen !== "demo" && <button className="secondary-button btn--pill" onClick={() => setShowBackup(true)}><Download size={17} /> Export / Restore data</button>}
           </header>
+
+          {view === "settings" && (
+            <nav className="ob-settings-nav" aria-label="Settings navigation">
+              <button type="button" className="ob-settings-back" onClick={() => navigate("overview")}>
+                <ChevronRight size={14} aria-hidden="true"/>Back
+              </button>
+              {["General", "Governance", "Team", "Usage", "Advanced", "Account"].map((section) => (
+                <button
+                  key={section}
+                  type="button"
+                  aria-current={settingsSection === section ? "page" : undefined}
+                  onClick={() => setSettingsSection(section)}
+                >
+                  <span>{section}</span>
+                  {!["General", "Governance"].includes(section) && <>{" "}<small>Preview</small></>}
+                </button>
+              ))}
+            </nav>
+          )}
 
           {error && <div className="alert alert--error" role="alert"><X size={18} /><span>{error}</span><button onClick={refresh}>Retry loading</button><button onClick={() => setError("")}>Dismiss</button></div>}
           {notice && <div className="alert alert--success" role="status"><Check size={18} /><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
@@ -875,7 +817,7 @@ export default function App() {
           sources={loadedClient === client ? sources : []}
           showPreviews={route.screen === "demo"}
           onNavigate={navigate}
-          focusFallbackRef={menuButtonRef}
+          focusFallbackRef={searchButtonRef}
           onClose={() => setPaletteOpen(false)}
         />
       )}

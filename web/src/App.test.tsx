@@ -69,7 +69,6 @@ describe("App", () => {
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
-    localStorage.removeItem("brain.nav.more");
     vi.stubGlobal("scrollTo", vi.fn());
     currentAgentTokens = [agentKey];
     // The bundle carries no token of its own, so the page meets every visitor —
@@ -157,7 +156,7 @@ describe("App", () => {
     clearToken();
   });
 
-  it("keeps rail search and secondary Settings navigation usable in the isolated demo", async () => {
+  it("keeps top navigation search and horizontal Settings navigation usable in the isolated demo", async () => {
     window.location.hash = "/demo/overview";
     const user = userEvent.setup();
     render(<App />);
@@ -172,7 +171,7 @@ describe("App", () => {
     await user.click(within(navigation).getByRole("button", { name: "Team Preview" }));
     expect(screen.getByRole("heading", { level: 1, name: "Team" })).toBeInTheDocument();
     expect(screen.getByText("Settings for team are not connected in this UI phase.")).toBeInTheDocument();
-    await user.click(within(navigation).getByRole("button", { name: "Settings" }));
+    await user.click(within(navigation).getByRole("button", { name: "Back" }));
     expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -187,16 +186,14 @@ describe("App", () => {
     expect(screen.getByText(source.title)).toBeInTheDocument();
   });
 
-  it("shows seven primary views and persists the More group toggle", async () => {
+  it("shows seven primary views and opens More without persisting it", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const user = userEvent.setup();
-    const { unmount } = render(<App />);
+    render(<App />);
     await screen.findByText("Recent sources");
     const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
-    const primaryGroup = navigation.querySelector(".nav-group");
-    expect(primaryGroup).not.toBeNull();
-    const labels = within(primaryGroup as HTMLElement)
-      .getAllByRole("button")
-      .map((button) => button.querySelector("span:not(.nav-count)")?.textContent);
+    const labels = Array.from(navigation.querySelectorAll(".ob-nav-link"))
+      .map((button) => button.querySelector("span")?.textContent);
     expect(labels).toEqual(["Home", "Review", "Brain", "Ask", "Sources", "Graph", "Agents"]);
 
     const more = within(navigation).getByRole("button", { name: "More" });
@@ -204,16 +201,10 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument();
     await user.click(more);
     expect(more).toHaveAttribute("aria-expanded", "true");
-    expect(localStorage.getItem("brain.nav.more")).toBe("true");
     expect(screen.getByRole("button", { name: "Import" })).toBeInTheDocument();
-    unmount();
-
-    render(<App />);
-    const persistedMore = within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("button", { name: "More" });
-    expect(persistedMore).toHaveAttribute("aria-expanded", "true");
-    await user.click(persistedMore);
-    expect(persistedMore).toHaveAttribute("aria-expanded", "false");
-    expect(localStorage.getItem("brain.nav.more")).toBe("false");
+    await user.keyboard("{Escape}");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Search or jump to… ⌘K" }));
     const paletteResults = screen.getByRole("listbox", { name: "Results" });
     expect(within(paletteResults).getByRole("option", { name: /Import/ })).toBeInTheDocument();
@@ -400,7 +391,7 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("button", {name: /Send a written recap/});
-    await user.click(screen.getByRole("button", {name: /Approve to Brain/}));
+    await user.click(screen.getByRole("button", {name: /Approve wording/}));
     await screen.findByText(/approved and added/i);
     await user.click(screen.getByRole("button", {name: "Brain"}));
     await screen.findByRole("button", {name: /Send a written recap/});
@@ -601,6 +592,7 @@ describe("App", () => {
     });
     const user = userEvent.setup();
     render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account and workspace" }));
     await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
     const dialog = await screen.findByRole("dialog", { name: "Backup & Restore" });
     await user.click(within(dialog).getByRole("tab", { name: "Move a Brain here" }));
@@ -670,6 +662,7 @@ describe("App", () => {
     });
     const user = userEvent.setup();
     render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account and workspace" }));
     await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
     const dialog = await screen.findByRole("dialog", { name: "Backup & Restore" });
     await user.click(within(dialog).getByRole("tab", { name: "Move a Brain here" }));
@@ -697,7 +690,6 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Turns Preview" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Settings Preview" })).toBeNull();
     unmount();
-    localStorage.removeItem("brain.nav.more");
     window.history.replaceState(null, "", "#/demo/overview");
     render(<App/>);
     await user.click(screen.getByRole("button", { name: "More" }));
@@ -723,40 +715,32 @@ describe("App", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("contains mobile navigation focus and restores it on Escape", async () => {
+  it("contains mobile More navigation focus and restores it on Escape", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    localStorage.setItem("brain.nav.more", "true");
     window.history.replaceState(null, "", "#/demo/brain");
     const user = userEvent.setup(); render(<App/>);
-    const opener = await screen.findByRole("button", {name:"Open navigation"});
+    const opener = await screen.findByRole("button", {name:"More"});
     expect(screen.queryByRole("dialog", {name:"Workspace navigation"})).toBeNull();
     await user.click(opener);
-    const close = screen.getByRole("button", {name:"Close navigation drawer"});
+    const close = screen.getByRole("button", {name:"Close navigation"});
     expect(close).toHaveFocus();
     await user.keyboard("{Shift>}{Tab}{/Shift}");
-    expect(screen.getByRole("button", {name:"Settings Preview"})).toHaveFocus();
+    expect(screen.getByRole("button", {name:/Switch to (light|dark) theme/})).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(opener).toHaveFocus();
     expect(opener).toHaveAttribute("aria-expanded", "false");
-    await user.click(opener);
-    await user.click(screen.getByRole("button", {name:"Search or jump to… ⌘K"}));
-    const search = screen.getByRole("dialog", {name:"Search and jump to"});
-    fireEvent(search, new Event("cancel", {bubbles:true, cancelable:true}));
-    expect(opener).toHaveFocus();
-    expect(screen.queryByRole("dialog", {name:"Search and jump to"})).toBeNull();
   });
 
-  it("skips hidden More items in the mobile navigation focus trap", async () => {
+  it("opens mobile search and restores focus after cancelling the palette", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    localStorage.setItem("brain.nav.more", "false");
     window.history.replaceState(null, "", "#/demo/brain");
     const user = userEvent.setup(); render(<App/>);
-    const opener = await screen.findByRole("button", {name:"Open navigation"});
-    await user.click(opener);
-    const close = screen.getByRole("button", {name:"Close navigation drawer"});
-    expect(close).toHaveFocus();
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-    expect(screen.getByRole("button", {name:"More"})).toHaveFocus();
+    const searchButton = await screen.findByRole("button", {name:"Open search"});
+    await user.click(searchButton);
+    const search = screen.getByRole("dialog", {name:"Search and jump to"});
+    fireEvent(search, new Event("cancel", {bubbles:true, cancelable:true}));
+    expect(searchButton).toHaveFocus();
+    expect(screen.queryByRole("dialog", {name:"Search and jump to"})).toBeNull();
   });
 
   it("offers the first-owner claim to a signed-in stranger with no membership", async () => {

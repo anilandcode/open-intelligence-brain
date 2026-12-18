@@ -12,9 +12,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: "./src/test-setup.ts",
-    // Top-level stylesheets keep their content so tests can read them with
-    // `?raw` (e.g. to check every theme token they reference is defined).
-    css: { include: [/\/src\/[\w-]+\.css(\?|$)/] },
+    // Top-level and console design-system stylesheets keep their content so
+    // tests can read them with `?raw` (e.g. to check every theme token).
+    css: { include: [/\/src\/(?:[\w-]+|design-system\/[\w-]+)\.css(\?|$)/] },
     globals: true,
     exclude: ["**/node_modules/**", "**/dist/**", "**/e2e/**"],
     // The landing is a non-secret build flag (VITE_SHOW_LANDING). These tests

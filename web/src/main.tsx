@@ -31,6 +31,7 @@ import "./components/arc/foundation.css";
 import "./arc-theme.css";
 import "./gate.css";
 import "./console-arc.css";
+import "./design-system/index.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

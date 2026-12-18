@@ -1,0 +1,42 @@
+:root[data-surface="console"] body {
+  background: var(--ob-color-canvas);
+  color: var(--ob-color-ink);
+  font-family: var(--ob-font-sans);
+  font-size: var(--ob-text-base);
+  font-weight: var(--ob-weight-regular);
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-surface="console"] :focus-visible {
+  outline: 2px solid var(--ob-color-focus);
+  outline-offset: 2px;
+}
+
+:root[data-surface="console"] ::selection {
+  background: var(--ob-color-accent-soft);
+  color: var(--ob-color-ink);
+}
+
+:root[data-surface="console"] .ob-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-surface="console"] [class^="ob-"],
+  :root[data-surface="console"] [class*=" ob-"] {
+    animation: none !important;
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}

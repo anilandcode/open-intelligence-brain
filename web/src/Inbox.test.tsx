@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { InboxView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
-import type { Proposal } from "./api";
+import type { Proposal, SourceVersion } from "./api";
 
 function proposal(id: string, sourceId: string, title: string, statement: string): Proposal {
   return { id, source_id: sourceId, source_title: title, type: "decision", statement, rationale: "", source_excerpt: statement, status: "proposed", critic_notes: "", tags: "[]", created_at: "2026-10-27T10:00:00Z" };
@@ -15,12 +15,12 @@ const queue = [
   proposal("p3", "s2", "Hiring notes", "We hire a second designer this quarter."),
 ];
 
-function renderInbox(client: Partial<BrainClient>) {
+function renderInbox(client: Partial<BrainClient>, proposals = queue) {
   const onChanged = vi.fn(async () => {});
   const onNotice = vi.fn();
   render(
     <BrainClientContext.Provider value={{ ...createDemoClient(), ...client } as BrainClient}>
-      <InboxView proposals={queue} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()} />
+      <InboxView proposals={proposals} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()}/>
     </BrainClientContext.Provider>,
   );
   return { onChanged, onNotice };
@@ -49,12 +49,13 @@ describe("review inbox", () => {
     const dismissSourceProposals = vi.fn(async () => ({ source_id: "s1", rejected: 2 }));
     renderInbox({ dismissSourceProposals });
     const pricing = screen.getByRole("group", { name: "Pricing notes" });
-    const dismiss = pricing.querySelector(".queue-dismiss") as HTMLButtonElement;
-    fireEvent.click(dismiss);
+    const actions = within(pricing).getByRole("button", { name: "Actions for Pricing notes" });
+    fireEvent.click(actions);
+    expect(actions).toHaveAttribute("aria-expanded", "true");
     expect(dismissSourceProposals).not.toHaveBeenCalled();
-    expect(dismiss.textContent).toBe("Confirm: reject 2");
-    fireEvent.click(dismiss);
-    await waitFor(() => expect(dismissSourceProposals).toHaveBeenCalledWith("s1", expect.any(String)));
+    expect(within(pricing).getByText("Reject the 2 remaining from this source? The source stays unchanged.")).toBeInTheDocument();
+    fireEvent.click(within(pricing).getByRole("button", { name: "Reject 2" }));
+    await waitFor(() => expect(dismissSourceProposals).toHaveBeenCalledWith("s1", "Dismissed the rest of this source from the review queue"));
   });
 
   it("shows what an update would revise and can add it as a separate item", async () => {
@@ -73,7 +74,27 @@ describe("review inbox", () => {
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p9", update.statement, "", [], false, [], { review_by: null }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith("Approved. The existing item was revised and keeps its history."));
     fireEvent.click(screen.getByLabelText("Add as a separate item instead of revising it"));
-    expect(screen.getByRole("button", { name: /Approve to Brain/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve wording/ })).toBeTruthy();
+  });
+
+  it("places the conflict panel before the proposed wording in document order", () => {
+    const conflict: Proposal = { ...proposal("conflict", "s1", "Pricing notes", "The price is changing."), conflict_with_id: "k1" };
+    renderInbox({}, [conflict]);
+    const conflictPanel = screen.getByRole("alert");
+    const conflictWording = screen.getByRole("textbox", { name: "Proposed wording" });
+    expect(conflictPanel.compareDocumentPosition(conflictWording) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
+  it("places the relation panel before the proposed wording in document order", () => {
+    const update: Proposal = { ...proposal("update", "s2", "Renewal notes", "Renewals are annual."), relation: "update", target_knowledge_id: "k2", target_statement: "Renewals are monthly." };
+    render(
+      <BrainClientContext.Provider value={createDemoClient()}>
+        <InboxView proposals={[update]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()}/>
+      </BrainClientContext.Provider>,
+    );
+    const relationPanel = screen.getByText(/This looks like a change to an approved item:/).closest(".ob-relation-panel")!;
+    const relationWording = screen.getByRole("textbox", { name: "Proposed wording" });
+    expect(relationPanel.compareDocumentPosition(relationWording) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 
   it("sends the reviewer's people, companies and projects with the approval", async () => {
@@ -87,7 +108,7 @@ describe("review inbox", () => {
     const field = screen.getByLabelText("People, companies and projects") as HTMLInputElement;
     expect(field.value).toBe("Dana Lee (person), Renewals");
     fireEvent.change(field, { target: { value: "Dana Lee (person), Acme (company), acme (company)" } });
-    fireEvent.click(screen.getByRole("button", { name: /Approve to Brain/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p7", suggested.statement, "", [], false, [{ name: "Dana Lee", kind: "person" }, { name: "Acme", kind: "company" }], { review_by: null }));
   });
 
@@ -103,7 +124,146 @@ describe("review inbox", () => {
     expect(reviewBy.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     fireEvent.change(reviewBy, { target: { value: "2027-01-15" } });
     fireEvent.change(screen.getByLabelText("True as of"), { target: { value: "2026-10-01" } });
-    fireEvent.click(screen.getByRole("button", { name: /Approve to Brain/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p8", price.statement, "", [], false, [], { review_by: "2027-01-15T00:00:00Z", as_of: "2026-10-01T00:00:00Z" }));
+  });
+
+  it("opens proposal details on mobile and returns to the queue", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    renderInbox({});
+    const review = document.querySelector(".ob-review");
+    expect(review).toHaveAttribute("data-pane", "queue");
+    fireEvent.click(screen.getByRole("button", { name: /Enterprise customers pay annually/ }));
+    expect(review).toHaveAttribute("data-pane", "detail");
+    fireEvent.click(screen.getByRole("button", { name: "Back to queue" }));
+    expect(review).toHaveAttribute("data-pane", "queue");
+  });
+
+  it("changes the selected proposal with the pager", () => {
+    renderInbox({});
+    const desktopPager = () => document.querySelector(".ob-review-pager--desktop") as HTMLElement;
+    fireEvent.click(within(desktopPager()).getByRole("button", { name: "Next proposal" }));
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[1].statement);
+    fireEvent.click(within(desktopPager()).getByRole("button", { name: "Previous proposal" }));
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[0].statement);
+  });
+
+  it("navigates the grouped queue order with the pager and j shortcut", () => {
+    const interleaved = [
+      proposal("a2", "a", "Source A", "A2"),
+      proposal("b1", "b", "Source B", "B1"),
+      proposal("a1", "a", "Source A", "A1"),
+    ];
+    renderInbox({}, interleaved);
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.click(within(pager()).getByRole("button", { name: "Next proposal" }));
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue("A1");
+    expect(within(pager()).getByText("2 of 3")).toBeInTheDocument();
+
+    fireEvent.click(within(pager()).getByRole("button", { name: "Previous proposal" }));
+    fireEvent.keyDown(window, { key: "j" });
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue("A1");
+    expect(within(pager()).getByText("2 of 3")).toBeInTheDocument();
+  });
+
+  it("keeps desktop pager focus after selection and moves it off the disabled boundary button", () => {
+    renderInbox({});
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.click(within(pager()).getByRole("button", { name: "Next proposal" }));
+    expect(pager().querySelector('[data-pager="next"]')).toHaveFocus();
+    fireEvent.click(pager().querySelector('[data-pager="next"]')!);
+    expect(screen.getByRole("textbox", { name: "Proposed wording" })).toHaveValue(queue[2].statement);
+    expect(pager().querySelector('[data-pager="prev"]')).toHaveFocus();
+  });
+
+  it("shows the newest version containing the excerpt and marks its first occurrence", async () => {
+    const item = proposal("source-dialog", "s1", "Pricing notes", "Exact quote from the source.");
+    const version = (id: string, number: number, content: string): SourceVersion => ({
+      id,
+      source_id: "s1",
+      version: number,
+      content_hash: `hash-${id}`,
+      content,
+      parser_version: "test",
+      change_note: "",
+      created_at: `2026-10-${String(number + 1).padStart(2, "0")}T10:00:00Z`,
+      span_count: 1,
+      proposal_count: 1,
+    });
+    const sourceVersions = vi.fn(async () => [
+      version("v1", 1, `Earlier text. ${item.source_excerpt} Later text.`),
+      version("v2", 2, "The latest version no longer contains the quoted text."),
+    ]);
+    renderInbox({ sourceVersions }, [item]);
+    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pricing notes" });
+    await waitFor(() => expect(dialog).toHaveTextContent("Version 1 of 2"));
+    expect(dialog.querySelector("mark")?.textContent).toBe(item.source_excerpt);
+    expect(within(dialog).getByRole("region", { name: "Source text" })).toHaveAttribute("tabindex", "0");
+    expect(sourceVersions).toHaveBeenCalledWith("s1");
+  });
+
+  it("ignores review shortcuts while source evidence is open", async () => {
+    const sourceVersions = vi.fn(async (): Promise<SourceVersion[]> => []);
+    renderInbox({ sourceVersions });
+    const pager = () => document.querySelector('[data-pager-variant="desktop"]') as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    await screen.findByRole("dialog", { name: "Pricing notes" });
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "x" });
+    expect(within(pager()).getByText("1 of 3")).toBeInTheDocument();
+    expect(screen.getByLabelText("Select: Enterprise customers pay annually.")).not.toBeChecked();
+  });
+
+  it("preserves wording edits and restores focus after closing source evidence", async () => {
+    const item = proposal("source-dialog-edit", "s1", "Pricing notes", "Exact quote from the source.");
+    const sourceVersions = vi.fn(async (): Promise<SourceVersion[]> => [{
+      id: "v1",
+      source_id: "s1",
+      version: 1,
+      content_hash: "hash-v1",
+      content: `Before. ${item.source_excerpt} After.`,
+      parser_version: "test",
+      change_note: "Original",
+      created_at: "2026-10-28T10:00:00Z",
+      span_count: 1,
+      proposal_count: 1,
+    }]);
+    renderInbox({ sourceVersions }, [item]);
+    const wording = screen.getByRole("textbox", { name: "Proposed wording" });
+    fireEvent.change(wording, { target: { value: "Edited wording stays in the editor." } });
+    const trigger = screen.getByRole("button", { name: "Open source Pricing notes" });
+    fireEvent.click(trigger);
+    const close = await screen.findByRole("button", { name: "Close source evidence" });
+    expect(close).toHaveFocus();
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Pricing notes" })).not.toBeInTheDocument());
+    expect(wording).toHaveValue("Edited wording stays in the editor.");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("shows the latest source version and warning when no version contains the excerpt", async () => {
+    const item = proposal("source-dialog-missing", "s1", "Pricing notes", "Quoted text missing from history.");
+    const sourceVersions = vi.fn(async (): Promise<SourceVersion[]> => [
+      { id: "v1", source_id: "s1", version: 1, content_hash: "hash-v1", content: "Original content.", parser_version: "test", change_note: "Original", created_at: "2026-10-27T10:00:00Z", span_count: 1, proposal_count: 1 },
+      { id: "v2", source_id: "s1", version: 2, content_hash: "hash-v2", content: "Latest content.", parser_version: "test", change_note: "Edited", created_at: "2026-10-28T10:00:00Z", span_count: 1, proposal_count: 1 },
+    ]);
+    renderInbox({ sourceVersions }, [item]);
+    fireEvent.click(screen.getByRole("button", { name: "Open source Pricing notes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pricing notes" });
+    await waitFor(() => expect(dialog).toHaveTextContent("Version 2 of 2"));
+    expect(dialog).toHaveTextContent("Latest content.");
+    expect(dialog).toHaveTextContent("The quoted text isn't in any stored version of this source.");
+    expect(dialog.querySelector("mark")).toBeNull();
+  });
+
+  it("opens date details by default for time-sensitive proposals", () => {
+    const price: Proposal = { ...proposal("p8", "s8", "Pricing", "Enterprise pays 1200 dollars per seat."), time_sensitive: true };
+    render(
+      <BrainClientContext.Provider value={createDemoClient()}>
+        <InboxView proposals={[price]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()}/>
+      </BrainClientContext.Provider>,
+    );
+    expect(screen.getByText("Dates, people and projects").closest("details")).toHaveAttribute("open");
   });
 });
