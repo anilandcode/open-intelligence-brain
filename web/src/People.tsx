@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { ChevronRight, Plus, Search, Users } from "lucide-react";
+import { ChevronRight, Plus, Users } from "lucide-react";
+import { ListToolbar } from "./ListToolbar";
 import type { Entity, EntityDetail, EntityKind } from "./api";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
@@ -52,14 +53,16 @@ export function PeopleView({ recordId, onSelect, onNotice, onError }: Props) {
   const shown = entities.filter((entity) => (kind === "all" || entity.kind === kind) && (!needle || `${entity.name} ${entity.aliases.join(" ")}`.toLowerCase().includes(needle)));
 
   return (
-    <section className="brain-workspace panel-card">
-      <div className="brain-toolbar">
-        <search><form onSubmit={(event) => event.preventDefault()}><label className="sr-only" htmlFor="people-search">Search people, companies and projects</label><div className="search-field"><Search size={18} aria-hidden="true" /><input id="people-search" type="search" placeholder="Search names and aliases…" value={query} onChange={(event) => setQuery(event.target.value)} /></div></form></search>
-        <div className="filter-tabs" aria-label="Filter by kind">
-          <button className={kind === "all" ? "active" : ""} onClick={() => setKind("all")}>All <span>{entities.length}</span></button>
-          {ENTITY_KINDS.map((value) => <button key={value} className={kind === value ? "active" : ""} onClick={() => setKind(value)}>{KIND_LABEL[value]} <span>{entities.filter((entity) => entity.kind === value).length}</span></button>)}
-        </div>
-      </div>
+    <section className="ob-library">
+      <ListToolbar label="Search people, companies and projects" placeholder="Search names and aliases" query={query}
+        onQuery={setQuery} choices={kind === "all" ? [] : [KIND_LABEL[kind]]} onReset={() => setKind("all")}>
+        <select aria-label="Filter by kind" value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
+          <option value="all">All kinds ({entities.length})</option>
+          {ENTITY_KINDS.map(value => <option key={value} value={value}>{KIND_LABEL[value]} ({entities.filter(entity => entity.kind === value).length})</option>)}
+        </select>
+      </ListToolbar>
+      <details className="ob-add-name">
+      <summary><Plus size={16} aria-hidden="true" /> Add a name</summary>
       <form className="entity-add" onSubmit={add}>
         <label className="sr-only" htmlFor="entity-name">Name</label>
         <input id="entity-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Add a person, company, project or topic" minLength={2} maxLength={80} required />
@@ -67,9 +70,10 @@ export function PeopleView({ recordId, onSelect, onNotice, onError }: Props) {
         <select id="entity-kind" value={newKind} onChange={(event) => setNewKind(event.target.value as EntityKind)}>{ENTITY_KINDS.map((value) => <option key={value} value={value}>{value}</option>)}</select>
         <button className="primary-button" type="submit" disabled={adding || name.trim().length < 2}><Plus size={15} aria-hidden="true" /> Add</button>
       </form>
+      </details>
       <div className="knowledge-list knowledge-table">
         <div className="knowledge-table-head entity-row"><span>Name</span><span>Kind</span><span>Also known as</span><span>Items</span></div>
-        {shown.map((entity) => <button className="knowledge-table-row entity-row" key={entity.id} onClick={() => onSelect(entity.id)}><strong>{entity.name}</strong><span>{entity.kind}</span><span>{entity.aliases.join(", ")}</span><span>{entity.item_count}</span><ChevronRight size={16} /></button>)}
+        {shown.map((entity) => <button className="knowledge-table-row entity-row" aria-current={recordId === entity.id || undefined} key={entity.id} onClick={() => onSelect(entity.id)}><strong>{entity.name}</strong><span>{entity.kind}</span><span>{entity.aliases.join(", ")}</span><span>{entity.item_count} {entity.item_count === 1 ? "item" : "items"}</span><ChevronRight size={16} /></button>)}
         {shown.length === 0 && <EmptyState icon={<Users />} title={entities.length ? "No matches" : "No people or projects yet"}>{entities.length ? "Try another name or kind." : "Approve knowledge that names people, companies or projects, or add one above."}</EmptyState>}
       </div>
       {recordId && <EntityDrawer key={recordId} id={recordId} others={entities} onSelect={onSelect} onChanged={load} onNotice={onNotice} onError={onError} />}

@@ -40,5 +40,7 @@ describe("working memory", () => {
     expect(badge.length).toBeGreaterThan(0);
     fireEvent.click(screen.getAllByRole("button", { name: /Renewal discounts for annual/ })[0]);
     expect(props.onOpenSource).toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "something different" } });
+    expect(screen.queryByText("Unreviewed")).toBeNull();
   });
 });

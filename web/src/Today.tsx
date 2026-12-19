@@ -22,7 +22,7 @@ export function TodayPanel({ onNavigate }: { onNavigate: (view: View) => void })
 
   if (!today) return null;
   function open(view: string) {
-    if (view === "overview") { document.getElementById("gardening")?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (view === "overview") { document.getElementById("gardening")?.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" }); return; }
     onNavigate(view as View);
   }
   return (

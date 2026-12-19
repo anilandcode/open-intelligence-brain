@@ -1169,7 +1169,7 @@
 }
 
 .ingest-form select,
-.ingest-form input {
+.ingest-form .form-field input {
   width: min(420px, 100%);
   min-height: var(--control-height-sm);
   padding: 0 var(--space-3);
@@ -1179,10 +1179,6 @@
   color: var(--foreground);
   font-family: inherit;
   font-size: var(--text-sm);
-}
-
-.ingest-form .field-heading {
-  margin-top: var(--space-1);
 }
 
 .agent-access-page {

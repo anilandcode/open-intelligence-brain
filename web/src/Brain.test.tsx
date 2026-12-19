@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BrainView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
@@ -27,6 +27,35 @@ describe("brain dates", () => {
 });
 
 describe("brain list totals", () => {
+  it("ignores slow history responses after a search and after returning to live data", async () => {
+    const client = createDemoClient();
+    let finish!: (rows: Knowledge[]) => void;
+    vi.spyOn(client, "knowledge")
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce([fine])
+      .mockRejectedValueOnce(new Error("History offline"));
+    const error = vi.fn();
+    render(
+      <BrainClientContext.Provider value={client}>
+        <BrainView onSelect={vi.fn()} initial={[due]} onChanged={vi.fn()} onNotice={vi.fn()} onError={error} />
+      </BrainClientContext.Provider>,
+    );
+    fireEvent.click(screen.getByText("History"));
+    fireEvent.click(screen.getByLabelText("Include superseded"));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading history");
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "Lessons" } });
+    await screen.findByText(fine.statement);
+    await act(async () => finish([]));
+    expect(screen.getByRole("status")).toHaveTextContent("1 historical item");
+    fireEvent.change(search, { target: { value: "" } });
+    await screen.findByText("History unavailable");
+    expect(error).toHaveBeenCalledWith("History offline");
+    expect(screen.queryByText("No approved matches")).toBeNull();
+    fireEvent.click(screen.getByText("Reset to live"));
+    expect(screen.getByText(due.statement)).toBeVisible();
+  });
+
   it("shows the loaded knowledge count against the workspace total", () => {
     render(
       <BrainClientContext.Provider value={createDemoClient()}>

@@ -1,0 +1,75 @@
+@keyframes ob-reveal {
+  from { opacity: 0; translate: 0 4px; }
+}
+
+@keyframes ob-drawer {
+  from { opacity: 0; translate: var(--ob-drawer-offset); }
+}
+
+@keyframes ob-fade {
+  from { opacity: 0; }
+}
+
+:root[data-surface="console"] .app-shell #main-content dialog.detail-drawer {
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scroll-padding-top: 96px;
+
+  & > header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--ob-color-surface);
+  }
+  & > header h2 { max-height: 20dvh; overflow-y: auto; }
+  & > header button { flex: none; }
+}
+
+@media (max-width: 880px) {
+  :root[data-surface="console"] .app-shell #main-content dialog.detail-drawer {
+    --ob-drawer-offset: 0 12px;
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: 92dvh;
+    margin: auto auto 0;
+    overflow: auto;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-surface="console"] {
+    & .ob-main-content:not([data-layout="canvas"]),
+    & :is(dialog[open], .ob-account-popover, .ob-popover, .alert, .answer-card, .ob-settings-nav + section, [role="tabpanel"]:not([hidden])) {
+      animation: ob-reveal var(--ob-duration-feedback) var(--ob-enter);
+    }
+    & dialog.detail-drawer[open] {
+      animation: ob-drawer var(--ob-duration-panel) var(--ob-enter);
+    }
+    & dialog[open]::backdrop, & details[open] > :not(summary) {
+      animation: ob-fade var(--ob-duration-feedback) var(--ob-ease);
+    }
+    & .ob-graph-world { transition-duration: var(--ob-duration-panel); }
+    & .app-shell :is(button, [role="button"], summary, select, .search-field) {
+      transition: background-color var(--ob-duration-fast), color var(--ob-duration-fast),
+        border-color var(--ob-duration-fast), box-shadow var(--ob-duration-fast), filter var(--ob-duration-fast);
+    }
+    & .app-shell :is(button:enabled, summary, [role="button"]):active { filter: brightness(.88); }
+    & .app-shell :is(.knowledge-table-row, .source-table-row) svg {
+      transition: translate var(--ob-duration-feedback) var(--ob-ease);
+    }
+    & .app-shell :is(.knowledge-table-row, .source-table-row):hover svg { translate: 3px; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-surface="console"],
+  :root[data-surface="console"] *,
+  :root[data-surface="console"] *::before,
+  :root[data-surface="console"] *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

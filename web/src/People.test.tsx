@@ -38,6 +38,7 @@ describe("people and projects", () => {
     );
     expect(await screen.findByText("Record the rationale behind each product decision.")).toBeTruthy();
 
+    fireEvent.click(screen.getByText("Add a name"));
     fireEvent.change(screen.getByPlaceholderText("Add a person, company, project or topic"), { target: { value: "Customer week" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("Customer week added")));

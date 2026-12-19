@@ -221,22 +221,23 @@
   font-weight: var(--ob-weight-medium);
 }
 
-:root[data-surface="console"] .app-shell #main-content :is(.form-field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .form-field select, .form-field textarea, .form-row input, .form-row select, .form-row textarea, .import-form input, .import-form select, .import-form textarea, .ingest-form input, .ingest-form select, .ingest-form textarea, .revision-form input, .revision-form textarea, .input) {
-  min-height: 44px;
-  border: 1px solid var(--ob-color-line-strong);
-  border-radius: var(--ob-radius-md);
-  background: var(--ob-color-surface);
-  color: var(--ob-color-ink);
-  font-family: var(--ob-font-sans);
-  font-size: 14px;
-}
+:root[data-surface="console"] .app-shell #main-content .ingest-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ob-space-4);
 
-:root[data-surface="console"] .app-shell #main-content :is(.form-field textarea, .form-row textarea, .import-form textarea, .ingest-form textarea, .revision-form textarea) {
-  min-height: 112px;
-  padding: var(--ob-space-3);
+  & .form-field {
+    display: grid;
+    gap: var(--ob-space-2);
+    width: 100%;
+  }
+
+  & .form-field :is(label, p) {
+    margin: 0;
+  }
 }
 
 :root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search) {
+  gap: var(--ob-space-2);
   min-height: 44px;
   padding: 0 var(--ob-space-4);
   border: 1px solid var(--ob-color-line-strong);
@@ -248,18 +249,18 @@
 :root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search) input {
   min-width: 0;
   min-height: 40px;
+  padding: 0;
   border: 0;
   border-radius: 0;
-  outline: 0;
+  outline: none !important;
   background: transparent;
   color: var(--ob-color-ink);
   box-shadow: none;
 }
 
-:root[data-surface="console"] .app-shell #main-content :is(.form-field input, .form-field select, .form-field textarea, .form-row input, .form-row select, .form-row textarea, .import-form input, .import-form select, .import-form textarea, .ingest-form input, .ingest-form select, .ingest-form textarea, .revision-form input, .revision-form textarea, .search-field, .memory-search):focus,
-:root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search):focus-within {
+:root[data-surface="console"] .app-shell #main-content :is(.search-field, .memory-search):has(input:focus) {
   border-color: var(--ob-color-focus);
-  outline: 2px solid var(--ob-color-focus);
+  outline: 2px solid var(--ob-color-focus) !important;
   outline-offset: 2px;
   box-shadow: none;
 }
@@ -764,7 +765,7 @@
 }
 
 @media (max-width: 880px) {
-  :root[data-surface="console"] .app-shell #main-content :is(button, [role="button"], input, select, textarea, .ghost-icon, .secondary-button, .primary-button) {
+  :root[data-surface="console"] .app-shell #main-content :is(button, [role="button"], .ghost-icon, .secondary-button, .primary-button) {
     min-height: 44px;
   }
 
@@ -945,7 +946,10 @@
   text-transform: none;
 }
 
-:root[data-surface="console"] .app-shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="range"]):not([type="color"]):not([type="hidden"]), select, textarea) {
+:root[data-surface="console"] .app-shell[data-view] :is(
+  input:where(:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="range"], [type="color"])),
+  select, textarea
+) {
   box-sizing: border-box;
   min-height: 44px;
   padding: 0 var(--ob-space-3);
@@ -957,22 +961,22 @@
   font-size: 14px;
 }
 
-:root[data-surface="console"] .app-shell textarea {
+:root[data-surface="console"] .app-shell[data-view] textarea {
   min-height: 112px;
   padding: var(--ob-space-3);
 }
 
-:root[data-surface="console"] .app-shell :is(.search-field, .memory-search) input[type="search"] {
-  min-height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-:root[data-surface="console"] .app-shell :is(.search-field, .memory-search) input[type="search"]:focus-visible {
-  outline: 0;
+@media (forced-colors: none) {
+  :root[data-surface="console"] .app-shell[data-view] select:not([multiple], [size]) {
+    appearance: none;
+    padding-inline-end: 36px;
+    background-image:
+      linear-gradient(45deg, transparent 42%, currentColor 43% 63%, transparent 64%),
+      linear-gradient(-45deg, transparent 42%, currentColor 43% 63%, transparent 64%);
+    background-repeat: no-repeat;
+    background-size: 6px 6px;
+    background-position: right 17px center, right 12px center;
+  }
 }
 
 :root[data-surface="console"] .app-shell :is(input, select, textarea):focus-visible {
@@ -1143,26 +1147,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card {
-    overflow-x: auto;
-  }
-
-  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card .table {
-    width: max-content;
-    min-width: 360px;
-    max-width: none;
-    table-layout: auto;
-    white-space: nowrap;
-  }
-
   :root[data-surface="console"] .app-shell #main-content .panel-card .table :is(th, td) {
     overflow-wrap: anywhere;
     white-space: normal;
-  }
-
-  :root[data-surface="console"] .app-shell #main-content .analytics-layout .coverage-card .table :is(th, td) {
-    overflow-wrap: normal;
-    white-space: nowrap;
   }
 
   :root[data-surface="console"] .app-shell #main-content .connection-list .connection-row {

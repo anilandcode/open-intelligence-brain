@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AskView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
@@ -39,10 +39,42 @@ describe("playground", () => {
     expect(await screen.findByText("Enterprise customers pay annually.")).toBeTruthy();
     expect(screen.getAllByText("[1]")).toHaveLength(2);
     expect(screen.getByText("[2]")).toBeTruthy();
+    const trigger = screen.getAllByRole("button", { name: "Show evidence 1" })[1];
+    fireEvent.click(trigger);
+    const quote = screen.getByText("We bill enterprise annually.");
+    expect(quote.closest("details")).toHaveAttribute("open");
+    expect(quote.closest("details")?.querySelector("summary")).toHaveFocus();
+    const evidence = within(quote.closest("details")!);
+    expect(evidence.getByRole("link", { name: "Inspect original source" })).toHaveAttribute("href", expect.stringContaining("sources?record=s1"));
+    fireEvent.click(evidence.getByRole("button", { name: "Back to answer" }));
+    expect(trigger).toHaveFocus();
     expect(screen.getByText(/1 that could not be traced was left out/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save as test question" }));
     await waitFor(() => expect(addEvalQuestion).toHaveBeenCalledWith({ question: "How does enterprise billing work?", expected_ids: ["k1", "k2"] }));
     expect(await screen.findByText(/cites one of these items/)).toBeTruthy();
+  });
+
+  it.each([true, false])("returns to the answer text when evidence is opened directly (written=%s)", async (isWritten) => {
+    renderAsk({ chat: vi.fn(async () => ({ ...written, written: isWritten })) });
+    fireEvent.click(screen.getByRole("button", { name: /Ask the Brain/ }));
+    const answer = await screen.findByRole("region", { name: "Answer" });
+    const source = within(answer).getByText("Pricing");
+    fireEvent.click(source);
+    const evidence = within(source.closest("details")!);
+    fireEvent.click(evidence.getByRole("button", { name: "Back to answer" }));
+    expect(within(answer).getByText(/^Enterprise customers pay annually/).closest("p")).toHaveFocus();
+  });
+
+  it("clears the previous answer when the next request fails", async () => {
+    renderAsk({ chat: vi.fn().mockResolvedValueOnce(written).mockRejectedValueOnce(new Error("Unavailable")) });
+    const submit = screen.getByRole("button", { name: /Ask the Brain/ });
+    fireEvent.click(submit);
+    await screen.findByText("Enterprise customers pay annually.");
+    fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Who signed?" } });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unavailable");
+    expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
+    expect(screen.getByLabelText("Question")).toHaveValue("Who signed?");
   });
 
   it("saves an unanswered question as one the Brain should not answer, then runs the set", async () => {

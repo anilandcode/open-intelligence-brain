@@ -43,6 +43,7 @@ test.describe("Open Intelligence Brain E2E Suite", () => {
     await expect(page.locator("h1")).toContainText(/Your Brain/i);
 
     // Verify bi-temporal time-travel controls (Bit 5 / v2.1.0)
+    await page.locator("summary").filter({ hasText: "History" }).click();
     await expect(page.locator('input[type="datetime-local"]')).toBeVisible();
     await expect(page.getByRole("checkbox", { name: "Include superseded" })).toBeVisible();
 

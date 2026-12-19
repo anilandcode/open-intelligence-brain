@@ -60,7 +60,11 @@ export function AccountMenu({ demo, status, engineStatus, onChangeAccessToken, o
           {!demo && (
             <>
               <button type="button" className="ob-account-action" onClick={onChangeAccessToken}>Change access token</button>
-              <button type="button" className="ob-account-action" onClick={onBackup}>Backup and restore workspace</button>
+              <button type="button" className="ob-account-action" onClick={() => {
+                setOpen(false);
+                buttonRef.current?.focus();
+                onBackup();
+              }}>Backup and restore workspace</button>
             </>
           )}
         </div>

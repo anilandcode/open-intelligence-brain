@@ -382,9 +382,14 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "More" }));
     await user.click(screen.getByRole("button", { name: "Studio" }));
     expect(screen.getByRole("heading", { name: "Intelligence Studio" })).toBeInTheDocument();
-    // Studio now has live interview and draft tabs
-    expect(screen.getByText("Interviews")).toBeInTheDocument();
-    expect(screen.getByText("Drafts")).toBeInTheDocument();
+    const interviews = screen.getByRole("tab", { name: /Interviews/ });
+    const drafts = screen.getByRole("tab", { name: /Drafts/ });
+    expect(interviews).toHaveAttribute("aria-selected", "true");
+    interviews.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(drafts).toHaveFocus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tabpanel", { name: /Drafts/ })).toBeVisible();
   });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();
@@ -400,6 +405,20 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://bridge.trulyagentic.io/oauth/callback")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Scopes" })).toBeInTheDocument();
+  });
+  it("keeps an unconfirmed publication visible after refreshing the workspace", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).includes("/staged-actions/") ? mockJson({ status: "FAILED" }) : original(input, init),
+    );
+    window.history.replaceState(null, "", "#/console/connections");
+    const user = userEvent.setup();
+    render(<App />);
+    const publish = await screen.findByRole("button", { name: "Approve & publish" });
+    await user.click(publish);
+    await waitFor(() => expect(publish).toBeEnabled());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Publication not confirmed");
+    expect(screen.queryByText(/Published\. Recorded|Approved and executed/)).toBeNull();
   });
   it("renders a broker collision as a friendly message, not a dead end", async () => {
     window.history.replaceState(null, "", "/?error=ACCOUNT_ALREADY_CONNECTED_AS_ALIAS&existing_alias=personal-x");
@@ -593,6 +612,70 @@ describe("App", () => {
     ).toBe(false);
   });
 
+  it("requires a fresh empty-workspace preview and confirmation when the restore input changes", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let empty = true;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/restore/preview")) {
+        return mockJson({ schema_version: 4, valid: true, empty_workspace: empty, counts: {} });
+      }
+      return original(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account and workspace" }));
+    await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Backup & Restore" }));
+    await user.click(dialog.getByRole("tab", { name: "Restore" }));
+    await user.upload(dialog.getByLabelText("Select Backup File (.json or .oib)"), new File(["{}"], "sample.json", { type: "application/json" }));
+    const preview = dialog.getByRole("button", { name: "Preview Restore" });
+    await waitFor(() => expect(preview).toBeEnabled());
+    await user.click(preview);
+    await user.click(await dialog.findByRole("checkbox"));
+    expect(dialog.getByRole("button", { name: "Restore Workspace" })).toBeEnabled();
+    await user.type(dialog.getByLabelText(/Decryption Passphrase/), "test");
+    expect(dialog.queryByRole("button", { name: "Restore Workspace" })).toBeNull();
+    empty = false;
+    await user.click(dialog.getByRole("button", { name: "Preview Restore" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("empty workspace");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/restore"))).toBe(false);
+  });
+
+  it("blocks malformed backups and requires a new preview after a failed restore", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let valid = false;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/restore/preview")) {
+        return mockJson({ schema_version: 4, valid, empty_workspace: true, blockers: valid ? [] : ["Invalid backup"] });
+      }
+      if (String(input).endsWith("/restore")) return Promise.reject(new Error("Restore unavailable"));
+      return original(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Account and workspace" }));
+    await user.click(screen.getByRole("button", { name: "Backup and restore workspace" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Backup & Restore" }));
+    await user.click(dialog.getByRole("tab", { name: "Restore" }));
+    const file = dialog.getByLabelText("Select Backup File (.json or .oib)");
+    const preview = dialog.getByRole("button", { name: "Preview Restore" });
+    await user.upload(file, new File(["{"], "broken.json"));
+    await waitFor(() => expect(preview).toBeEnabled());
+    await user.click(preview);
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Invalid backup");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    valid = true;
+    await user.upload(file, new File(["{}"], "valid.json"));
+    await waitFor(() => expect(preview).toBeEnabled());
+    await user.click(preview);
+    await user.click(await dialog.findByRole("checkbox"));
+    await user.click(dialog.getByRole("button", { name: "Restore Workspace" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Restore unavailable");
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText("Workspace restored from backup.")).toBeNull();
+  });
+
   it("previews a transfer, posts passphrases in JSON, and gates transfer on the exact source id", async () => {
     const originalFetch = vi.mocked(fetch).getMockImplementation()!;
     const transferPreview = {
@@ -759,6 +842,9 @@ describe("App", () => {
     const searchButton = await screen.findByRole("button", {name:"Open search"});
     await user.click(searchButton);
     const search = screen.getByRole("dialog", {name:"Search and jump to"});
+    const input = within(search).getByRole("textbox");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input).toHaveAttribute("aria-activedescendant", within(search).getAllByRole("option").at(-1)!.id);
     fireEvent(search, new Event("cancel", {bubbles:true, cancelable:true}));
     expect(searchButton).toHaveFocus();
     expect(screen.queryByRole("dialog", {name:"Search and jump to"})).toBeNull();

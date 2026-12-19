@@ -60,6 +60,10 @@
   --ob-shadow-card: 0 1px 2px #1111110a;
   --ob-shadow-pop: 0 18px 48px #11111424, 0 2px 8px #1111110f;
   --ob-duration-fast: 120ms;
+  --ob-duration-feedback: 160ms;
+  --ob-duration-panel: 220ms;
+  --ob-drawer-offset: 12px 0;
+  --ob-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ob-ease: cubic-bezier(0.2, 0, 0, 1);
 
   --ob-z-nav: 40;
