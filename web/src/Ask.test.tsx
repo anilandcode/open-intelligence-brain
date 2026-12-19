@@ -54,6 +54,17 @@ describe("playground", () => {
     expect(await screen.findByText(/cites one of these items/)).toBeTruthy();
   });
 
+  it.each([true, false])("returns to the answer text when evidence is opened directly (written=%s)", async (isWritten) => {
+    renderAsk({ chat: vi.fn(async () => ({ ...written, written: isWritten })) });
+    fireEvent.click(screen.getByRole("button", { name: /Ask the Brain/ }));
+    const answer = await screen.findByRole("region", { name: "Answer" });
+    const source = within(answer).getByText("Pricing");
+    fireEvent.click(source);
+    const evidence = within(source.closest("details")!);
+    fireEvent.click(evidence.getByRole("button", { name: "Back to answer" }));
+    expect(within(answer).getByText(/^Enterprise customers pay annually/).closest("p")).toHaveFocus();
+  });
+
   it("clears the previous answer when the next request fails", async () => {
     renderAsk({ chat: vi.fn().mockResolvedValueOnce(written).mockRejectedValueOnce(new Error("Unavailable")) });
     const submit = screen.getByRole("button", { name: /Ask the Brain/ });

@@ -1334,6 +1334,7 @@ export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?:
   const [evalVersion, setEvalVersion] = useState(0);
   const [askCount, setAskCount] = useState(0);
   const [savingTest, setSavingTest] = useState(false);
+  const answerText = useRef<HTMLParagraphElement>(null);
   const citationButtons = useRef(new Map<number, HTMLButtonElement>());
   const seeded = useRef(false);
   const suggestions = ["What position do we hold most strongly?", "Which lessons are supported by evidence?", "What has changed recently?"];
@@ -1404,21 +1405,24 @@ export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?:
         <section className="answer-card panel-card" aria-label="Answer">
           <p className="ob-asked">Asked: {asked}</p>
           <header><span className={result.grounded ? "grounded-badge" : "ungrounded-badge"}>{result.grounded ? <ShieldCheck size={15} /> : <CircleDot size={15} />}{result.grounded ? "Grounded answer" : "Not enough approved knowledge"}</span></header>
-          {result.written && result.sentences?.length ? (
-            <p className="answer-text">{result.sentences.map((sentence, index) => <span key={index}>{sentence.text}{sentence.knowledge_ids.map(knowledgeId => (
-              <sup key={knowledgeId} className="answer-cite">{citationButton(citationNumber(knowledgeId))}</sup>
-            ))}{" "}</span>)}</p>
-          ) : <p className="answer-text">{result.answer}
-            {result.grounded && result.citations.length > 0 && <span className="answer-cite ob-answer-sources">
-              Evidence {result.citations.map((citation, i) => <span key={`${citation.knowledge_id}-${i}`}>{citationButton(i+1)}</span>)}
-            </span>}
-          </p>}
+          <p className="answer-text" ref={answerText} tabIndex={-1}>
+            {result.written && result.sentences?.length ? result.sentences.map((sentence, index) => (
+              <span key={index}>{sentence.text}{sentence.knowledge_ids.map(knowledgeId => (
+                <sup key={knowledgeId} className="answer-cite">{citationButton(citationNumber(knowledgeId))}</sup>
+              ))}{" "}</span>
+            )) : <>
+              {result.answer}
+              {result.grounded && result.citations.length > 0 && <span className="answer-cite ob-answer-sources">
+                Evidence {result.citations.map((citation, i) => <span key={`${citation.knowledge_id}-${i}`}>{citationButton(i+1)}</span>)}
+              </span>}
+            </>}
+          </p>
           {result.written && <p className="section-sub answer-note">Written by the model from the approved items below. Each sentence was checked against the items it cites{result.dropped_sentences ? `; ${result.dropped_sentences} that could not be traced ${result.dropped_sentences === 1 ? "was" : "were"} left out` : ""}.</p>}
           <div className="answer-save"><button className="secondary-button" type="button" onClick={saveAsTest} disabled={!asked || !!saved || savingTest}>{savingTest ? "Saving…" : "Save as test question"}</button>{saved && <span role="status">{saved}</span>}</div>
           {!result.grounded && (result.near_matches?.length ?? 0) > 0 && <div className="citations near-matches"><h2>Close, but not an answer</h2><p className="section-sub">These approved items share words with your question. Check them before relying on them.</p>{result.near_matches!.map((citation, index) => <EvidenceCitation key={`near-${citation.knowledge_id}-${index}`} index={index+1} title={citation.source_title} excerpt={citation.excerpt} knowledgeId={citation.knowledge_id} href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(citation.source_id)}`}/>)}</div>}
           {result.citations.length > 0 && <div className="citations"><h2>Evidence used</h2>{result.citations.map((citation, index) => (
             <EvidenceCitation key={`${citation.knowledge_id}-${index}`} index={index+1} id={`answer-source-${index+1}`}
-              onReturn={() => (citationButtons.current.get(index+1) ?? document.getElementById("question"))?.focus()}
+              onReturn={() => (citationButtons.current.get(index + 1) ?? answerText.current)?.focus()}
               title={citation.source_title} excerpt={citation.excerpt} knowledgeId={citation.knowledge_id}
               href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(citation.source_id)}`}/>
           ))}</div>}
