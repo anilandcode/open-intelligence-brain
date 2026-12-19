@@ -1,4 +1,5 @@
 import type { BrainClient } from "./client";
+import type { ChannelPolicy, OperationsData, RunDetail } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -73,7 +74,56 @@ export function createDemoClient(): BrainClient {
   });
   const linkedTo = (entityId: string) => knowledge.filter(k => k.status === "canonical" && (k.entities ?? []).some(chip => chip.id === entityId));
   const entityView = (e: Entity): Entity => ({ ...copy(e), item_count: linkedTo(e.id).length });
+  const policies = new Map<string, ChannelPolicy>();
+  const runs: RunDetail[] = [];
+  function sampleRun(key: string) {
+    const run = runs.find(row => row.turn.id === key);
+    if (!run) throw new Error("Sample run unavailable.");
+    return run;
+  }
+
   const client: BrainClient = {
+    operations: async (bucket, offset = 0, limit = 30) => {
+      const counts: OperationsData["counts"] = {};
+      for (const run of runs) counts[run.bucket] = (counts[run.bucket] ?? 0) + 1;
+      return {
+        counts, runs: copy(runs.filter(run => !bucket || run.bucket === bucket).slice(offset, offset + limit)),
+        worker_checked_at: null, worker_online: false, can_execute: true, can_verify: true,
+        pending_actions: (await client.stagedActions()).filter(action => action.status === "PENDING").length,
+      };
+    },
+    runDetail: async key => copy(sampleRun(key)),
+    assignGoal: async ({ goal, due_date, request_id }) => {
+      const turn_id = "sample-" + request_id;
+      if (runs.some(row => row.turn.id === turn_id)) return { turn_id };
+      const words = goal.toLowerCase().split(/\W+/).filter(word => word.length > 3);
+      const evidence = knowledge.find(item => words.some(word => item.statement.toLowerCase().includes(word)));
+      runs.unshift({
+        goal, due_date, owner: "Demo workspace", evidence: evidence ?? null,
+        bucket: evidence ? "needs_me" : "blocked", verified_at: null, verified_by: null,
+        turn: {
+          id: turn_id, channel: "Ask", action: "answer", status: "completed",
+          reason: "Sample keyword lookup", stop_reason: "plan_complete",
+          steps_used: 1, step_budget: 2, updated_at: date(), plan: ["search_knowledge"],
+          steps: [{ id: id("step"), kind: "tool", tool: "search_knowledge", created_at: date(),
+            summary: evidence ? "Found sample evidence." : "No matching sample knowledge." }],
+        },
+      });
+      return { turn_id };
+    },
+    verifyGoal: async key => {
+      const run = sampleRun(key);
+      if (!run.evidence) throw new Error("No matching sample knowledge.");
+      run.bucket = "verified";
+      run.verified_at = date();
+      run.verified_by = "Demo workspace";
+    },
+    stopTurn: async () => { throw new Error("Sample runs finish immediately."); },
+    channelPolicies: async () => copy([...policies.values()]),
+    setChannelPolicy: async policy => {
+      policies.set(policy.channel, copy(policy));
+      return copy(policy);
+    },
     authStatus: async () => ({ sign_in_available: false, provider: null }),
     claimLocalToken: async () => {
       throw new Error("Local access links are not available in the isolated demo.");

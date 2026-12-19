@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from .triage import TRIAGE_VERSION
 
@@ -646,6 +646,19 @@ class TurnStepRead(BaseModel):
     kind: str
     summary: str
     created_at: datetime
+
+    @field_validator("summary")
+    @classmethod
+    def hide_legacy_principal(cls, summary: str, info: ValidationInfo) -> str:
+        # Older resume steps interpolated the caller's principal, including
+        # legacy workspace tokens. Never expose that text in the transcript.
+        if info.data.get("kind") != "resume":
+            return summary
+        if summary.startswith("Approved by "):
+            return "Approved."
+        if summary.startswith("Rejected by "):
+            return "Rejected."
+        return summary
 
 
 class TurnRead(BaseModel):

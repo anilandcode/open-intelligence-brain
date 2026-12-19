@@ -111,6 +111,10 @@ describe("App", () => {
       }
       if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
+      if (url.includes("/api/v1/operations?")) return mockJson({
+        runs: [], counts: {}, worker_online: false, worker_checked_at: null,
+        can_execute: true, can_verify: true, pending_actions: 1,
+      });
       if (url.includes("/integrity")) return mockJson(integrity);
       if (url.endsWith("/api/v1/gardening")) return mockJson(gardening);
       if (url.includes("/sources")) return mockJson([source]);
@@ -791,13 +795,102 @@ describe("App", () => {
     const liveNavigation = screen.getByRole("navigation", { name: "Primary navigation" });
     await user.click(within(liveNavigation).getByRole("button", { name: "More" }));
     await screen.findByRole("button", { name: "Working Memory" });
-    expect(screen.queryByRole("button", { name: "Turns Preview" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Agent runs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Settings Preview" })).toBeNull();
     unmount();
     window.history.replaceState(null, "", "#/demo/overview");
     render(<App/>);
     await user.click(screen.getByRole("button", { name: "More" }));
-    expect(await screen.findByRole("button", { name: "Turns Preview" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Settings Preview" })).toBeInTheDocument();
+  });
+
+  it("assigns a demo research goal, verifies its evidence and tracks the result locally", async () => {
+    window.history.replaceState(null, "", "#/demo/ask");
+    const user = userEvent.setup();
+    render(<App/>);
+    const input = await screen.findByLabelText("Question");
+    fireEvent.change(input, { target: { value: "Who owns the first customer week?" } });
+    await user.click(screen.getByRole("button", { name: "Assign a goal" }));
+    await user.click(screen.getByRole("button", { name: "Assign research" }));
+    const drawer = await screen.findByRole("dialog", { name: "Run details" });
+    expect(await within(drawer).findByText("Assign one named owner for the first customer week.")).toBeVisible();
+    await user.click(await within(drawer).findByRole("button", { name: "Verify result" }));
+    expect(await within(drawer).findByText(/Verified by/)).toBeVisible();
+    await user.click(within(drawer).getByRole("button", { name: "Close details" }));
+    expect(await screen.findByRole("button", { name: "Verified 1" })).toBeVisible();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("queues a workspace goal with its due date and stops the pending run", async () => {
+    window.history.replaceState(null, "", "#/console/ask");
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const goal = "What is the refund window?";
+    let stopped = false;
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (String(url).endsWith("/api/v1/work-items") && init?.method === "POST") {
+        return mockJson({ turn_id: "trn_1" });
+      }
+      if (String(url).endsWith("/api/v1/turns/trn_1/stop") && init?.method === "POST") {
+        stopped = true;
+        return mockJson({});
+      }
+      if (String(url).endsWith("/api/v1/operations/trn_1")) {
+        return mockJson({
+          goal, owner: "Workspace owner", due_date: "2027-01-31", bucket: stopped ? "history" : "in_progress",
+          turn: { id: "trn_1", status: stopped ? "cancelled" : "pending", steps_used: 0,
+            step_budget: 2, steps: [], plan: ["search_knowledge"], stop_reason: stopped ? "stopped_by_user" : "" },
+        });
+      }
+      return original(url, init);
+    });
+    const user = userEvent.setup();
+    render(<App/>);
+    fireEvent.change(await screen.findByLabelText("Question"), { target: { value: goal } });
+    await user.click(screen.getByRole("button", { name: "Assign a goal" }));
+    fireEvent.change(screen.getByLabelText(/Due date/), { target: { value: "2027-01-31" } });
+    await user.click(screen.getByRole("button", { name: "Assign research" }));
+    const drawer = await screen.findByRole("dialog", { name: "Run details" });
+    expect(await within(drawer).findByText(goal)).toBeVisible();
+    const request = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/api/v1/work-items"));
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      goal, due_date: "2027-01-31", request_id: expect.any(String),
+    });
+    await user.click(await within(drawer).findByRole("button", { name: "Stop run" }));
+    expect(await within(drawer).findByText("Ended · stopped by user")).toBeVisible();
+    expect(within(drawer).queryByRole("button", { name: "Stop run" })).toBeNull();
+  });
+
+  it("shows a blocked demo assignment without a verification action", async () => {
+    window.history.replaceState(null, "", "#/demo/ask");
+    const user = userEvent.setup();
+    render(<App/>);
+    fireEvent.change(await screen.findByLabelText("Question"), { target: { value: "Unmatchedxyz?" } });
+    await user.click(screen.getByRole("button", { name: "Assign a goal" }));
+    await user.click(screen.getByRole("button", { name: "Assign research" }));
+    const drawer = await screen.findByRole("dialog", { name: "Run details" });
+    expect(await within(drawer).findByText("Blocked")).toBeVisible();
+    expect(within(drawer).queryByRole("button", { name: "Verify result" })).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("loads a workspace channel policy and preserves its thresholds when saving a mode", async () => {
+    window.history.replaceState(null, "", "#/console/proactivity");
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const policy = { channel: "#sales", mode: "mentions", min_confidence: 0.4,
+      answer_threshold: 0.9, allow_investigate: false, react: true };
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (!String(url).endsWith("/proactivity")) return original(url, init);
+      if (init?.method === "PUT") return mockJson(JSON.parse(String(init.body)));
+      return mockJson([policy]);
+    });
+    const user = userEvent.setup();
+    render(<App/>);
+    await user.click(await screen.findByRole("button", { name: /#sales/ }));
+    await user.selectOptions(screen.getByLabelText("Mode"), "off");
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(await screen.findByText("Saved policy for #sales")).toBeVisible();
+    const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({ ...policy, mode: "off" });
   });
 
   it("opens a source deep link and reports an unavailable record", async () => {

@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from . import operations
 from . import turns as harness_turns
 from .access import (
     SENSITIVITY_RANK,
@@ -2299,13 +2300,18 @@ def intake_event(
     )
 
 
-def turn_detail(db: Session, turn: TurnRow) -> TurnDetail:
+def turn_detail(db: Session, turn: TurnRow, access: WorkspaceAccess) -> TurnDetail:
     detail = TurnDetail.model_validate(turn)
+    steps = [TurnStepRead.model_validate(step) for step in harness_turns.turn_steps(db, turn)]
+    # Older search summaries may contain a private snippet with no source ID
+    # to check. Limit the shared view of those steps to their result counts.
+    if "private" not in access.permitted or not access.has_scope("brain:read"):
+        for step in steps:
+            if step.tool == "search_knowledge":
+                step.summary = step.summary.partition(" Top: ")[0]
     return detail.model_copy(
         update={
-            "steps": [
-                TurnStepRead.model_validate(step) for step in harness_turns.turn_steps(db, turn)
-            ],
+            "steps": steps,
             "plan": harness_turns.turn_plan(turn),
             "active_tools": list(harness_turns.active_tools(turn.action)),
         }
@@ -2324,6 +2330,46 @@ def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> Turn
 
 def turn_conflict(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@app.get("/api/v1/operations")
+def operations_overview(
+    bucket: operations.Bucket | None = None,
+    limit: int = Query(default=30, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+) -> operations.Operations:
+    return operations.overview(db, access, bucket, limit, offset)
+
+
+@app.get("/api/v1/operations/{turn_id}")
+def operation_detail(
+    turn_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+) -> operations.RunDetail:
+    operations.check_access(access)
+    turn = load_turn_or_404(db, access, turn_id)
+    return operations.describe_run(db, access, turn_detail(db, turn, access))
+
+
+@app.post("/api/v1/work-items", status_code=201)
+def assign_goal(
+    payload: operations.Assignment,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    return {"turn_id": operations.assign(db, access, payload)}
+
+
+@app.post("/api/v1/work-items/{turn_id}/verify", status_code=204)
+def verify_goal(
+    turn_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    operations.verify(db, access, turn_id)
 
 
 @app.get("/api/v1/turns", response_model=list[TurnRead])
@@ -2347,7 +2393,7 @@ def get_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    return turn_detail(db, load_turn_or_404(db, access, turn_id))
+    return turn_detail(db, load_turn_or_404(db, access, turn_id), access)
 
 
 @app.post("/api/v1/turns/{turn_id}/step", response_model=StepResponse)
@@ -2391,7 +2437,7 @@ def steer_turn(
         harness_turns.steer_turn(db, access, turn, note=payload.note)
     except harness_turns.TurnConflict as exc:
         raise turn_conflict(exc) from exc
-    return turn_detail(db, turn)
+    return turn_detail(db, turn, access)
 
 
 @app.post("/api/v1/turns/{turn_id}/suspend", response_model=TurnDetail)
@@ -2409,7 +2455,7 @@ def suspend_turn(
         )
     except harness_turns.TurnConflict as exc:
         raise turn_conflict(exc) from exc
-    return turn_detail(db, turn)
+    return turn_detail(db, turn, access)
 
 
 @app.post("/api/v1/turns/{turn_id}/resume", response_model=TurnDetail)
@@ -2425,7 +2471,7 @@ def resume_turn(
         harness_turns.resume_turn(db, access, turn, approved=payload.approved, note=payload.note)
     except harness_turns.TurnConflict as exc:
         raise turn_conflict(exc) from exc
-    return turn_detail(db, turn)
+    return turn_detail(db, turn, access)
 
 
 @app.post("/api/v1/turns/{turn_id}/stop", response_model=TurnDetail)
@@ -2438,7 +2484,7 @@ def stop_turn(
     require_scope(access, "turns:execute")
     turn = load_turn_or_404(db, access, turn_id)
     stopped = harness_turns.stop_turn(db, access, turn, reason=(payload.reason if payload else ""))
-    return turn_detail(db, stopped)
+    return turn_detail(db, stopped, access)
 
 
 @app.get("/api/v1/proactivity", response_model=list[ProactivityRead])

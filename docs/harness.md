@@ -26,9 +26,9 @@ Each one exists to stop a specific failure, and each is pinned by a test in
 4. **Being named is the request.** An explicit mention or DM never depended on
    triage, so it is still answered when the reply is unreadable or the model
    says `PASS`. Silence here is the failure users actually notice.
-5. **A turn is a row, not a process.** Nothing spawns a background worker. A
-   turn is a database row with a status; whoever calls the next step advances
-   it. That is what makes "stop" real and makes a restart safe.
+5. **A turn survives a restart.** A separate worker leases pending rows for
+   five minutes. A worker can commit a result and transcript only while it
+   holds the lease and the turn is still pending.
 6. **The step budget ends a turn cleanly.** At the budget the turn completes
    with `stop_reason=budget_exhausted`; it does not fail and does not continue.
 7. **Write tools are unreachable from inside a turn.** Approving a proposal,
@@ -53,6 +53,24 @@ Each one exists to stop a specific failure, and each is pinned by a test in
 | POST | `/api/v1/turns/{id}/resume` | Approve or deny, and continue or end. |
 | POST | `/api/v1/turns/{id}/stop` | End it now, with a reason. |
 | GET/PUT | `/api/v1/proactivity` | Per-channel policy. PUT requires owner or admin. |
+| GET | `/api/v1/operations` | Workspace counts, filtered runs, worker check-in and pending action count. |
+| GET | `/api/v1/operations/{turn_id}` | Plan, transcript, shared research goal and current evidence. |
+| POST | `/api/v1/work-items` | Assign research with a goal, optional due date and a UUID request_id for safe replay. |
+| POST | `/api/v1/work-items/{turn_id}/verify` | Record owner or admin verification of a current result. |
+
+Operations requires `turns:read`. Reading evidence requires `brain:read`.
+Assigning and verifying also require
+`turns:execute`. Start the API before the worker so database setup has run,
+then run `python -m brain.worker` against the same database. Home reports a
+recent poll for 30 seconds. Due dates are for tracking. Agent runs and their
+goals are operational database records outside the knowledge export.
+
+The worker searches approved public and internal knowledge for a shared goal.
+It uses Ask's grounding rules and links the strongest usable citation. Missing
+evidence, a newer source version or a changed knowledge revision blocks
+verification. To research a changed question or source, assign a new goal.
+Stopping a run discards any unfinished result. Verifying a result records an
+audit event and leaves knowledge approval and external actions independent.
 
 ## Policy, per channel
 
@@ -77,9 +95,6 @@ records the rule that caused it in `TriageDecision.source` — `policy`,
 - **No Slack.** Intake is a plain HTTP endpoint. The event model has `channel`
   and `author` fields so a Slack or Teams adapter is a translation layer, not a
   rewrite, but no adapter exists yet.
-- **No leases, no multi-worker coordination.** The reference runs on Durable
-  Objects with leases. Our turns are rows with no lock, which is safe at one
-  worker and is the honest limit of this version.
 - **Not ported:** automations, skills, the tool catalog, org hierarchy and
   per-team ACLs, the memory tag registry, and the rollout cursors. The
   architecture spec already names the first three as out of scope.

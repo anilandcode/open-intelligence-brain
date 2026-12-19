@@ -40,7 +40,9 @@ The Caret landing uses lightweight synthetic React illustrations, Context/Eviden
 | Agents & MCP | **Live** | Connected-apps registry: every MCP client that reached this workspace (OAuth or direct bearer) with principal, role, calls, last-seen and status. Read-only tools; approval stays in the console |
 | Requests | Explicit preview entry | Synthetic operation/status/latency details, separate from domain Audit |
 | Insights | Explicit preview entry | Labelled sample report, separate from knowledge-health Analytics |
-| Turns / Proactivity | Explicit preview entries | Sample timeline and local policy controls; no execution or scheduling |
+| Home / Agent runs | Filter live activity, see worker check-ins, open transcripts, stop active runs and verify research results. Pending external actions link to Connections. | Local sample runs and decisions |
+| Ask / Assign a goal | Queue a shared research question with an optional due date. Owners and admins verify matching evidence. | Immediate lookup in sample records |
+| Proactivity | View channel policies. Owners and admins can save response modes, thresholds, investigations and reactions. | Local policy controls |
 | Settings | Local appearance preference works | General, Team, Usage, Advanced, Account administration previews |
 
 ## Frontend modules
