@@ -118,7 +118,7 @@
   color: var(--ink-soft);
   vertical-align: middle;
 }
-.table tbody tr:hover td { background: #f8f8f4; }
+.table tbody tr:hover td { background: var(--surface-soft); }
 .table tbody tr[aria-selected="true"] td { background: var(--accent-soft); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table .num { color: var(--ink); text-align: end; font-weight: 560; }
@@ -141,7 +141,7 @@
   text-transform: inherit;
   cursor: pointer;
 }
-.sort-button svg { color: var(--line-strong); }
+.sort-button svg { color: var(--muted); }
 .sort-button:hover { color: var(--ink); }
 .sort-button--active { color: var(--ink); }
 .sort-button--active svg { color: var(--accent); }

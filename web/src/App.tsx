@@ -74,7 +74,7 @@ const titleMap: Record<View, { title: string; description: string }> = {
   },
   brain: {
     title: "Your Brain",
-    description: "Search the positions, lessons, decisions, and language your organisation has explicitly approved.",
+    description: "Search approved knowledge and inspect the evidence behind it.",
   },
   studio: {
     title: "Intelligence Studio",
@@ -90,7 +90,7 @@ const titleMap: Record<View, { title: string; description: string }> = {
   },
   sources: {
     title: "Source library",
-    description: "Keep interviews, research, notes, and decisions separate from the interpretations built from them.",
+    description: "Original evidence and its versions, separate from approved knowledge.",
   },
   audit: {
     title: "Audit trail",
@@ -197,6 +197,10 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
     return [...filteredNav, ...canon, ...library];
   }, [query, knowledge, sources, onNavigate, showPreviews]);
 
+  useEffect(() => {
+    dialogRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [active, query]);
+
   function handleKey(event: ReactKeyboardEvent<HTMLInputElement>) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -230,6 +234,7 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
           placeholder="Search knowledge, sources, or jump to a view…"
           aria-label="Search knowledge, sources, or jump to a view"
           aria-controls="palette-results"
+          aria-activedescendant={items[active] ? `palette-option-${items[active].id}` : undefined}
         />
         <kbd>esc</kbd>
       </div>
@@ -241,11 +246,13 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
             {groupItems.map((item) => (
               <button
                 key={item.id}
+                id={`palette-option-${item.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={flatIndex(item) === active}
                 className={`palette-item ${flatIndex(item) === active ? "palette-item--active" : ""}`}
-                onMouseEnter={() => setActive(flatIndex(item))}
+                onMouseMove={() => setActive(flatIndex(item))}
                 onClick={() => { onClose(); item.run(); }}
               >
                 <span className="palette-item-icon">{item.icon}</span>
@@ -521,6 +528,10 @@ export default function App() {
   const [showBackup, setShowBackup] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState("General");
+  const currentSection = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    currentSection.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [route.view, settingsSection]);
   const compact = useMediaQuery("(max-width: 880px)");
   const medium = useMediaQuery("(max-width: 1180px)");
   const searchButtonRef = useRef<HTMLButtonElement>(null);
@@ -702,7 +713,7 @@ export default function App() {
     setRoute({ ...route, view: next, record });
     goTo(route.screen === "demo" ? "demo" : "console", next, record);
     setMobileMoreOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (next !== view) window.scrollTo({ top: 0, behavior: "instant" });
   }
 
   function askQuestion(question: string) {
@@ -778,7 +789,7 @@ export default function App() {
         />
       )}
       <div className="ob-main-column" inert={compact && mobileMoreOpen}>
-        <main id="main-content" className="ob-main-content" data-layout={view === "graph" ? "canvas" : ["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
+        <main key={view} id="main-content" className="ob-main-content" data-layout={view === "graph" ? "canvas" : ["import", "connectors", "connections", "agents", "api-keys", "insights", "proactivity", "settings"].includes(view) ? "narrow" : "wide"} tabIndex={-1}>
           {!["overview", "graph"].includes(view) && (
             <header className="ob-page-heading">
               <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
@@ -796,6 +807,7 @@ export default function App() {
               {["General", "Governance", "Team", "Usage", "Advanced", "Account"].map((section) => (
                 <button
                   key={section}
+                  ref={settingsSection === section ? currentSection : undefined}
                   type="button"
                   aria-current={settingsSection === section ? "page" : undefined}
                   onClick={() => setSettingsSection(section)}
@@ -810,7 +822,7 @@ export default function App() {
           {error && <div className="alert alert--error" role="alert"><X size={18} /><span>{error}</span><button onClick={refresh}>Retry loading</button><button onClick={() => setError("")}>Dismiss</button></div>}
           {notice && <div className="alert alert--success" role="status"><Check size={18} /><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
 
-          {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Synthetic data. All interactions stay in this page; no production API or AI service is connected.</span></div>}
+          {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Sample data only. No live services.</span></div>}
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
             <>
               {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
@@ -827,7 +839,7 @@ export default function App() {
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
               {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {view === "connections" && <ConnectionsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
+              {view === "connections" && <ConnectionsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "api-keys" && route.screen === "console" && <AgentAccessView onNotice={setNotice} onError={setError} />}
               {(["import", "workspaces", "requests", "insights", "turns", "proactivity", "settings"].includes(view) || (view === "api-keys" && route.screen === "demo")) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
             </>
@@ -851,7 +863,6 @@ export default function App() {
         <ExportRestoreDialog
           onClose={() => setShowBackup(false)}
           onNotice={setNotice}
-          onError={setError}
           onRestored={async () => {
             setShowBackup(false);
             setNotice("Workspace restored from backup.");

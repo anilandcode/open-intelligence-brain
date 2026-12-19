@@ -362,6 +362,14 @@
   gap: var(--ob-space-2);
   margin: 0 0 var(--ob-space-6);
   overflow-x: auto;
+  scroll-padding-inline: 16px;
+  padding-inline-end: var(--ob-space-1);
+  background:
+    linear-gradient(to right, var(--ob-color-canvas) 50%, transparent) left center / 32px 100% local,
+    linear-gradient(to left, var(--ob-color-canvas) 50%, transparent) right center / 32px 100% local,
+    linear-gradient(to right, var(--ob-color-line), transparent) left center / 12px 100% scroll,
+    linear-gradient(to left, var(--ob-color-line), transparent) right center / 12px 100% scroll;
+  background-repeat: no-repeat;
   border-bottom: 1px solid var(--ob-color-line);
   scrollbar-width: none;
 }
@@ -513,10 +521,16 @@
     font-size: 10px;
   }
 
+  :root[data-surface="console"] .ob-bottomnav-item--capture {
+    grid-template-rows: 34px 12px;
+    align-content: end;
+    padding-bottom: 5px;
+  }
+
   :root[data-surface="console"] .ob-bottomnav-capture {
     display: grid;
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
     flex: none;
     place-items: center;
     align-self: center;

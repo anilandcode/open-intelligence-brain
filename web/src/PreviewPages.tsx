@@ -3,6 +3,9 @@ import { Activity, ArrowRight, Brain, KeyRound, LockKeyhole, Search, Sparkles, U
 import type { ChatImportPreview, ChatImportResult, WorkspacePolicy } from "./api";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
+import { PanelTabs, Panel as TabPanel } from "./PanelTabs";
+import { Selection } from "./ListToolbar";
+import { LayoutGroup } from "motion/react";
 import GraphPreview from "./GraphPreview";
 import type { View } from "./routes";
 
@@ -81,7 +84,7 @@ function ChatImportPanel({
   }
 
   async function handleImport() {
-    if (!file || selectedIds.length === 0 || selectedIds.length > 500) return;
+    if (busy || !file || selectedIds.length === 0 || selectedIds.length > 500) return;
     setBusy("import");
     setError("");
     try {
@@ -400,9 +403,10 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
 
   async function importText(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const form = event.currentTarget;
     const data = new FormData(form);
-    setBusy(true); setImportError("");
+    setBusy(true); setImportError(""); setNotice("");
     try {
       await client.createSource({ title: String(data.get("title")), kind: String(data.get("kind")), sensitivity: String(data.get("sensitivity")), content: String(data.get("content")) });
       await onImported?.();
@@ -417,20 +421,9 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
     return (
       <div className="preview-page narrow-page">
         {demo && <Banner demo />}
-        <div className="tabs" role="tablist" aria-label="Import method">
-          {["Text", importFileTab, "URL"].map((item) => (
-            <button
-              role="tab"
-              aria-selected={tab === item}
-              className={tab === item ? "active" : ""}
-              onClick={() => setTab(item)}
-              key={item}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-        {tab === "Text" ? (
+        <PanelTabs label="Import method" value={tab} onChange={next => { setNotice(""); setTab(next); }}
+          options={[{value: "Text", label: "Text"}, {value: "files", label: importFileTab}, {value: "URL", label: "URL"}]}>
+        <TabPanel value="Text">
           <Panel title="Capture original text">
             <form className="import-form" onSubmit={importText}>
               <label>
@@ -482,8 +475,9 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
               </button>
             </form>
           </Panel>
-        ) : tab === importFileTab ? (
-          demo ? (
+        </TabPanel>
+        <TabPanel value="files">
+          {demo ? (
             <Panel title="Import files">
               <div className="preview-empty">
                 <UploadCloud size={32} />
@@ -507,8 +501,9 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
             </Panel>
           ) : (
             <ChatImportPanel onNavigate={onNavigate} onImported={onImported} />
-          )
-        ) : (
+          )}
+        </TabPanel>
+        <TabPanel value="URL">
           <Panel title="Add a URL">
             <div className="preview-empty">
               <UploadCloud size={32} />
@@ -521,6 +516,7 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
                   type="url"
                   aria-label="Page URL"
                   placeholder="https://example.com/article"
+                  value={search}
                   onChange={(event) => setSearch(event.target.value)}
                 />
                 <button
@@ -536,7 +532,8 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
               </div>
             </div>
           </Panel>
-        )}
+        </TabPanel>
+        </PanelTabs>
         {notice && <p role="status" className="inline-notice">{notice}</p>}
       </div>
     );
@@ -553,7 +550,44 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
 
   if (view === "agents") return <div className="preview-page narrow-page"><Banner demo={demo}>Setup follows the repository's documented read-only integration. Connection status is not available here.</Banner><Panel title="Connected agents"><div className="preview-empty"><Brain size={28}/><h3>Connection status unavailable</h3><p>This page does not register or monitor agents.</p></div></Panel><Panel title="Connect an agent"><div className="tabs">{["Hermes", "Codex", "Claude"].map(x=><button key={x} className={tab===x?"active":""} onClick={()=>setTab(x)}>{x}</button>)}</div><div className="setup-steps"><div><span>01</span><div><strong>Register the local stdio server in {tab}</strong><p>Install this project, then enter the command and database location in your client's MCP configuration. Replace the example paths with your own absolute paths.</p><pre>{JSON.stringify({command:"/absolute/path/to/open-intelligence-brain/.venv/bin/open-brain-mcp",args:[],env:{BRAIN_DATABASE_URL:"sqlite:////absolute/path/to/open-intelligence-brain/brain.db"}},null,2)}</pre></div></div><div><span>02</span><div><strong>Verify read-only retrieval</strong><p>Available tools: brain_status, search_brain, ask_brain, list_pending_reviews, inspect_brain_integrity. Only approved knowledge enters canonical search and answers. Approval stays in the console.</p></div></div><div><span>03</span><div><strong>Remote HTTP adapter</strong><p>GET /api/v1/mcp/tools and POST /api/v1/mcp/call require your deployment's X-Brain-Token header. The HTTP adapter is a project-specific API; automatic hosted MCP registration is unsupported in this interface.</p><p>Client-specific registration follows that client's documentation. No credential or shared hosted endpoint is supplied here.</p></div></div></div></Panel></div>;
 
-  if (view === "requests") return <div className="preview-page narrow-page"><Banner demo={demo}>Request telemetry shown here is synthetic and separate from domain Audit events.</Banner><div className="preview-toolbar"><div className="tabs">{["All", "Search", "Capture", "Ask"].map(x=><button key={x} className={tab===x?"active":""} onClick={()=>setTab(x)}>{x}</button>)}</div><select aria-label="Status filter" value={search} onChange={e=>setSearch(e.target.value)}><option value="">All statuses</option><option>Success</option><option>Unavailable</option></select></div><div className="request-metrics"><div><small>Requests</small><strong>3</strong></div><div><small>Successful</small><strong>2</strong></div><div><small>Avg search latency</small><strong>42 ms</strong></div></div><Panel title="Recent requests"><div className="preview-table-head"><span>Operation</span><span>Status</span><span>Latency</span></div>{requests.filter(r=>(tab==="All"||r.operation===tab)&&(!search||r.status===search)).map(r=><Row key={r.id} onClick={()=>setSelected(r.id)}><strong>{r.operation}</strong><span>{r.status}</span><small>{r.latency}</small></Row>)}</Panel>{selectedRequest&&<Detail title={selectedRequest.id} onClose={()=>setSelected(null)}><p>{selectedRequest.detail}</p><div className="detail-stat"><span>Time</span><strong>{selectedRequest.time}</strong></div><div className="detail-stat"><span>Status</span><strong>{selectedRequest.status}</strong></div></Detail>}</div>;
+  if (view === "requests") {
+    const matches = requests.filter(r => (tab === "All" || r.operation === tab) && (!search || r.status === search));
+    return <div className="preview-page narrow-page">
+      <Banner demo={demo}>Request telemetry shown here is synthetic and separate from domain Audit events.</Banner>
+      <div className="preview-toolbar">
+        <LayoutGroup id="request-operation">
+          <div className="tabs ob-choices" role="group" aria-label="Operation filter">
+            {["All", "Search", "Capture", "Ask"].map(operation => (
+              <button key={operation} aria-pressed={tab === operation} className={tab === operation ? "active" : ""} onClick={() => setTab(operation)}>
+                <Selection active={tab === operation}>{operation}</Selection>
+              </button>
+            ))}
+          </div>
+        </LayoutGroup>
+        <select aria-label="Status filter" value={search} onChange={e => setSearch(e.target.value)}>
+          <option value="">All statuses</option><option>Success</option><option>Unavailable</option>
+        </select>
+      </div>
+      <div className="request-metrics" aria-label="All sample requests">
+        <div><small>Requests</small><strong>3</strong></div>
+        <div><small>Successful</small><strong>2</strong></div>
+        <div><small>Avg search latency</small><strong>42 ms</strong></div>
+      </div>
+      <Panel title="Recent requests">
+        <div className="preview-table-head"><span>Operation</span><span>Status</span><span>Latency</span></div>
+        {matches.map(r => <Row key={r.id} onClick={() => setSelected(r.id)}><strong>{r.operation}</strong><span>{r.status}</span><small>{r.latency}</small></Row>)}
+        {!matches.length && <div className="preview-empty" role="status">
+          No matching requests.
+          <button className="secondary-button" onClick={() => { setTab("All"); setSearch(""); }}>Reset filters</button>
+        </div>}
+      </Panel>
+      {selectedRequest && <Detail title={selectedRequest.id} onClose={() => setSelected(null)}>
+        <p>{selectedRequest.detail}</p>
+        <div className="detail-stat"><span>Time</span><strong>{selectedRequest.time}</strong></div>
+        <div className="detail-stat"><span>Status</span><strong>{selectedRequest.status}</strong></div>
+      </Detail>}
+    </div>;
+  }
 
   if (view === "insights") return <div className="preview-page narrow-page"><Banner demo={demo}>This is a sample usage report. Live knowledge counts remain in Analytics.</Banner><Panel title="Sample audience insights"><div className="insight-lead"><div><small>Summary</small><h3>Questions cluster around onboarding and decisions.</h3><p>Illustrative report drawn from synthetic activity. No user profile analysis is running.</p></div><div className="insight-kpis"><div><small>Sample users</small><strong>42</strong></div><div><small>Segments</small><strong>3</strong></div></div></div><div className="insight-bars"><div><span>Onboarding questions</span><b style={{width:"62%"}}/><strong>62%</strong></div><div><span>Decision history</span><b style={{width:"25%"}}/><strong>25%</strong></div><div><span>Other</span><b style={{width:"13%"}}/><strong>13%</strong></div></div></Panel></div>;
 

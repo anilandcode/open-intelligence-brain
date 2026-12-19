@@ -1,6 +1,19 @@
 # Open Brain — current validation status
 
-Updated 1 October 2026. [Design](design.md), [structure](design-structure.md) and [agent handoff](design-handoff.md) are the current continuation specifications. The sections below preserve earlier evidence; square-console, wallpaper and previous landing/performance notes are historical and must not override the current design.
+## Console inner pages — 18 December 2026
+
+Run `npm test`, `npm run lint`, `npm run build`, `npm run build:site` and `npx playwright test` from `web/`. Set `CHROMIUM_PATH` when Chromium is not installed at `/usr/bin/chromium`.
+
+- `e2e/inner-pages.spec.ts` checks first-screen records, filters, focus, browser history, citation return, failed clipboard writes, graph interaction, keyboard navigation and reduced motion. Long lists and Backup use intercepted local responses, not a live workspace.
+- `e2e/spacing.spec.ts` checks Ask, People, Studio, Activate and Connectors at 320 and 1440px. It checks Analytics hover and sorting, Activate selection and keyboard focus in both themes, using 4.5:1 for text and 3:1 for icons and bars.
+- A separate demo pass covered 320, 390, 768, 880, 881, 1024, 1280 and 1440px, plus 720×450 at 2× density to approximate 200% desktop zoom. Checks included long draft titles, grouped fields, and matching preview, clipboard and downloaded Markdown. The clipboard was simulated. macOS Chrome rendered isolated People and Connectors selects in both themes; this did not exercise the OS picker or Safari.
+- `e2e/accessibility.spec.ts` asserts no automated axe WCAG 2 A/AA findings on login and all 23 initial demo views in light and dark. It does not certify every dialog, form state or screen-reader interaction.
+- A separate Chromium layout pass checked the demo views at 320, 390, 768 and 1440px in both themes. No document scrolled horizontally. Home, Review and Graph shorten long labels with ellipses. Settings navigation scrolls within its own row.
+- Recorded sample flows covered Sources → filter → detail → return, Ask → evidence → answer and Review → approval at 390×844 light and 1280×900 dark with motion, and 320×640 dark and 1440×900 light with reduced motion. These were emulated viewports, not physical devices or production data.
+
+## Historical validation — 1 October 2026
+
+See [design](design.md), [structure](design-structure.md) and [agent handoff](design-handoff.md). The sections below preserve earlier evidence; square-console, wallpaper and previous landing/performance notes are historical and must not override the current design.
 
 ## Latest landing correction
 

@@ -10,8 +10,12 @@ import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
 import { Detail } from "./Detail";
+import { useModalDialog } from "./useModalDialog";
+import { ListToolbar, Selection } from "./ListToolbar";
+import { PanelTabs, Panel as TabPanel } from "./PanelTabs";
+import { useMediaQuery } from "./shell/useMediaQuery";
+import { LayoutGroup } from "motion/react";
 import type { View } from "./routes";
-import { Button } from "@/components/arc/button/button";
 import { Badge } from "@/components/arc/badge/badge";
 import { plainText } from "./text";
 import { BrandMark } from "./shell/BrandMark";
@@ -32,7 +36,7 @@ const BRAIN_SORTS: Record<BrainSort, { label: string; compare: (a: Knowledge, b:
       new Date(b.approved_at).getTime() - new Date(a.approved_at).getTime(),
   },
   attention: {
-    label: "Needs attention",
+    label: "Attention first",
     compare: (a, b) =>
       Number(b.stale || b.conflict_ids.length > 0) - Number(a.stale || a.conflict_ids.length > 0) ||
       b.revision_count - a.revision_count,
@@ -170,7 +174,7 @@ export function OverviewView({
           <span aria-hidden="true">{" · "}</span>
           <span className="ob-home-review-count"><span className="ob-home-marker" aria-hidden="true"/><strong>{overview.pending_reviews}</strong> to review</span>
           {attentionCount > 0 && (
-            <button type="button" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+            <button type="button" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" })}>
               <span className="ob-home-marker" aria-hidden="true"/><strong>{attentionCount}</strong> need attention
             </button>
           )}
@@ -338,13 +342,15 @@ function filterByPeriod<T extends { created_at: string }>(rows: T[], period: Per
 
 function PeriodFilter({ period, onChange }: { period: Period; onChange: (next: Period) => void }) {
   return (
-    <div className="segmented" role="group" aria-label="Time range">
-      {PERIODS.map((option) => (
-        <button key={option.id} type="button" aria-pressed={period === option.id} onClick={() => onChange(option.id)}>
-          {option.label}
-        </button>
-      ))}
-    </div>
+    <LayoutGroup id="period">
+      <div className="segmented ob-choices" role="group" aria-label="Time range">
+        {PERIODS.map((option) => (
+          <button key={option.id} type="button" aria-pressed={period === option.id} onClick={() => onChange(option.id)}>
+            <Selection active={period === option.id}>{option.label}</Selection>
+          </button>
+        ))}
+      </div>
+    </LayoutGroup>
   );
 }
 
@@ -919,13 +925,15 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
   const [sort, setSort] = useState<BrainSort>("recent");
   const [asOfDate, setAsOfDate] = useState<string>("");
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
-  const [historicalItems, setHistoricalItems] = useState<Knowledge[] | null>(null);
-  const [loadingTimeTravel, setLoadingTimeTravel] = useState(false);
+  const historyKey = JSON.stringify([asOfDate, includeSuperseded, query]);
+  const [historyResult, setHistoryResult] = useState<{ key: string; rows: Knowledge[]; client: typeof client; failed?: boolean }>();
+  const historical = Boolean(asOfDate || includeSuperseded);
+  const currentHistory = historyResult?.key === historyKey && historyResult.client === client ? historyResult : null;
+  const loadingTimeTravel = historical && !currentHistory;
   const [recordFetch, setRecordFetch] = useState<{
     id: string;
     client: typeof client;
     item?: Knowledge;
-    failed: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -933,26 +941,22 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
       return;
     }
     let cancelled = false;
-    queueMicrotask(() => {
-      if (!cancelled) setLoadingTimeTravel(true);
-    });
     const asOfIso = asOfDate ? new Date(asOfDate).toISOString() : undefined;
     client.knowledge(query, { as_of: asOfIso, include_superseded: includeSuperseded })
       .then((data) => {
-        if (!cancelled) setHistoricalItems(data);
+        if (!cancelled) setHistoryResult({ key: historyKey, rows: data, client });
       })
       .catch((err) => {
-        if (!cancelled) onError(err instanceof Error ? err.message : "Failed to load historical knowledge");
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingTimeTravel(false);
+        if (cancelled) return;
+        setHistoryResult({ key: historyKey, rows: [], client, failed: true });
+        onError(err instanceof Error ? err.message : "Failed to load historical knowledge");
       });
     return () => { cancelled = true; };
-  }, [asOfDate, includeSuperseded, client, query, onError]);
+  }, [asOfDate, includeSuperseded, client, query, onError, historyKey]);
 
   const items = useMemo(
-    () => (asOfDate || includeSuperseded ? historicalItems ?? [] : initial),
-    [asOfDate, includeSuperseded, historicalItems, initial]
+    () => historical ? currentHistory?.rows ?? [] : initial,
+    [historical, currentHistory, initial]
   );
   const listedRecord = items.find(item => item.id === selectedId);
 
@@ -967,12 +971,11 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
             id: selectedId,
             client,
             item: item.id === selectedId ? item : undefined,
-            failed: item.id !== selectedId,
           });
         }
       })
       .catch(() => {
-        if (!cancelled) setRecordFetch({ id: selectedId, client, failed: true });
+        if (!cancelled) setRecordFetch({ id: selectedId, client });
       });
     return () => { cancelled = true; };
   }, [client, listedRecord, recordFetch, selectedId]);
@@ -988,77 +991,67 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
   }, [items, query, filter, sort]);
   const currentRecordFetch = recordFetch && recordFetch.id === selectedId && recordFetch.client === client ? recordFetch : null;
   const selectedRecord = listedRecord ?? currentRecordFetch?.item ?? null;
-  const recordFetchFailed = currentRecordFetch?.failed ?? false;
   const recordLoading = Boolean(selectedId && !listedRecord && !currentRecordFetch);
   const closeDetail = () => {
     setRecordFetch(null);
     onSelect(null);
   };
+  function resetHistory() {
+    setHistoryResult(undefined);
+    setAsOfDate("");
+    setIncludeSuperseded(false);
+  }
 
   return (
-    <section className="brain-workspace panel-card">
-      <div className={asOfDate ? "time-travel-bar is-active" : "time-travel-bar"}>
-        <span className="time-travel-bar__label">
-          <Clock3 size={14} aria-hidden="true" /> Time-Travel (as of):
-        </span>
-        <input
-          type="datetime-local"
-          value={asOfDate}
-          onChange={(e) => setAsOfDate(e.target.value)}
-          title="View Brain knowledge as it existed at a past date and time"
-        />
-        <label className="time-travel-bar__toggle">
-          <input
-            type="checkbox"
-            checked={includeSuperseded}
-            onChange={(e) => setIncludeSuperseded(e.target.checked)}
-          />
-          <span>Include superseded</span>
-        </label>
-        {asOfDate && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setAsOfDate("")}
-            style={{ padding: "2px 6px", height: "auto", fontSize: "11px" }}
-          >
-            Reset to live
-          </Button>
-        )}
-        {loadingTimeTravel && <span className="time-travel-bar__status">Retrieving temporal state…</span>}
-      </div>
-      <div className="brain-toolbar">
-        <search><form action="/" method="get" onSubmit={(event) => event.preventDefault()}><label className="sr-only" htmlFor="brain-search">Search approved knowledge</label><div className="search-field"><Search size={18} aria-hidden="true" /><input id="brain-search" name="q" type="search" placeholder="Search claims, decisions, stories, language…" value={query} onChange={(event) => setQuery(event.target.value)} /></div></form></search>
-        <div className="filter-tabs" aria-label="Knowledge filters">
-          <button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All knowledge <span>{items.length}</span></button>
-          <button className={filter === "attention" ? "active" : ""} onClick={() => setFilter("attention")}>Needs attention <span>{items.filter(needsAttention).length}</span></button>
-        </div>
-        <div className="segmented segmented--sort" role="group" aria-label="Sort approved knowledge">
-          {BRAIN_SORT_ORDER.map((key) => (
-            <button key={key} type="button" aria-pressed={sort === key} onClick={() => setSort(key)}>{BRAIN_SORTS[key].label}</button>
-          ))}
-        </div>
-      </div>
-      <div className="brain-list-heading">
-        <span>{filtered.length} {asOfDate ? "historical" : "canonical"} {filtered.length === 1 ? "item" : "items"}{!asOfDate && !includeSuperseded && total !== undefined && total > items.length ? ` · Showing ${items.length} of ${total}` : ""}</span>
-        <span><ShieldCheck size={14} /> {asOfDate ? `State as of ${new Date(asOfDate).toLocaleString()}` : "Approved revisions only"}</span>
+    <section className="ob-library">
+      <ListToolbar label="Search approved knowledge" placeholder="Search knowledge" query={query} onQuery={setQuery}
+        choices={[filter === "attention" ? "Needs attention" : "", sort !== "recent" ? BRAIN_SORTS[sort].label : "",
+          asOfDate ? `As of ${new Date(asOfDate).toLocaleString()}` : "", includeSuperseded ? "Includes superseded" : ""].filter(Boolean)}
+        onReset={() => { setFilter("all"); setSort("recent"); resetHistory(); }}>
+        <LayoutGroup id="knowledge">
+          <div className="filter-tabs ob-choices" role="group" aria-label="Knowledge filters">
+            <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}><Selection active={filter === "all"}>All knowledge {items.length}</Selection></button>
+            <button aria-pressed={filter === "attention"} onClick={() => setFilter("attention")}><Selection active={filter === "attention"}>Needs attention {items.filter(needsAttention).length}</Selection></button>
+          </div>
+        </LayoutGroup>
+        <select aria-label="Sort approved knowledge" value={sort} onChange={e => setSort(e.target.value as BrainSort)}>
+          {BRAIN_SORT_ORDER.map(key => <option key={key} value={key}>Sort: {BRAIN_SORTS[key].label}</option>)}
+        </select>
+        <details className="ob-history">
+          <summary><History size={16} aria-hidden="true" /> History</summary>
+          <div className="time-travel-bar">
+            <label>As of <input type="datetime-local" value={asOfDate} onChange={e => { setHistoryResult(undefined); setAsOfDate(e.target.value); }} /></label>
+            <label><input type="checkbox" checked={includeSuperseded} onChange={e => { setHistoryResult(undefined); setIncludeSuperseded(e.target.checked); }} /> Include superseded</label>
+            {historical && <button className="secondary-button" onClick={resetHistory}>Reset to live</button>}
+          </div>
+        </details>
+      </ListToolbar>
+      <div className="ob-result-count" role="status">
+        {loadingTimeTravel ? "Loading history…" : historical && currentHistory?.failed ? "History unavailable" :
+          <span>{filtered.length} {historical ? "historical" : "canonical"} {filtered.length === 1 ? "item" : "items"}{!historical && total !== undefined && total > items.length ? ` · Showing ${items.length} of ${total}` : ""}</span>}
       </div>
       <div className="knowledge-list knowledge-table">
         <div className="knowledge-table-head"><span>Approved knowledge</span><span>Type</span><span>Source</span><span>Revisions</span></div>
         {filtered.map((item) => (
-          <button className="knowledge-table-row" key={item.id} onClick={() => onSelect(item.id)}>
+          <button className="knowledge-table-row" aria-current={selectedId === item.id || undefined} key={item.id} onClick={() => onSelect(item.id)}>
             <strong title={plainText(item.statement)}>{plainText(item.statement)}</strong>
             <span>{item.type}</span>
             <span>{item.source_title}</span>
-            <span>v{item.version} · {item.revision_count}{item.valid_to ? " (superseded)" : ""}</span>
+            <span>v{item.version} · {item.revision_count} {item.revision_count === 1 ? "revision" : "revisions"}{item.valid_to ? " (superseded)" : ""}</span>
             <ChevronRight size={16}/>
           </button>
         ))}
-        {filtered.length === 0 && <EmptyState icon={<Search />} title="No approved matches">{asOfDate ? "No knowledge was valid as of this selected timestamp." : "Try a broader phrase or change the current filter."}</EmptyState>}
+        {filtered.length === 0 && (!historical || (currentHistory && !currentHistory.failed)) && <EmptyState icon={<Search />} title="No approved matches">Try a broader phrase or change the current filter.</EmptyState>}
       </div>
-      {selectedId && recordLoading && !selectedRecord && <Detail title="Loading knowledge" onClose={closeDetail}><LoadingState /></Detail>}
-      {selectedId && recordFetchFailed && !selectedRecord && <Detail title="Knowledge unavailable" onClose={closeDetail}><p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p></Detail>}
-      {selectedId && selectedRecord && <Detail title="Evidence and history" onClose={closeDetail}><KnowledgeCard key={selectedRecord.id} item={selectedRecord} onSelect={onSelect} onChanged={async () => { await onChanged(); setRecordFetch(null); }} onNotice={onNotice} onError={onError}/></Detail>}
+      {selectedId && (
+        <Detail key={selectedId} title={selectedRecord ? "Evidence and history" : recordLoading ? "Loading knowledge" : "Knowledge unavailable"} onClose={closeDetail}>
+          {selectedRecord ? (
+            <KnowledgeCard item={selectedRecord} onSelect={onSelect} onChanged={async () => { await onChanged(); setRecordFetch(null); }} onNotice={onNotice} onError={onError} />
+          ) : recordLoading ? <LoadingState /> : (
+            <p>This record is not available in the current workspace view. It may have been removed or you may not have access.</p>
+          )}
+        </Detail>
+      )}
     </section>
   );
 }
@@ -1231,6 +1224,7 @@ export function SourcesView({ recordId, onSelect, sources, onChanged, onNotice, 
   const [query, setQuery] = useState("");
   const [sensitivity, setSensitivity] = useState("all");
   const selectedId = recordId;
+  const selectedSource = selectedId ? sources.find(source => source.id === selectedId) : undefined;
   const [sort, setSort] = useState<SourceSort>("recent");
 
   const kinds = useMemo(() => {
@@ -1245,36 +1239,35 @@ export function SourcesView({ recordId, onSelect, sources, onChanged, onNotice, 
   }, [sources, kind, sensitivity, query, sort]);
 
   return (
-    <section className="source-workspace">
-      <div className="library-summary panel-card">
-        <div><span className="metric-icon metric-icon--blue"><Archive size={20} /></span><span><small>Source library</small><strong>{sources.length} immutable originals</strong></span></div>
-        <p>Every change creates a new hashed version. Approved knowledge keeps pointing to the exact evidence it came from.</p>
-      </div>
+    <section className="ob-library">
       {sources.length === 0 ? <section className="panel-card"><EmptyState icon={<Archive />} title="No sources yet">Capture a project note, interview, decision, or piece of research.</EmptyState></section> : (
         <>
-          <div className="source-toolbar">
-            <label className="search-field"><Search size={17}/><input type="search" aria-label="Search sources" placeholder="Search sources" value={query} onChange={event => setQuery(event.target.value)}/></label>
+          <ListToolbar label="Search sources" placeholder="Search sources" query={query} onQuery={setQuery}
+            choices={[kind !== "all" ? kind : "", sensitivity !== "all" ? sensitivity : "", sort !== "recent" ? SOURCE_SORTS[sort].label : ""].filter(Boolean)}
+            onReset={() => { setKind("all"); setSensitivity("all"); setSort("recent"); }}>
+            <select aria-label="Filter sources by kind" value={kind} onChange={event => setKind(event.target.value)}>
+              <option value="all">All kinds</option>
+              {kinds.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
+            </select>
             <select aria-label="Filter source visibility" value={sensitivity} onChange={event => setSensitivity(event.target.value)}><option value="all">All visibility</option><option value="private">Private</option><option value="internal">Internal</option><option value="public">Public</option></select>
-            <div className="filter-tabs" aria-label="Filter sources by kind">
-              <button className={kind === "all" ? "active" : ""} onClick={() => setKind("all")}>All kinds <span>{sources.length}</span></button>
-              {kinds.map(([name, count]) => (
-                <button key={name} className={kind === name ? "active" : ""} onClick={() => setKind(name)}>{name} <span>{count}</span></button>
-              ))}
-            </div>
-            <div className="segmented segmented--sort" role="group" aria-label="Sort sources">
-              {SOURCE_SORT_ORDER.map((key) => (
-                <button key={key} type="button" aria-pressed={sort === key} onClick={() => setSort(key)}>{SOURCE_SORTS[key].label}</button>
-              ))}
-            </div>
-          </div>
+            <select aria-label="Sort sources" value={sort} onChange={e => setSort(e.target.value as SourceSort)}>
+              {SOURCE_SORT_ORDER.map(key => <option key={key} value={key}>Sort: {SOURCE_SORTS[key].label}</option>)}
+            </select>
+          </ListToolbar>
+          <div className="ob-result-count" role="status">{visible.length} of {sources.length} {sources.length === 1 ? "source" : "sources"}</div>
           <div className="source-grid source-table">
             <div className="source-table-head"><span>Source</span><span>Type</span><span>Visibility</span><span>Version</span></div>
-            {visible.map((source) => <button className="source-table-row" key={source.id} onClick={() => onSelect(source.id)}><strong>{source.title}</strong><span>{source.kind}</span><span>{source.sensitivity}</span><span>v{source.current_version}</span><ChevronRight size={16}/></button>)}
-            {visible.length === 0 && <section className="panel-card"><EmptyState icon={<Archive />} title="No sources of this kind">Pick another kind, or reset the filter to all kinds.</EmptyState></section>}
+            {visible.map((source) => <button className="source-table-row" aria-current={selectedId === source.id || undefined} key={source.id} onClick={() => onSelect(source.id)}><strong>{source.title}</strong><span>{source.kind}</span><span>{source.sensitivity}</span><span>v{source.current_version}</span><ChevronRight size={16}/></button>)}
+            {visible.length === 0 && <EmptyState icon={<Archive />} title="No matching sources">Try another search or change your filters.</EmptyState>}
           </div>
-          {selectedId && !sources.some(source => source.id === selectedId) && <Detail title="Source unavailable" onClose={() => onSelect(null)}><p>This source is not available in the current workspace. It may have been removed or you may not have access.</p></Detail>}
-          {selectedId && sources.find(source => source.id === selectedId) && <Detail title="Source and versions" onClose={() => onSelect(null)}><SourceCard source={sources.find(source => source.id === selectedId)!} onChanged={onChanged} onNotice={onNotice} onError={onError}/></Detail>}
         </>
+      )}
+      {selectedId && (
+        <Detail key={selectedId} title={selectedSource ? "Source and versions" : "Source unavailable"} onClose={() => onSelect(null)}>
+          {selectedSource
+            ? <SourceCard source={selectedSource} onChanged={onChanged} onNotice={onNotice} onError={onError} />
+            : <p>This source is not available in the current workspace. It may have been removed or you may not have access.</p>}
+        </Detail>
       )}
     </section>
   );
@@ -1319,6 +1312,7 @@ function SourceCard({ source, onChanged, onNotice, onError }: { source: Source; 
       <details className="version-disclosure" onToggle={event => { if (event.currentTarget.open) void loadVersions(); }}><summary><History size={14}/> Version history</summary>{versionsLoading ? <p>Loading versions…</p> : <ol className="source-version-list">{versions.map(version => <li key={version.id}><strong>Version {version.version}</strong><span>{version.change_note || "Original"}</span><details><summary>Inspect original</summary><p>{version.content}</p><code>{version.content_hash}</code></details></li>)}</ol>}</details>
       <details className="version-disclosure">
         <summary><Plus size={14} /> Add immutable version</summary>
+        <p>Each change creates a hashed version. Approved knowledge keeps pointing to the exact evidence it came from.</p>
         <form onSubmit={submit}>
           <div className="form-field"><label htmlFor={`version-content-${source.id}`}>Revised source content</label><textarea id={`version-content-${source.id}`} value={content} onChange={(event) => setContent(event.target.value)} rows={6} minLength={20} required /></div>
           <div className="form-field"><label htmlFor={`change-note-${source.id}`}>What changed?</label><input id={`change-note-${source.id}`} value={changeNote} onChange={(event) => setChangeNote(event.target.value)} minLength={3} required aria-describedby={`change-help-${source.id}`} /><span className="field-help" id={`change-help-${source.id}`}>The current version remains immutable.</span></div>
@@ -1339,10 +1333,14 @@ export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?:
   const [saved, setSaved] = useState("");
   const [evalVersion, setEvalVersion] = useState(0);
   const [askCount, setAskCount] = useState(0);
+  const [savingTest, setSavingTest] = useState(false);
+  const citationButtons = useRef(new Map<number, HTMLButtonElement>());
   const seeded = useRef(false);
   const suggestions = ["What position do we hold most strongly?", "Which lessons are supported by evidence?", "What has changed recently?"];
 
   const runQuestion = useCallback(async (nextQuestion: string) => {
+    citationButtons.current.clear();
+    setResult(null);
     setAsking(true); setError(""); setSaved("");
     try { setResult(await client.chat(nextQuestion)); setAsked(nextQuestion); setAskCount((value) => value + 1); }
     catch (requestError) { setError(requestError instanceof Error ? requestError.message : "The question failed."); }
@@ -1359,43 +1357,76 @@ export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?:
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (asking || savingTest) return;
     void runQuestion(question);
   }
 
   async function saveAsTest() {
-    if (!result) return;
+    if (!result || savingTest) return;
+    setSavingTest(true);
+    setError("");
     try {
       await client.addEvalQuestion(result.grounded ? { question: asked, expected_ids: result.citations.map((citation) => citation.knowledge_id) } : { question: asked, expect_abstain: true });
       setSaved(result.grounded ? "Saved. A future run passes if the answer cites one of these items." : "Saved as a question the Brain should not answer.");
       setEvalVersion((value) => value + 1);
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Could not save the question."); }
+    finally { setSavingTest(false); }
   }
   const citationNumber = (knowledgeId: string) => (result?.citations.findIndex((citation) => citation.knowledge_id === knowledgeId) ?? -1) + 1;
+
+  function openCitation(number: number, trigger: HTMLButtonElement) {
+    const evidence = document.getElementById(`answer-source-${number}`);
+    if (!(evidence instanceof HTMLDetailsElement)) return;
+    citationButtons.current.set(number, trigger);
+    evidence.open = true;
+    evidence.querySelector("summary")?.focus({ preventScroll: true });
+    evidence.scrollIntoView?.({ block: "center" });
+  }
+
+  function citationButton(number: number) {
+    if (!number) return null;
+    return <button type="button" aria-controls={`answer-source-${number}`} aria-label={`Show evidence ${number}`}
+      onClick={e => openCitation(number, e.currentTarget)}>[{number}]</button>;
+  }
 
   return (
     <div className="ask-workspace">
       <section className="ask-composer panel-card">
-        <div className="ask-intro"><span className="ask-brain"><Brain size={24} /></span><div><h2>Ask across approved intelligence</h2><p>The Brain will abstain when the canon does not contain enough evidence.</p></div></div>
         <form action="/api/v1/chat" method="post" onSubmit={submit}>
           <label className="sr-only" htmlFor="question">Question</label>
-          <textarea id="question" name="question" value={question} onChange={(event) => setQuestion(event.target.value)} rows={4} required minLength={3} placeholder="Ask about an approved position, lesson, or decision…" />
-          <div className="ask-actions"><span><ShieldCheck size={16} /> Canonical knowledge only</span><button className="primary-button" type="submit" disabled={asking}>{asking ? "Searching…" : "Ask the Brain"}<ArrowRight size={17} /></button></div>
+          <textarea id="question" name="question" value={question} onChange={(event) => setQuestion(event.target.value)} rows={3} required minLength={3} placeholder="Ask about an approved position, lesson, or decision…" />
+          <div className="ask-actions"><span><ShieldCheck size={16} /> Approved knowledge only</span><button className="primary-button" type="submit" disabled={asking || savingTest}>{asking ? "Searching…" : "Ask the Brain"}<ArrowRight size={17} /></button></div>
         </form>
-        <div className="suggestion-row"><span>Try asking</span>{suggestions.map((suggestion) => <button key={suggestion} onClick={() => setQuestion(suggestion)}>{suggestion}</button>)}</div>
       </section>
+      {asking && <div role="status" className="ob-pending">Checking approved knowledge for evidence…</div>}
       {error && <div className="alert alert--error" role="alert">{error}</div>}
       {result && (
-        <section className="answer-card panel-card">
+        <section className="answer-card panel-card" aria-label="Answer">
+          <p className="ob-asked">Asked: {asked}</p>
           <header><span className={result.grounded ? "grounded-badge" : "ungrounded-badge"}>{result.grounded ? <ShieldCheck size={15} /> : <CircleDot size={15} />}{result.grounded ? "Grounded answer" : "Not enough approved knowledge"}</span></header>
           {result.written && result.sentences?.length ? (
-            <p className="answer-text">{result.sentences.map((sentence, index) => <span key={index}>{sentence.text}{sentence.knowledge_ids.map((knowledgeId) => <sup key={knowledgeId} className="answer-cite">[{citationNumber(knowledgeId)}]</sup>)}{" "}</span>)}</p>
-          ) : <p className="answer-text">{result.answer}</p>}
+            <p className="answer-text">{result.sentences.map((sentence, index) => <span key={index}>{sentence.text}{sentence.knowledge_ids.map(knowledgeId => (
+              <sup key={knowledgeId} className="answer-cite">{citationButton(citationNumber(knowledgeId))}</sup>
+            ))}{" "}</span>)}</p>
+          ) : <p className="answer-text">{result.answer}
+            {result.grounded && result.citations.length > 0 && <span className="answer-cite ob-answer-sources">
+              Evidence {result.citations.map((citation, i) => <span key={`${citation.knowledge_id}-${i}`}>{citationButton(i+1)}</span>)}
+            </span>}
+          </p>}
           {result.written && <p className="section-sub answer-note">Written by the model from the approved items below. Each sentence was checked against the items it cites{result.dropped_sentences ? `; ${result.dropped_sentences} that could not be traced ${result.dropped_sentences === 1 ? "was" : "were"} left out` : ""}.</p>}
-          <div className="answer-save"><button className="secondary-button" type="button" onClick={saveAsTest} disabled={!asked || !!saved}>Save as test question</button>{saved && <span role="status">{saved}</span>}</div>
+          <div className="answer-save"><button className="secondary-button" type="button" onClick={saveAsTest} disabled={!asked || !!saved || savingTest}>{savingTest ? "Saving…" : "Save as test question"}</button>{saved && <span role="status">{saved}</span>}</div>
           {!result.grounded && (result.near_matches?.length ?? 0) > 0 && <div className="citations near-matches"><h2>Close, but not an answer</h2><p className="section-sub">These approved items share words with your question. Check them before relying on them.</p>{result.near_matches!.map((citation, index) => <EvidenceCitation key={`near-${citation.knowledge_id}-${index}`} index={index+1} title={citation.source_title} excerpt={citation.excerpt} knowledgeId={citation.knowledge_id} href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(citation.source_id)}`}/>)}</div>}
-          {result.citations.length > 0 && <div className="citations"><h2>Evidence used</h2>{result.citations.map((citation, index) => <EvidenceCitation key={`${citation.knowledge_id}-${index}`} index={index+1} title={citation.source_title} excerpt={citation.excerpt} knowledgeId={citation.knowledge_id} href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(citation.source_id)}`}/>)}</div>}
+          {result.citations.length > 0 && <div className="citations"><h2>Evidence used</h2>{result.citations.map((citation, index) => (
+            <EvidenceCitation key={`${citation.knowledge_id}-${index}`} index={index+1} id={`answer-source-${index+1}`}
+              onReturn={() => (citationButtons.current.get(index+1) ?? document.getElementById("question"))?.focus()}
+              title={citation.source_title} excerpt={citation.excerpt} knowledgeId={citation.knowledge_id}
+              href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/sources?record=${encodeURIComponent(citation.source_id)}`}/>
+          ))}</div>}
         </section>
       )}
+      <div className="suggestion-row"><span>Try asking</span>{suggestions.map(suggestion => (
+        <button key={suggestion} onClick={() => { setQuestion(suggestion); document.getElementById("question")?.focus(); }}>{suggestion}</button>
+      ))}</div>
       <UnansweredPanel version={askCount} />
       <EvalPanel version={evalVersion} />
     </div>
@@ -1423,19 +1454,15 @@ export function StudioView({
 
   return (
     <div className="studio-layout">
-      <div className="studio-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "interviews"} className={tab === "interviews" ? "active" : ""} onClick={() => setTab("interviews")}>
-          <Mic2 size={16} /> Interviews <span>{interviews.length}</span>
-        </button>
-        <button role="tab" aria-selected={tab === "drafts"} className={tab === "drafts" ? "active" : ""} onClick={() => setTab("drafts")}>
-          <FileText size={16} /> Drafts <span>{drafts.length}</span>
-        </button>
-      </div>
+      <PanelTabs label="Studio" value={tab} onChange={setTab} options={[
+        { value: "interviews", label: <><Mic2 size={16} /> Interviews {interviews.length}</> },
+        { value: "drafts", label: <><FileText size={16} /> Drafts {drafts.length}</> },
+      ]}>
 
-      {tab === "interviews" && (
-        <section className="panel-card">
+      <TabPanel value="interviews">
+        <section className="ob-studio-list">
           <div className="card-heading">
-            <div><span className="section-kicker">Guided interviews</span><h2>Capture expert knowledge</h2><p className="section-sub">Walk someone through a structured conversation. Responses become source material for the review queue.</p></div>
+            <div><h2>Interviews</h2><p className="section-sub">Responses become source material for review.</p></div>
             <button className="primary-button btn--pill" onClick={() => setShowNewInterview(true)}><Plus size={17} /> New interview</button>
           </div>
           {interviews.length === 0 ? (
@@ -1457,12 +1484,11 @@ export function StudioView({
             </div>
           )}
         </section>
-      )}
-
-      {tab === "drafts" && (
-        <section className="panel-card">
+      </TabPanel>
+      <TabPanel value="drafts">
+        <section className="ob-studio-list">
           <div className="card-heading">
-            <div><span className="section-kicker">Draft builder</span><h2>Assemble intelligence into output</h2><p className="section-sub">Build articles, briefs, and agent context from approved knowledge atoms.</p></div>
+            <div><h2>Drafts</h2><p className="section-sub">Build from approved knowledge with citations.</p></div>
             <button className="primary-button btn--pill" onClick={() => setShowAssemble(true)}><Sparkles size={17} /> Assemble draft</button>
           </div>
           {drafts.length === 0 ? (
@@ -1483,8 +1509,8 @@ export function StudioView({
             </div>
           )}
         </section>
-      )}
-
+      </TabPanel>
+      </PanelTabs>
       {showNewInterview && <NewInterviewDialog onClose={() => setShowNewInterview(false)} onCreated={async () => { setShowNewInterview(false); await onChanged(); }} onError={onError} />}
       {showAssemble && <AssembleDraftDialog knowledge={knowledge} onClose={() => setShowAssemble(false)} onCreated={async () => { setShowAssemble(false); await onChanged(); }} onError={onError} />}
     </div>
@@ -1494,12 +1520,7 @@ export function StudioView({
 function NewInterviewDialog({ onClose, onCreated, onError }: { onClose: () => void; onCreated: () => Promise<void>; onError: (v: string) => void }) {
   const client = useBrainClient();
   const [saving, setSaving] = useState(false);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = dialogRef.current; if (!d) return;
-    if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
-    return () => { if (d.open && typeof d.close === "function") d.close(); };
-  }, []);
+  const dialogRef = useModalDialog();
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setSaving(true);
@@ -1516,8 +1537,8 @@ function NewInterviewDialog({ onClose, onCreated, onError }: { onClose: () => vo
   }
 
   return (
-    <dialog ref={dialogRef} className="capture-dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
-      <header><div><span className="eyebrow">New interview</span><h1>Start a guided conversation</h1></div><button className="ghost-icon" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></header>
+    <dialog ref={dialogRef} className="capture-dialog" aria-labelledby="interview-heading" onCancel={(e) => { e.preventDefault(); onClose(); }}>
+      <header><div><span className="eyebrow">New interview</span><h1 id="interview-heading">Start a guided conversation</h1></div><button className="ghost-icon" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></header>
       <form onSubmit={submit}>
         <div className="form-field"><label htmlFor="int-title">Title</label><input id="int-title" name="title" required minLength={3} maxLength={240} autoFocus placeholder="e.g. Founder interview, product vision" /></div>
         <div className="form-field"><label htmlFor="int-topic">Topic</label><input id="int-topic" name="topic" maxLength={2000} placeholder="What area to explore" /></div>
@@ -1612,7 +1633,7 @@ function InterviewDetailView({ sessionId, onBack, onChanged, onNotice, onError }
         </div>
         {session.status !== "completed" && (
           <div className="interview-add">
-            <input value={newQuestion} onChange={(e) => setNewQuestion(e.target.value)} placeholder="Add a follow-up question…" onKeyDown={(e) => { if (e.key === "Enter") void addQ(); }} />
+            <input value={newQuestion} onChange={(e) => setNewQuestion(e.target.value)} aria-label="Follow-up question" placeholder="Add a follow-up question…" onKeyDown={(e) => { if (e.key === "Enter" && !busy) void addQ(); }} />
             <button className="secondary-button" onClick={addQ} disabled={busy || !newQuestion.trim()}><Plus size={15} /> Add</button>
           </div>
         )}
@@ -1634,12 +1655,7 @@ function AssembleDraftDialog({ knowledge, onClose, onCreated, onError }: { knowl
   const [intent, setIntent] = useState("brief");
   const [audience, setAudience] = useState("");
   const [busy, setBusy] = useState(false);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = dialogRef.current; if (!d) return;
-    if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
-    return () => { if (d.open && typeof d.close === "function") d.close(); };
-  }, []);
+  const dialogRef = useModalDialog();
 
   function toggle(id: string) { setSelected((p) => p.includes(id) ? p.filter((x) => x !== id) : [...p, id]); }
 
@@ -1655,8 +1671,8 @@ function AssembleDraftDialog({ knowledge, onClose, onCreated, onError }: { knowl
   const usable = knowledge.filter((k) => !k.stale);
 
   return (
-    <dialog ref={dialogRef} className="capture-dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
-      <header><div><span className="eyebrow">Assemble draft</span><h1>Build from approved knowledge</h1></div><button className="ghost-icon" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></header>
+    <dialog ref={dialogRef} className="capture-dialog" aria-labelledby="draft-heading" onCancel={(e) => { e.preventDefault(); onClose(); }}>
+      <header><div><span className="eyebrow">Assemble draft</span><h1 id="draft-heading">Build from approved knowledge</h1></div><button className="ghost-icon" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></header>
       <div className="form-field"><label htmlFor="draft-title">Title</label><input id="draft-title" value={title} onChange={(e) => setTitle(e.target.value)} required minLength={3} maxLength={240} autoFocus placeholder="e.g. Q4 investor brief" /></div>
       <div className="form-row">
         <div className="form-field"><label htmlFor="draft-intent">Intent</label><select id="draft-intent" value={intent} onChange={(e) => setIntent(e.target.value)}><option value="brief">Brief</option><option value="article">Article</option><option value="agent">Agent context</option><option value="questions">Questions</option></select></div>
@@ -1781,7 +1797,8 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
   const [cited, setCited] = useState(true);
   const [query, setQuery] = useState("");
   const [excluded, setExcluded] = useState<string[]>([]);
-  const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [copyResult, setCopyResult] = useState<{ text: string; ok: boolean }>();
 
   const usable = useMemo(() => knowledge.filter((item) => !item.stale), [knowledge]);
   const included = useMemo(() => usable.filter((item) => !excluded.includes(item.id)), [usable, excluded]);
@@ -1799,13 +1816,15 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
   }
 
   async function copyPack() {
+    setCopying(true);
+    setCopyResult(undefined);
     try {
       await navigator.clipboard.writeText(pack.text);
-      setCopied(true);
-      onNotice("Context pack copied to the clipboard.");
-      window.setTimeout(() => setCopied(false), 2000);
+      setCopyResult({ text: pack.text, ok: true });
     } catch {
-      onNotice("The browser blocked clipboard access. Download the pack instead.");
+      setCopyResult({ text: pack.text, ok: false });
+    } finally {
+      setCopying(false);
     }
   }
 
@@ -1824,9 +1843,8 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
     <div className="activate-layout">
       <section className="composer-card panel-card">
         <header className="composer-head">
-          <span className="section-kicker">Context builder</span>
-          <h2>Assemble the right intelligence for the job.</h2>
-          <p className="composer-sub">Choose an outcome, then select the approved atoms it may draw on. The pack is assembled from stored records with their citations intact. No text is generated.</p>
+          <h2>Choose an outcome</h2>
+          <p className="composer-sub">Select approved knowledge to include. No text is generated.</p>
         </header>
 
         {knowledge.length === 0 ? (
@@ -1843,13 +1861,12 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
 
         <div className="intent-grid" role="radiogroup" aria-label="Output intent">
           {PACK_INTENTS.map((option) => (
-            <button key={option.id} type="button" role="radio" aria-checked={intent === option.id}
-              className={intent === option.id ? "intent-card is-on" : "intent-card"}
-              onClick={() => setIntent(option.id)}>
+            <label key={option.id} className={intent === option.id ? "intent-card is-on" : "intent-card"}>
+              <input type="radio" name="pack-intent" className="sr-only" checked={intent === option.id} onChange={() => setIntent(option.id)} />
               <strong>{option.label}</strong>
               <small>{option.note}</small>
               <span className="intent-mark" aria-hidden="true">{intent === option.id && <Check size={13} />}</span>
-            </button>
+            </label>
           ))}
         </div>
 
@@ -1862,10 +1879,12 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
           <div className="form-field">
             <label>Evidence policy</label>
             <div className="policy-row" role="radiogroup" aria-label="Evidence policy">
-              <button type="button" role="radio" aria-checked={cited}
-                className={cited ? "policy-chip is-on" : "policy-chip"} onClick={() => setCited(true)}>Canonical + excerpt</button>
-              <button type="button" role="radio" aria-checked={!cited}
-                className={cited ? "policy-chip" : "policy-chip is-on"} onClick={() => setCited(false)}>Canonical only</button>
+              <label className={cited ? "policy-chip is-on" : "policy-chip"}>
+                <input type="radio" className="sr-only" name="pack-policy" checked={cited} onChange={() => setCited(true)} />Canonical + excerpt
+              </label>
+              <label className={cited ? "policy-chip" : "policy-chip is-on"}>
+                <input type="radio" className="sr-only" name="pack-policy" checked={!cited} onChange={() => setCited(false)} />Canonical only
+              </label>
             </div>
             <span className="field-help">{cited ? "Every claim carries the exact source excerpt it came from." : "Quotes are dropped. Claims keep their source title and version."}</span>
           </div>
@@ -1875,7 +1894,7 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
           <div className="evidence-toolbar">
             <div className="search-field">
               <Search size={17} aria-hidden="true" />
-              <input className="input" type="search" value={query} placeholder="Filter approved atoms…"
+              <input type="search" value={query} placeholder="Filter approved atoms…"
                 aria-label="Filter approved knowledge" onChange={(event) => setQuery(event.target.value)} />
             </div>
             <span className="evidence-count"><strong>{included.length}</strong> of {usable.length} included{heldBack > 0 ? ` · ${heldBack} stale held back` : ""}</span>
@@ -1911,11 +1930,14 @@ export function ActivateView({ knowledge, onNavigate, onNotice }: {
             <div><strong>{pack.sources}</strong><span>sources</span></div>
             <div><strong>≈{pack.tokens.toLocaleString()}</strong><span>tokens</span></div>
           </div>
-          <pre className="context-lines">{pack.text}</pre>
+          <pre className="context-lines" tabIndex={0} role="region" aria-label="Context pack preview">{pack.text}</pre>
           <div className="pack-actions">
-            <button className="primary-button" onClick={copyPack}><Copy size={16} /> {copied ? "Copied" : "Copy pack"}</button>
+            <button className="primary-button" onClick={copyPack} disabled={copying}><Copy size={16} /> {copying ? "Copying…" : "Copy pack"}</button>
             <button className="secondary-button" onClick={downloadPack}><Download size={16} /> Markdown</button>
           </div>
+          {copyResult?.text === pack.text && (copyResult.ok
+            ? <p role="status">Context pack copied to the clipboard.</p>
+            : <p className="alert alert--error" role="alert">Copy failed. Select the preview text or download Markdown instead.</p>)}
           <p className="pack-note"><ShieldCheck size={15} /> Assembled from {included.length} approved {included.length === 1 ? "atom" : "atoms"} with citation links intact. Text generation and publishing are not wired yet.</p>
         </div>
       </aside>
@@ -2031,11 +2053,10 @@ export function AuditView({ overview, integrity }: { overview: Overview; integri
   const selectedEvent = overview.recent_activity.find(event => event.id === selectedId);
   return (
     <div className="audit-layout">
-      <section className="integrity-card panel-card">
-        <div className="card-heading"><div><span className="section-kicker">Integrity monitor</span><h2>Current signals</h2></div><ShieldCheck size={21} /></div>
-        <div className="integrity-metrics"><div><strong>{integrity?.stale_count ?? 0}</strong><span>stale sources</span></div><div><strong>{integrity?.conflict_count ?? 0}</strong><span>possible conflicts</span></div></div>
+      {integrity ? <details className="integrity-card panel-card">
+        <summary><ShieldCheck size={18} /> Integrity · {integrity.stale_count} stale · {integrity.conflict_count} conflicts</summary>
         {integrity?.issues.length ? <ul className="issue-list">{integrity.issues.map((issue, index) => <li key={`${issue.knowledge_id}-${index}`}><TriangleAlert size={16} /><span><strong>{issue.kind.replaceAll("_", " ")}</strong>{issue.detail}<a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/brain?record=${encodeURIComponent(issue.knowledge_id)}`}>Inspect knowledge</a></span></li>)}</ul> : <div className="all-clear"><CheckCircle2 size={18} className="verified-icon" /><span><strong>All clear</strong>No stale or conflicting knowledge detected.</span></div>}
-      </section>
+      </details> : <p role="status">Integrity checks unavailable.</p>}
       <section className="timeline-card panel-card">
         <div className="card-heading">
           <div>
@@ -2084,16 +2105,22 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
       <h2>Ingest from a provider</h2>
       <p>Fetch one document from Google Drive, Notion, or OneDrive and bring it into the review queue. The provider token is used for the read only and never stored.</p>
       <form onSubmit={ingest} className="ingest-form">
-        <div className="field-heading"><label htmlFor="connector-provider">Provider</label></div>
-        <select id="connector-provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
-          <option value="google-drive">Google Drive</option>
-          <option value="notion">Notion</option>
-          <option value="onedrive">OneDrive</option>
-        </select>
-        <div className="field-heading"><label htmlFor="connector-doc">Document ID</label></div>
-        <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / OneDrive item id" />
-        <div className="field-heading"><label htmlFor="connector-token">Provider access token</label></div>
-        <input id="connector-token" type="password" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} required placeholder="OAuth access token (read only, not stored)" />
+        <div className="form-field">
+          <label htmlFor="connector-provider">Provider</label>
+          <select id="connector-provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <option value="google-drive">Google Drive</option>
+            <option value="notion">Notion</option>
+            <option value="onedrive">OneDrive</option>
+          </select>
+        </div>
+        <div className="form-field">
+          <label htmlFor="connector-doc">Document ID</label>
+          <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / OneDrive item id" />
+        </div>
+        <div className="form-field">
+          <label htmlFor="connector-token">Provider access token</label>
+          <input id="connector-token" type="password" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} required placeholder="OAuth access token (read only, not stored)" />
+        </div>
         <button className="primary-button" disabled={busy}>{busy ? "Fetching…" : "Fetch & ingest for review"}</button>
       </form>
     </div>
@@ -2112,7 +2139,7 @@ const SCOPE_PRESETS: Record<string, string> = {
   linkedin: "openid profile w_member_social",
 };
 
-export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [actions, setActions] = useState<StagedAction[]>([]);
@@ -2129,6 +2156,7 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
   const [orgScope, setOrgScope] = useState(false);
   const [redirectUri, setRedirectUri] = useState("");
   const [copied, setCopied] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -2212,20 +2240,30 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
   }
 
   async function decide(action: StagedAction, approve: boolean) {
+    if (demo || busy) return;
+    setDecisionError("");
+    onNotice("");
     setBusy(true);
     try {
       const updated = approve ? await client.approveStagedAction(action.id) : await client.rejectStagedAction(action.id);
-      onNotice(approve ? (updated.result_urn ? `Published. Recorded ${updated.result_urn}.` : "Approved.") : "Rejected. Nothing was published.");
+      if (approve && updated.status === "EXECUTED") {
+        onNotice(updated.result_urn ? `Published. Recorded ${updated.result_urn}.` : "Approved and executed.");
+      } else if (!approve && updated.status === "REJECTED") {
+        onNotice("Rejected. Nothing was published.");
+      } else {
+        setDecisionError(`Action status: ${updated.status}. ${approve ? "Publication" : "Rejection"} not confirmed.`);
+      }
       await load();
       await onChanged();
     } catch (requestError) {
-      onError(requestError instanceof Error ? requestError.message : "The decision could not be recorded.");
+      setDecisionError(requestError instanceof Error ? requestError.message : "The decision could not be recorded.");
     } finally {
       setBusy(false);
     }
   }
 
   async function copyRedirect() {
+    setCopied(false);
     try {
       await navigator.clipboard.writeText(redirectUri);
       setCopied(true);
@@ -2260,7 +2298,7 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
   }
 
   return (
-    <div>
+    <div className="ob-connections">
       <div className="panel-card">
         <h2>Connected accounts</h2>
         <p>Accounts your agents can act through. Credentials stay inside the broker and never reach this page.</p>
@@ -2278,21 +2316,29 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
             ))}
           </ul>
         )}
+      </div>
+      <div className="panel-card">
+        <h2>Connect an account</h2>
         <form onSubmit={connect} className="ingest-form">
-          <div className="field-heading"><label htmlFor="connect-toolkit">Toolkit</label></div>
-          <select id="connect-toolkit" value={toolkit} onChange={(e) => setToolkit(e.target.value)}>
-            <option value="x">X</option>
-            <option value="linkedin">LinkedIn</option>
-          </select>
-          <div className="field-heading"><label htmlFor="connect-alias">Alias</label></div>
-          <input id="connect-alias" value={alias} onChange={(e) => setAlias(e.target.value)} required placeholder="personal-x" />
+          <div className="form-field">
+            <label htmlFor="connect-toolkit">Toolkit</label>
+            <select id="connect-toolkit" value={toolkit} onChange={(e) => setToolkit(e.target.value)}>
+              <option value="x">X</option>
+              <option value="linkedin">LinkedIn</option>
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor="connect-alias">Alias</label>
+            <input id="connect-alias" value={alias} onChange={(e) => setAlias(e.target.value)} required placeholder="personal-x" />
+          </div>
           <button className="primary-button" disabled={busy}>{busy ? "Opening the provider…" : "Connect account"}</button>
         </form>
       </div>
 
       <div className="panel-card">
         <h2>Staged actions</h2>
-        <p>Mutating tool calls wait here. Only an approval publishes, and it happens exactly once.</p>
+        <p>{demo ? "Sample actions only. Publishing and rejection are disabled in the demo." : "Changes wait here for your approval before publication."}</p>
+        {decisionError && <p role="alert" className="inline-error">{decisionError}</p>}
         {actions.length === 0 ? (
           <EmptyState icon={<ShieldCheck />} title="Nothing staged">Stage a post below when an account is connected.</EmptyState>
         ) : (
@@ -2305,8 +2351,8 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
                 {action.result_urn ? <span className="connection-meta">{action.result_urn}</span> : null}
                 {action.status === "PENDING" ? (
                   <>
-                    <button className="primary-button" disabled={busy} onClick={() => decide(action, true)}>Approve & publish</button>
-                    <button className="text-button" disabled={busy} onClick={() => decide(action, false)}>Reject</button>
+                    <button className="primary-button" disabled={busy || demo} onClick={() => decide(action, true)}>Approve & publish</button>
+                    <button className="text-button" disabled={busy || demo} onClick={() => decide(action, false)}>Reject</button>
                   </>
                 ) : null}
               </li>
@@ -2314,21 +2360,27 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
           </ul>
         )}
         <form onSubmit={stage} className="ingest-form">
-          <div className="field-heading"><label htmlFor="stage-tool">Tool</label></div>
-          <select id="stage-tool" value={stageTool} onChange={(e) => setStageTool(e.target.value)}>
-            {Object.entries(TOOL_LABELS).map(([value, label]) => (
-              <option key={value} value={value}>{label}</option>
-            ))}
-          </select>
-          <p className="connection-meta">{Object.keys(TOOL_LABELS).length} publishing tools available (X: 2, LinkedIn: 2). Every one is staged and approved before it fires.</p>
-          <div className="field-heading"><label htmlFor="stage-alias">Account</label></div>
-          <select id="stage-alias" value={stageAlias} onChange={(e) => setStageAlias(e.target.value)}>
-            {accounts.map((account) => (
-              <option key={account.connected_account_id} value={account.alias}>{account.alias}</option>
-            ))}
-          </select>
-          <div className="field-heading"><label htmlFor="stage-text">Text</label></div>
-          <input id="stage-text" value={stageText} onChange={(e) => setStageText(e.target.value)} required placeholder="Post text" />
+          <div className="form-field">
+            <label htmlFor="stage-tool">Tool</label>
+            <select id="stage-tool" value={stageTool} onChange={(e) => setStageTool(e.target.value)}>
+              {Object.entries(TOOL_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+            <p className="connection-meta">{Object.keys(TOOL_LABELS).length} publishing tools available (X: 2, LinkedIn: 2). Every one is staged and approved before it fires.</p>
+          </div>
+          <div className="form-field">
+            <label htmlFor="stage-alias">Account</label>
+            <select id="stage-alias" value={stageAlias} onChange={(e) => setStageAlias(e.target.value)}>
+              {accounts.map((account) => (
+                <option key={account.connected_account_id} value={account.alias}>{account.alias}</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor="stage-text">Text</label>
+            <input id="stage-text" value={stageText} onChange={(e) => setStageText(e.target.value)} required placeholder="Post text" />
+          </div>
           <button className="primary-button" disabled={busy || !stageAlias}>{busy ? "Staging…" : "Stage for approval"}</button>
         </form>
       </div>
@@ -2340,34 +2392,44 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
           The client secret goes straight into the broker's encrypted vault and never returns.
         </p>
         <form onSubmit={saveApp} className="ingest-form">
-          <div className="field-heading"><label htmlFor="app-toolkit">Toolkit</label></div>
-          <select id="app-toolkit" value={appToolkit} onChange={(e) => {
-            setAppToolkit(e.target.value);
-            setAppScopes(SCOPE_PRESETS[e.target.value] ?? "");
-            setOrgScope(false);
-          }}>
-            <option value="x">X</option>
-            <option value="linkedin">LinkedIn</option>
-          </select>
-          <div className="field-heading"><label htmlFor="app-env">Environment</label></div>
-          <select id="app-env" value={appEnv} onChange={(e) => setAppEnv(e.target.value)}>
-            <option value="production">Production (real provider)</option>
-            <option value="sandbox">Sandbox (test provider)</option>
-          </select>
-          <div className="field-heading"><label htmlFor="app-client-id">Client ID</label></div>
-          <input id="app-client-id" value={appClientId} onChange={(e) => setAppClientId(e.target.value)} required placeholder="OAuth client id from your developer portal" />
-          <p className="connection-meta">
-            From your developer portal. X: console.x.com, your app, Keys and tokens. LinkedIn: developer.linkedin.com, your app, Auth.
-            Connect account cannot run through your app without it.
-          </p>
-          <div className="field-heading"><label htmlFor="app-secret">Client secret</label></div>
-          <input id="app-secret" type="password" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} placeholder="OAuth client secret (stored encrypted)" />
-          <p className="connection-meta">From the same screen. Leave empty for a public (PKCE-only) client. Stored encrypted, never returned.</p>
-          <div className="field-heading"><label htmlFor="app-scopes">Scopes</label></div>
-          <input id="app-scopes" value={appScopes} onChange={(e) => setAppScopes(e.target.value)} placeholder="Scopes to request at sign-in" />
-          <p className="connection-meta">
-            The connect request asks for exactly these scopes. Remove any you do not need. An unapproved scope can make LinkedIn refuse the whole authorization.
-          </p>
+          <div className="form-field">
+            <label htmlFor="app-toolkit">Toolkit</label>
+            <select id="app-toolkit" value={appToolkit} onChange={(e) => {
+              setAppToolkit(e.target.value);
+              setAppScopes(SCOPE_PRESETS[e.target.value] ?? "");
+              setOrgScope(false);
+            }}>
+              <option value="x">X</option>
+              <option value="linkedin">LinkedIn</option>
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor="app-env">Environment</label>
+            <select id="app-env" value={appEnv} onChange={(e) => setAppEnv(e.target.value)}>
+              <option value="production">Production (real provider)</option>
+              <option value="sandbox">Sandbox (test provider)</option>
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor="app-client-id">Client ID</label>
+            <input id="app-client-id" value={appClientId} onChange={(e) => setAppClientId(e.target.value)} required placeholder="OAuth client id from your developer portal" />
+            <p className="connection-meta">
+              From your developer portal. X: console.x.com, your app, Keys and tokens. LinkedIn: developer.linkedin.com, your app, Auth.
+              Connect account cannot run through your app without it.
+            </p>
+          </div>
+          <div className="form-field">
+            <label htmlFor="app-secret">Client secret</label>
+            <input id="app-secret" type="password" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} placeholder="OAuth client secret (stored encrypted)" />
+            <p className="connection-meta">From the same screen. Leave empty for a public (PKCE-only) client. Stored encrypted, never returned.</p>
+          </div>
+          <div className="form-field">
+            <label htmlFor="app-scopes">Scopes</label>
+            <input id="app-scopes" value={appScopes} onChange={(e) => setAppScopes(e.target.value)} placeholder="Scopes to request at sign-in" />
+            <p className="connection-meta">
+              The connect request asks for exactly these scopes. Remove any you do not need. An unapproved scope can make LinkedIn refuse the whole authorization.
+            </p>
+          </div>
           {appToolkit === "linkedin" ? (
             <label className="connection-row">
               <input type="checkbox" checked={orgScope} onChange={(e) => setOrgScope(e.target.checked)} />
@@ -2378,9 +2440,11 @@ export function ConnectionsView({ onChanged, onNotice, onError }: { onChanged: (
               Everything your Brain does today runs on OAuth alone. An Application Bearer Token is only needed for app-only tools such as search and compliance, which are not enabled.
             </p>
           )}
-          <div className="field-heading"><label htmlFor="app-redirect">Redirect URL</label></div>
-          <input id="app-redirect" readOnly value={redirectUri} placeholder="Broker callback URL" />
-          <button className="secondary-button" type="button" onClick={copyRedirect}>{copied ? "Copied" : "Copy"}</button>
+          <div className="form-field">
+            <label htmlFor="app-redirect">Redirect URL</label>
+            <input id="app-redirect" readOnly value={redirectUri} placeholder="Broker callback URL" />
+          </div>
+          <button className="secondary-button" type="button" disabled={!redirectUri} onClick={copyRedirect}>{copied ? "Copied" : "Copy"}</button>
           <p className="connection-meta">
             Add this URL to your app's OAuth allow list. X calls it Callback URI. LinkedIn lists it under Authorized redirect URLs.
           </p>
@@ -2523,6 +2587,7 @@ export function AgentAccessView({
   }
 
   async function copyText(value: string, label: string) {
+    setCopyState("");
     try {
       await navigator.clipboard.writeText(value);
       setCopyState(`${label} copied`);
@@ -2600,21 +2665,27 @@ export function AgentAccessView({
           </div>
         </div>
         <form className="ingest-form" onSubmit={createToken}>
-          <div className="field-heading"><label htmlFor="agent-key-name">Key name</label></div>
-          <input id="agent-key-name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required placeholder="Research assistant" />
-          <div className="field-heading"><label htmlFor="agent-key-ceiling">Privacy ceiling</label></div>
-          <select id="agent-key-ceiling" value={ceiling} onChange={event => setCeiling(event.target.value as typeof ceiling)}>
-            <option value="public">Public only</option>
-            <option value="internal">Public + internal</option>
-            <option value="role">Everything I can see</option>
-          </select>
-          <div className="field-heading"><label htmlFor="agent-key-expiry">Expiry</label></div>
-          <select id="agent-key-expiry" value={expiry} onChange={event => setExpiry(event.target.value)}>
-            <option value="720">30 days</option>
-            <option value="2160">90 days</option>
-            <option value="8760">365 days</option>
-            <option value="never">Never</option>
-          </select>
+          <div className="form-field">
+            <label htmlFor="agent-key-name">Key name</label>
+            <input id="agent-key-name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required placeholder="Research assistant" />
+          </div>
+          <div className="form-field">
+            <label htmlFor="agent-key-ceiling">Privacy ceiling</label>
+            <select id="agent-key-ceiling" value={ceiling} onChange={event => setCeiling(event.target.value as typeof ceiling)}>
+              <option value="public">Public only</option>
+              <option value="internal">Public + internal</option>
+              <option value="role">Everything I can see</option>
+            </select>
+          </div>
+          <div className="form-field">
+            <label htmlFor="agent-key-expiry">Expiry</label>
+            <select id="agent-key-expiry" value={expiry} onChange={event => setExpiry(event.target.value)}>
+              <option value="720">30 days</option>
+              <option value="2160">90 days</option>
+              <option value="8760">365 days</option>
+              <option value="never">Never</option>
+            </select>
+          </div>
           <label className="toggle-row">
             <span><strong>Can add notes for review</strong><small>Allows source capture; a person still approves every proposal.</small></span>
             <input
@@ -2706,6 +2777,9 @@ export function AgentAccessView({
 }
 
 export function AgentsView({ connections }: { connections: McpConnection[] }) {
+  const compact = useMediaQuery("(max-width: 880px)");
+  const clientLabel = (c: McpConnection) => c.client_name || c.user_agent?.split(" ")[0] ||
+    (c.source_kind === "oauth" ? "OAuth client" : "Direct bearer");
   return (
     <div className="panel-card">
       <div className="card-heading">
@@ -2716,7 +2790,16 @@ export function AgentsView({ connections }: { connections: McpConnection[] }) {
         </div>
         <Brain size={21} />
       </div>
-      {connections.length ? (
+      {connections.length && compact ? (
+        <div className="ob-clients">
+          {connections.map(c => <details key={c.id}>
+            <summary><strong>{clientLabel(c)}</strong><span>{c.role} · {c.status}</span></summary>
+            <p>{c.source_kind === "oauth" ? "OAuth" : "API key"} · <code>{c.principal_preview}</code></p>
+            <p>{c.access_count} calls · Last seen {timeAgo(c.last_seen)}</p>
+            {c.user_agent && <small>{c.user_agent}</small>}
+          </details>)}
+        </div>
+      ) : connections.length ? (
         <div className="overview-table-scroll">
           <table className="overview-table">
             <thead>
@@ -2732,10 +2815,7 @@ export function AgentsView({ connections }: { connections: McpConnection[] }) {
             </thead>
             <tbody>
               {connections.map((c) => {
-                const label =
-                  c.client_name ||
-                  (c.user_agent ? c.user_agent.split(" ")[0] : "") ||
-                  (c.source_kind === "oauth" ? "OAuth client" : "Direct bearer");
+                const label = clientLabel(c);
                 return (
                   <tr key={c.id}>
                     <td>
@@ -2766,15 +2846,7 @@ export function AgentsView({ connections }: { connections: McpConnection[] }) {
 export function CaptureDialog({ onClose, onCreated, onError }: { onClose: () => void; onCreated: () => Promise<void>; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [saving, setSaving] = useState(false);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    return () => { if (dialog.open && typeof dialog.close === "function") dialog.close(); };
-  }, []);
+  const dialogRef = useModalDialog();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2810,6 +2882,10 @@ export function CaptureDialog({ onClose, onCreated, onError }: { onClose: () => 
   );
 }
 
+function readyToRestore(preview: RestorePreview | null) {
+  return preview?.valid === true && preview.empty_workspace === true && !preview.blocked && !preview.blockers?.length;
+}
+
 function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }) {
   const client = useBrainClient();
   const [backup, setBackup] = useState<unknown>(null);
@@ -2820,6 +2896,7 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
   const [confirmation, setConfirmation] = useState("");
   const [previewing, setPreviewing] = useState(false);
   const [transferring, setTransferring] = useState(false);
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -2832,7 +2909,9 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
     setConfirmation("");
     setPassphrase("");
     setError("");
+    setReading(true);
     const reader = new FileReader();
+    reader.onloadend = () => setReading(false);
     reader.onload = () => {
       try {
         setBackup(JSON.parse(String(reader.result)));
@@ -2847,13 +2926,15 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
   async function handlePreview() {
     if (backup === null) return;
     setPreviewing(true);
+    setPreview(null);
+    setConfirmation("");
     setError("");
     setResult(null);
     try {
       const response = await client.previewTransfer(backup, passphrase || undefined);
       setPreview(response);
       setConfirmation("");
-      if (!response.valid) {
+      if (!readyToRestore(response) || !response.source_workspace_id) {
         setError(response.blockers?.join("; ") || "This backup cannot be transferred.");
         setPassphrase("");
       }
@@ -2871,7 +2952,8 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
     const sourceWorkspaceId = preview?.source_workspace_id;
     if (
       backup === null ||
-      !preview?.valid ||
+      !readyToRestore(preview) ||
+      previewing || transferring ||
       !sourceWorkspaceId ||
       confirmation !== sourceWorkspaceId
     ) {
@@ -2885,11 +2967,17 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
         passphrase || undefined,
         sourceWorkspaceId,
       );
+      if (!readyToRestore(response) || response.source_workspace_id !== sourceWorkspaceId) {
+        setError(response.blockers?.join("; ") || "Transfer failed.");
+        setPreview(null);
+        return;
+      }
       setResult(response);
       setPreview(response);
       setPassphrase("");
       await onTransferred();
     } catch (requestError) {
+      setPreview(null);
       setError(requestError instanceof Error ? requestError.message : "Transfer failed.");
     } finally {
       setTransferring(false);
@@ -2913,6 +3001,7 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
         <input
           id="transfer-file"
           type="file"
+          disabled={reading || previewing || transferring}
           accept=".oib,.json,application/json"
           onChange={handleFileChange}
         />
@@ -2925,12 +3014,18 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
           type="password"
           autoComplete="off"
           value={passphrase}
-          onChange={(event) => setPassphrase(event.currentTarget.value)}
+          disabled={previewing || transferring}
+          onChange={(event) => {
+            setPassphrase(event.currentTarget.value);
+            setPreview(null);
+            setConfirmation("");
+            setError("");
+          }}
         />
         <span className="field-help">The passphrase is sent only in the request body.</span>
       </div>
       {error && <p role="alert" className="inline-error">{error}</p>}
-      {needsEmptyWorkspace && (
+      {needsEmptyWorkspace && !displayPreview && (
         <p className="field-help">
           Create a new empty workspace first, then select it and preview this transfer again.
         </p>
@@ -2952,8 +3047,8 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
             <code>{displayPreview.source_workspace_id ?? "Not available"}</code>
           </p>
           <p>
-            Schema v{displayPreview.schema_version} · {displayPreview.valid ? "Ready to transfer" : "Blocked"}
-            {" · "}Target {displayPreview.empty_workspace ? "is empty" : "is not empty"}
+            Schema v{displayPreview.schema_version}
+            {!result && ` · ${readyToRestore(displayPreview) && displayPreview.source_workspace_id ? "Ready to transfer" : "Blocked"} · Target ${displayPreview.empty_workspace ? "is empty" : "is not empty"}`}
           </p>
           <h4>{result ? "Transferred counts" : "Backup counts"}</h4>
           <dl className="transfer-counts">
@@ -2979,7 +3074,7 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
                   {displayPreview.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
                 </ul>
               ) : null}
-              {displayPreview.valid && displayPreview.source_workspace_id && (
+              {readyToRestore(displayPreview) && displayPreview.source_workspace_id && (
                 <div className="form-field">
                   <label htmlFor="transfer-confirmation">
                     Type the source workspace ID to confirm
@@ -3014,7 +3109,7 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
           className="primary-button"
           disabled={
             transferring ||
-            !preview.valid ||
+            !readyToRestore(preview) ||
             !preview.source_workspace_id ||
             confirmation !== preview.source_workspace_id
           }
@@ -3030,13 +3125,11 @@ function TransferPanel({ onTransferred }: { onTransferred: () => Promise<void> }
 export function ExportRestoreDialog({
   onClose,
   onNotice,
-  onError,
   onRestored,
   onTransferred,
 }: {
   onClose: () => void;
   onNotice: (value: string) => void;
-  onError: (value: string) => void;
   onRestored: () => Promise<void>;
   onTransferred: () => Promise<void>;
 }) {
@@ -3051,18 +3144,14 @@ export function ExportRestoreDialog({
   const [previewing, setPreviewing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    return () => { if (dialog.open && typeof dialog.close === "function") dialog.close(); };
-  }, []);
+  const [reading, setReading] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
+  const [exportError, setExportError] = useState("");
+  const dialogRef = useModalDialog();
 
   async function handleExport() {
     setExporting(true);
+    setExportError("");
     try {
       const { blob, filename } = await client.exportWorkspace(passphrase || undefined);
       const url = URL.createObjectURL(blob);
@@ -3074,7 +3163,7 @@ export function ExportRestoreDialog({
       onNotice(`Export downloaded (${filename})${passphrase ? " with Fernet encryption." : "."}`);
       onClose();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Export failed.");
+      setExportError(err instanceof Error ? err.message : "Export failed.");
     } finally {
       setExporting(false);
     }
@@ -3084,8 +3173,14 @@ export function ExportRestoreDialog({
     const file = event.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
+    setFileContent(null);
+    setConfirmEmpty(false);
+    setRestoreError("");
     setPreview(null);
+    setReading(true);
     const reader = new FileReader();
+    reader.onloadend = () => setReading(false);
+    reader.onerror = () => setRestoreError("Could not read the selected backup file.");
     reader.onload = () => {
       try {
         const text = String(reader.result);
@@ -3101,28 +3196,32 @@ export function ExportRestoreDialog({
   async function handlePreview() {
     if (!fileContent) return;
     setPreviewing(true);
+    setRestoreError("");
+    setConfirmEmpty(false);
     try {
       const res = await client.previewRestore(fileContent, restorePassphrase || undefined);
       setPreview(res);
-      if (!res.valid) {
-        onError(res.reason || "Backup validation failed.");
+      if (!readyToRestore(res)) {
+        setRestoreError(res.blockers?.join("; ") || res.reason || "Restore requires a valid backup and an empty workspace.");
       }
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Restore preview failed.");
+      setRestoreError(err instanceof Error ? err.message : "Restore preview failed.");
     } finally {
       setPreviewing(false);
     }
   }
 
   async function handleRestore() {
-    if (!fileContent) return;
+    if (!fileContent || !readyToRestore(preview) || !confirmEmpty || restoring) return;
     setRestoring(true);
     try {
-      await client.restoreWorkspace(fileContent, restorePassphrase || undefined);
+      const response = await client.restoreWorkspace(fileContent, restorePassphrase || undefined);
+      if (!readyToRestore(response)) throw new Error(response.blockers?.join("; ") || "Restore not confirmed.");
       await onRestored();
-      onClose();
     } catch (err) {
-      onError(err instanceof Error ? err.message : "Restore failed.");
+      setRestoreError(err instanceof Error ? err.message : "Restore failed.");
+      setPreview(null);
+      setConfirmEmpty(false);
     } finally {
       setRestoring(false);
     }
@@ -3146,34 +3245,14 @@ export function ExportRestoreDialog({
         </button>
       </header>
 
-      <div className="tabs" role="tablist" aria-label="Backup operations">
-        <button
-          role="tab"
-          aria-selected={tab === "export"}
-          className={tab === "export" ? "active" : ""}
-          onClick={() => setTab("export")}
-        >
-          Export
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "restore"}
-          className={tab === "restore" ? "active" : ""}
-          onClick={() => setTab("restore")}
-        >
-          Restore
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "transfer"}
-          className={tab === "transfer" ? "active" : ""}
-          onClick={() => setTab("transfer")}
-        >
-          Move a Brain here
-        </button>
-      </div>
+      <PanelTabs label="Backup operations" value={tab} onChange={setTab} options={[
+        { value: "export", label: "Export" },
+        { value: "restore", label: "Restore" },
+        { value: "transfer", label: "Move a Brain here" },
+      ]}>
 
-      {tab === "export" ? (
+      <TabPanel value="export">
+        {exportError && <p role="alert" className="inline-error">{exportError}</p>}
         <div style={{ display: "grid", gap: "1rem" }}>
           <p style={{ margin: 0, fontSize: "13px", color: "var(--muted)" }}>
             Downloads a complete portable archive (Schema v4) containing all sources, versions, spans, canonical knowledge, and bi-temporal histories.
@@ -3210,7 +3289,8 @@ export function ExportRestoreDialog({
             </button>
           </footer>
         </div>
-      ) : tab === "restore" ? (
+      </TabPanel>
+      <TabPanel value="restore">
         <div style={{ display: "grid", gap: "1rem" }}>
           <p style={{ margin: 0, fontSize: "13px", color: "var(--muted)" }}>
             Restore imports a backup archive into an empty workspace. Existing records cannot be overwritten.
@@ -3221,6 +3301,7 @@ export function ExportRestoreDialog({
             <input
               id="restore-file"
               type="file"
+              disabled={reading || previewing || restoring}
               accept=".json,.oib"
               onChange={handleFileChange}
             />
@@ -3235,7 +3316,13 @@ export function ExportRestoreDialog({
               id="restore-passphrase"
               type="password"
               value={restorePassphrase}
-              onChange={(e) => setRestorePassphrase(e.target.value)}
+              disabled={previewing || restoring}
+              onChange={(e) => {
+                setRestorePassphrase(e.target.value);
+                setPreview(null);
+                setConfirmEmpty(false);
+                setRestoreError("");
+              }}
               placeholder="Enter passphrase if required"
             />
           </div>
@@ -3246,11 +3333,10 @@ export function ExportRestoreDialog({
               <div style={{ marginTop: "4px", color: "var(--muted)" }}>
                 Sources: {preview.counts?.sources ?? 0} · Knowledge: {preview.counts?.canonical_items ?? 0} · Spans: {preview.counts?.spans ?? 0}
               </div>
-              {preview.blocked && <div style={{ color: "var(--red, #db7770)", marginTop: "4px" }}>Blocked: {preview.reason}</div>}
             </div>
           )}
-
-          {preview && preview.valid && (
+          {restoreError && <p role="alert" className="inline-error">{restoreError}</p>}
+          {readyToRestore(preview) && (
             <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", cursor: "pointer" }}>
               <input
                 type="checkbox"
@@ -3265,7 +3351,7 @@ export function ExportRestoreDialog({
             <button className="secondary-button" type="button" onClick={onClose}>
               Cancel
             </button>
-            {!preview || !preview.valid ? (
+            {!readyToRestore(preview) ? (
               <button
                 className="secondary-button"
                 type="button"
@@ -3287,9 +3373,11 @@ export function ExportRestoreDialog({
             )}
           </footer>
         </div>
-      ) : (
+      </TabPanel>
+      <TabPanel value="transfer">
         <TransferPanel onTransferred={onTransferred} />
-      )}
+      </TabPanel>
+      </PanelTabs>
     </dialog>
   );
 }

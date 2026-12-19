@@ -13,7 +13,8 @@ export function WorkingMemoryView({ onOpenKnowledge, onOpenSource, onChanged, on
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SourceHit[] | null>(null);
+  const [results, setResults] = useState<{ query: string; rows: SourceHit[] } | null>(null);
+  const hits = results?.query === query.trim() ? results.rows : null;
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
@@ -45,9 +46,10 @@ export function WorkingMemoryView({ onOpenKnowledge, onOpenSource, onChanged, on
 
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (query.trim().length < 2) return;
+    if (searching || query.trim().length < 2) return;
+    setResults(null);
     setSearching(true);
-    try { setHits(await client.searchSources(query.trim(), 15)); }
+    try { setResults({ query: query.trim(), rows: await client.searchSources(query.trim(), 15) }); }
     catch (requestError) { onError(message(requestError, "Search failed.")); }
     finally { setSearching(false); }
   }
@@ -56,7 +58,7 @@ export function WorkingMemoryView({ onOpenKnowledge, onOpenSource, onChanged, on
     <div className="memory-view">
       <section className="panel-card memory-card" aria-labelledby="notes-heading">
         <h2 id="notes-heading"><NotebookPen size={17} aria-hidden="true" /> Agent notes</h2>
-        <p className="section-sub">Notes agents keep while they work, through the <code>scratch_write</code> tool. They expire on their own and are never used to answer questions. Promote one to file it for review.</p>
+        <p className="section-sub">These notes expire and never answer questions. Promote a note to send it for review.</p>
         {notes === null ? null : notes.length === 0 ? (
           <p className="section-sub">No working notes right now.</p>
         ) : (
@@ -84,7 +86,7 @@ export function WorkingMemoryView({ onOpenKnowledge, onOpenSource, onChanged, on
 
       <section className="panel-card memory-card" aria-labelledby="unreviewed-heading">
         <h2 id="unreviewed-heading"><Search size={17} aria-hidden="true" /> Search source text</h2>
-        <p className="section-sub">Look through everything captured, including sentences nobody has reviewed. Agents use the same search (<code>search_sources</code>); unreviewed text is evidence to check, not an answer.</p>
+        <p className="section-sub">Includes unreviewed text. Treat it as evidence to check, not an answer.</p>
         <form className="memory-search" onSubmit={search} role="search">
           <label className="sr-only" htmlFor="source-search">Search source text</label>
           <input id="source-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="e.g. renewal discount" minLength={2} maxLength={500} />

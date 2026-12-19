@@ -61,6 +61,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   const canvas = useRef<HTMLDivElement>(null);
   const sourcePanel = useRef<HTMLElement | null>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
+  const [direct, setDirect] = useState(false);
   const fitted = useRef(false);
   const fittedBounds = useRef<GraphBounds | null>(null);
   const modeTabs = useRef<Record<GraphMode, HTMLButtonElement | null>>({ map: null, outline: null });
@@ -140,6 +141,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
     if (!viewport?.width || !viewport.height) return false;
     const padding = 44;
     const k = Math.max(0.35, Math.min(1, (viewport.width - padding * 2) / bounds.width, (viewport.height - padding * 2) / bounds.height));
+    setDirect(false);
     setView({ k, x: (viewport.width - bounds.width * k) / 2, y: (viewport.height - bounds.height * k) / 2 });
     fitted.current = true;
     fittedBounds.current = bounds;
@@ -184,7 +186,10 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
         }
       }
     }
-    if (x || y) setView((current) => ({ ...current, x: current.x + x, y: current.y + y }));
+    if (x || y) {
+      setDirect(false);
+      setView((current) => ({ ...current, x: current.x + x, y: current.y + y }));
+    }
   }, [isNarrow, mode, selectedId]);
 
   useLayoutEffect(() => {
@@ -256,6 +261,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   const zoomAt = useCallback((factor: number, point?: { x: number; y: number }) => {
     const el = canvas.current;
     if (!el) return;
+    setDirect(Boolean(point));
     const x = point?.x ?? el.clientWidth / 2;
     const y = point?.y ?? el.clientHeight / 2;
     setView((current) => {
@@ -270,6 +276,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest?.("button, input, label")) return;
+    setDirect(true);
     drag.current = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -479,7 +486,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
               onWheel={onWheel}
               style={{ backgroundPosition: `${view.x}px ${view.y}px` }}
             >
-              <div className="ob-graph-world" style={{ width: bounds.width, height: bounds.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
+              <div className="ob-graph-world" style={{ transition: direct ? "none" : undefined, width: bounds.width, height: bounds.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
                 <svg className="ob-graph-connectors" width={bounds.width} height={bounds.height} viewBox={`0 0 ${bounds.width} ${bounds.height}`} aria-hidden="true">
                   {placed.filter((item) => item.parent).map((item) => {
                     const parent = item.parent!;

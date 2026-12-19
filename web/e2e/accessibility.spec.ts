@@ -38,7 +38,13 @@ async function openRoute(page: Page, route: string, theme: Theme) {
     localStorage.setItem("brain.theme", selectedTheme);
   }, theme);
   await page.goto(route);
-  await page.getByRole("heading").first().waitFor({ state: "visible" });
+  const view = route.split("/").pop();
+  if (view === "login") await page.getByRole("heading").first().waitFor({ state: "visible" });
+  else await page.locator(`[data-view="${view}"] main h1`).first().waitFor();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished));
+  });
 }
 
 function violationSummary(violations: Awaited<ReturnType<AxeBuilder["analyze"]>>["violations"]) {
@@ -56,30 +62,15 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 
-  test(`axe reports WCAG 2 A/AA findings on other demo views in ${theme} theme`, async ({ page }) => {
+  test(`axe finds no WCAG 2 A/AA violations on other demo views in ${theme} theme`, async ({ page }) => {
     test.setTimeout(180_000);
-    const totals = new Map<string, number>();
-    let totalViolations = 0;
 
     for (const view of otherDemoViews) {
       await openRoute(page, `/#/demo/${view}`, theme);
       const results = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa"])
         .analyze();
-      const summary = violationSummary(results.violations);
-      const count = results.violations.reduce((total, violation) => total + violation.nodes.length, 0);
-      totalViolations += count;
-      if (summary.length > 0) {
-        console.log(`[axe] ${theme} / ${view}: ${summary.join("; ")}`);
-      }
-      for (const violation of results.violations) {
-        totals.set(violation.id, (totals.get(violation.id) ?? 0) + violation.nodes.length);
-      }
+      expect.soft(violationSummary(results.violations), `${view} (${theme})`).toEqual([]);
     }
-
-    console.log(
-      `[axe] ${theme}: scanned ${otherDemoViews.length} non-critical demo views; ${totalViolations} violation nodes` +
-        (totals.size > 0 ? ` (${[...totals].map(([id, count]) => `${id}: ${count}`).join(", ")})` : ""),
-    );
   });
 }

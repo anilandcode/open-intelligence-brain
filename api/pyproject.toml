@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "open-intelligence-brain"
-version = "2.8.1"
+version = "2.8.2"
 description = "A local-first governed intelligence workspace"
 readme = "README-placeholder.md"
 requires-python = ">=3.12"
