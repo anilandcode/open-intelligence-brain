@@ -1,5 +1,7 @@
 # Security baseline
 
+Assets, actors and trust boundaries are in the [threat model](threat-model.md).
+
 This is a personal-first demo with a deliberate path to stronger isolation. It is not yet an internet-facing multi-tenant service.
 
 ## Implemented
