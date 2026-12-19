@@ -2853,24 +2853,30 @@ def reindex_knowledge_embeddings(
     embedded_count = 0
     skipped_count = 0
     if embedder is not None:
+        pending = []
         for item in items:
             if not force and item.current_embedding:
                 skipped_count += 1
                 continue
-            text = f"{item.statement} {item.rationale}"
-            vec = embedder.embed(text)
-            if vec:
-                # A reviewer may have edited the item while the provider ran.
-                result = db.execute(
-                    update(Knowledge)
-                    .where(Knowledge.id == item.id, Knowledge.version == item.version)
-                    .values(
-                        embedding=json.dumps(vec),
-                        embedding_model=embedder.model,
-                        embedding_version=item.version,
-                    )
+            pending.append((item.id, item.version, f"{item.statement} {item.rationale}"))
+        # Provider calls are slow. End the read before making them and write
+        # afterwards so SQLite's single writer lock is held only briefly.
+        db.commit()
+        vectors = [(item_id, version, embedder.embed(text)) for item_id, version, text in pending]
+        for item_id, version, vec in vectors:
+            if not vec:
+                continue
+            # A reviewer may have edited the item while the provider ran.
+            result = db.execute(
+                update(Knowledge)
+                .where(Knowledge.id == item_id, Knowledge.version == version)
+                .values(
+                    embedding=json.dumps(vec),
+                    embedding_model=embedder.model,
+                    embedding_version=version,
                 )
-                embedded_count += result.rowcount
+            )
+            embedded_count += result.rowcount
         db.commit()
 
     fts_rebuilt = 0

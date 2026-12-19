@@ -229,6 +229,31 @@ def test_research_ignores_vectors_from_previous_wording(
             assert db.get(Knowledge, knowledge_id).embedding_version == 2
 
 
+def test_reindex_does_not_block_assignments_during_provider_calls(client, headers):
+    from brain.embeddings import HashingEmbedder, reset_embedder, set_embedder
+    from brain.services import reindex_knowledge_embeddings
+
+    ids = [seed_fact(client, headers, days=days) for days in ("ten", "thirty")]
+    statuses = []
+
+    class AssigningEmbedder(HashingEmbedder):
+        def embed(self, text):
+            statuses.append(assign(client, headers).status_code)
+            return super().embed(text)
+
+    set_embedder(AssigningEmbedder())
+    try:
+        with SessionLocal() as db:
+            workspace_id = ensure_default_workspace(db).id
+            result = reindex_knowledge_embeddings(db, workspace_id, force=True)
+    finally:
+        reset_embedder()
+    assert statuses == [201, 201]
+    assert result["embedded"] == 2
+    with SessionLocal() as db:
+        assert all(db.get(Knowledge, i).current_embedding for i in ids)
+
+
 def test_run_detail_is_consistent_when_worker_finishes_during_read(client, headers, monkeypatch):
     from brain import operations
 
