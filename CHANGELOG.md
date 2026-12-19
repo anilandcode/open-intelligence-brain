@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2 — Console inner pages
+
+- Updated page layouts, spacing and contrast in both themes. Added compact filters, improved keyboard navigation and focus when returning from details, and refined transitions for reduced motion.
+
 ## 2.8.1 — Phone layout polish
 
 - **Phone layouts**: Borderless Today strip, active marker at the top of the bottom bar, single-row scrollable filters, header actions stacked under titles, unified form fields and labels, and cards that keep their contents inside (#35).
