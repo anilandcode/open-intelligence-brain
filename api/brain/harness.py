@@ -170,3 +170,7 @@ class ProactivitySetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc, onupdate=now_utc
     )
+
+    # Include the version we read in the UPDATE, even when two saves race
+    # after both callers have checked the timestamp.
+    __mapper_args__ = {"version_id_col": updated_at, "version_id_generator": lambda _: now_utc()}

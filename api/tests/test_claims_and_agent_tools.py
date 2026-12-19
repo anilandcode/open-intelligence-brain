@@ -16,7 +16,7 @@ from brain.claims import locate_quote, windows
 from brain.database import SessionLocal, engine
 from brain.llm import parse_json_reply, reset_chat_model, set_chat_model
 from brain.mcp_server import mcp
-from brain.models import DEFAULT_WORKSPACE_ID, AuditEvent, KnowledgeRevision, Workspace
+from brain.models import DEFAULT_WORKSPACE_ID, AuditEvent, Knowledge, KnowledgeRevision, Workspace
 
 NOTE = (
     "Offsite notes, 3 March.\n\n"
@@ -196,6 +196,29 @@ def test_changed_fact_is_proposed_as_an_update_and_revises_the_original(client, 
     assert "1500" in revisions[0]["source_excerpt"]
     assert revisions[1]["source_id"] == original["source_id"]
     assert client.get("/api/v1/integrity", headers=headers).json()["stale_count"] == 0
+
+
+def test_update_clears_old_embedding_when_provider_is_offline(client, headers, monkeypatch):
+    from brain.embeddings import HashingEmbedder
+
+    monkeypatch.setattr("brain.services.get_embedder", HashingEmbedder)
+    original = _approved_fee(client, headers)
+    with SessionLocal() as db:
+        assert db.get(Knowledge, original["id"]).current_embedding
+
+    monkeypatch.setattr("brain.services.get_embedder", lambda: None)
+    _capture(
+        client,
+        headers,
+        "Enterprise customers now pay an annual platform fee of 1500 dollars per seat.",
+        title="Pricing 2026",
+    )
+    updated = _approve(client, headers, _pending(client, headers)[0]["id"])
+    assert updated["id"] == original["id"]
+    with SessionLocal() as db:
+        item = db.get(Knowledge, original["id"])
+        assert item.version == 2
+        assert item.embedding is None and item.embedding_model is None
 
 
 def test_update_can_be_approved_as_a_separate_item(client, headers):

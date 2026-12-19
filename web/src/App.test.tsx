@@ -878,10 +878,11 @@ describe("App", () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     const policy = { channel: "#sales", mode: "mentions", min_confidence: 0.4,
       answer_threshold: 0.9, allow_investigate: false, react: true };
+    const updated_at = "2026-12-19T14:00:00.123456Z";
     vi.mocked(fetch).mockImplementation((url, init) => {
       if (!String(url).endsWith("/proactivity")) return original(url, init);
       if (init?.method === "PUT") return mockJson(JSON.parse(String(init.body)));
-      return mockJson([policy]);
+      return mockJson([{ ...policy, updated_at }]);
     });
     const user = userEvent.setup();
     render(<App/>);
@@ -898,7 +899,41 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "Save policy" }));
     expect(await screen.findByText("Saved policy for #sales")).toBeVisible();
     const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT");
-    expect(JSON.parse(String(request?.[1]?.body))).toEqual({ ...policy, mode: "off" });
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      ...policy, mode: "off", expected_updated_at: updated_at,
+    });
+  });
+
+  it("reloads the latest channel policy after a conflicting save", async () => {
+    window.history.replaceState(null, "", "#/console/proactivity");
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const saved = { channel: "#sales", mode: "mentions", min_confidence: 0.4,
+      answer_threshold: 0.9, allow_investigate: false, react: true, updated_at: "2026-12-19T14:05:00Z" };
+    let created = false;
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (!String(url).endsWith("/proactivity")) return original(url, init);
+      if (init?.method !== "PUT") return mockJson(created ? [saved] : []);
+      const body = JSON.parse(String(init.body));
+      if (!created) {
+        expect(body.expected_updated_at).toBe("new");
+        created = true;
+        return Promise.resolve(new Response(JSON.stringify({ detail: "This policy changed." }), { status: 409 }));
+      }
+      expect(body).toMatchObject({
+        expected_updated_at: saved.updated_at, mode: "off", answer_threshold: 0.9, allow_investigate: false,
+      });
+      return mockJson({ ...saved, mode: "off" });
+    });
+    const user = userEvent.setup();
+    render(<App/>);
+    await user.type(await screen.findByLabelText("Channel"), "#sales");
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    await user.click(await screen.findByRole("button", { name: "Reload policy" }));
+    expect(await screen.findByRole("button", { name: /#sales/ })).toBeVisible();
+    expect(screen.getByLabelText("Allow investigation")).not.toBeChecked();
+    await user.selectOptions(screen.getByLabelText("Mode"), "off");
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(await screen.findByText("Saved policy for #sales")).toBeVisible();
   });
 
   it("opens a source deep link and reports an unavailable record", async () => {

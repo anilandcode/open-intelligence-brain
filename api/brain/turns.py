@@ -23,9 +23,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from .access import ReadScope, WorkspaceAccess, audit_access
 from .harness import BrainEvent, ProactivitySetting, Turn, TurnStep, WorkItem
@@ -188,6 +192,7 @@ def set_policy(
     access: WorkspaceAccess,
     *,
     channel: str,
+    expected_updated_at: datetime | Literal["new"] | None = None,
     mode: str | None = None,
     min_confidence: float | None = None,
     answer_threshold: float | None = None,
@@ -208,6 +213,10 @@ def set_policy(
         if value is not None and not 0.0 <= value <= 1.0:
             raise ValueError(f"{name} must be between 0 and 1")
     row = policy_row(db, access, channel)
+    conflict = "This policy changed. Reload the latest settings before saving."
+    current_version = row.updated_at if row else "new"
+    if expected_updated_at is not None and expected_updated_at != current_version:
+        raise TurnConflict(conflict)
     if row is None:
         # Column defaults are applied by the database at INSERT time, which is
         # too late for the audit line below to read them, so an explicit default
@@ -241,7 +250,16 @@ def set_policy(
         f"{channel}: mode={row.mode} floor={row.min_confidence:.2f} "
         f"answer>={row.answer_threshold:.2f}",
     )
-    db.commit()
+    try:
+        db.commit()
+    except StaleDataError as exc:
+        db.rollback()
+        raise TurnConflict(conflict) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        if expected_updated_at == "new" and policy_row(db, access, channel) is not None:
+            raise TurnConflict(conflict) from exc
+        raise
     db.refresh(row)
     return row
 

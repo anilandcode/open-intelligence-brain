@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 
 from .access import ReadScope, WorkspaceAccess, actor_ref, require_scope
 from .connections import StagedAction
-from .harness import Turn, WorkerHeartbeat, WorkItem
+from .harness import Turn, TurnStep, WorkerHeartbeat, WorkItem
 from .models import Knowledge, SourceVersion, new_id
-from .schemas import TurnDetail, TurnRead
+from .schemas import TurnDetail, TurnRead, TurnStepRead
 from .services import audit, current_knowledge_filter
-from .turns import step_budget
+from .turns import active_tools, step_budget, turn_plan
 
 Bucket = Literal["needs_me", "in_progress", "blocked", "verified", "history"]
 
@@ -209,15 +209,44 @@ def overview(
     )
 
 
-def describe_run(db: Session, access: WorkspaceAccess, detail: TurnDetail) -> RunDetail:
-    turn, item, bucket, knowledge = db.execute(
-        _runs(access).add_columns(Knowledge).where(Turn.id == detail.id)
-    ).one()
+def turn_detail(turn: Turn, access: WorkspaceAccess, transcript: list[TurnStep]) -> TurnDetail:
+    detail = TurnDetail.model_validate(turn)
+    steps = [TurnStepRead.model_validate(step) for step in transcript]
+    # Older search summaries may contain a private snippet with no source ID
+    # to check. Limit the shared view of those steps to their result counts.
+    if "private" not in access.permitted or not access.has_scope("brain:read"):
+        for step in steps:
+            if step.tool == "search_knowledge":
+                step.summary = step.summary.partition(" Top: ")[0]
+    return detail.model_copy(
+        update={
+            "steps": steps,
+            "plan": turn_plan(turn),
+            "active_tools": list(active_tools(turn.action)),
+        }
+    )
+
+
+def describe_run(db: Session, access: WorkspaceAccess, turn_id: str) -> RunDetail:
+    check_access(access)
+    # One statement gives the status, evidence and transcript the same snapshot,
+    # even if the worker commits while the drawer is loading.
+    rows = db.execute(
+        _runs(access)
+        .add_columns(Knowledge, TurnStep)
+        .outerjoin(TurnStep, TurnStep.turn_id == Turn.id)
+        .where(Turn.id == turn_id)
+        .order_by(TurnStep.created_at, TurnStep.id)
+    ).all()
+    if not rows:
+        raise HTTPException(404, "Not found")
+    turn, item, bucket, knowledge, _ = rows[0]
+    steps = [row.TurnStep for row in rows if row.TurnStep is not None]
     if not access.has_scope("brain:read"):
         knowledge = None
     return RunDetail(
         **_run(turn, item, bucket).model_dump(exclude={"turn"}),
-        turn=detail,
+        turn=turn_detail(turn, access, steps),
         evidence=Evidence.model_validate(knowledge) if knowledge else None,
         verified_by=item.verified_by if item else None,
         verified_at=item.verified_at if item else None,

@@ -268,6 +268,19 @@ export function Proactivity() {
     edit(saved ?? { ...previous, channel });
   }
 
+  async function reloadPolicy() {
+    setBusy(true);
+    try {
+      const latest = await client.channelPolicies();
+      setRows(latest);
+      edit(latest.find(row => row.channel === draft.channel) ?? draft);
+    } catch (err) {
+      setError(failure(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save() {
     setBusy(true);
     setError("");
@@ -316,6 +329,9 @@ export function Proactivity() {
       <button className="primary-button" disabled={busy || !draft.channel.trim()}>{busy ? "Saving…" : "Save policy"}</button>
     </form>}
     {notice && <p role="status">{notice}</p>}
-    {error && <div role="alert">{error} {!rows && <button className="link-button" onClick={() => setReload(r => r + 1)}>Retry</button>}</div>}
+    {error && <div role="alert">{error} {rows
+      ? <button className="link-button" disabled={busy} onClick={reloadPolicy}>Reload policy</button>
+      : <button className="link-button" onClick={() => setReload(r => r + 1)}>Retry</button>}
+    </div>}
   </section>;
 }

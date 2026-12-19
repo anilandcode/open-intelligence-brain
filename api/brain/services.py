@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import DateTime, and_, func, or_, select
+from sqlalchemy import DateTime, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, actor_ref, workspace_counts
@@ -923,6 +923,15 @@ def record_review_with_engine(proposal: Proposal, action: str, memory_id: str | 
     return engine.review(container_tag_for(proposal.workspace_id), memory_id, action)
 
 
+def _refresh_embedding(item: Knowledge) -> None:
+    """A revision without a new vector must fall back to keyword retrieval."""
+    embedder = get_embedder()
+    vector = embedder.embed(f"{item.statement} {item.rationale}") if embedder else None
+    item.embedding = json.dumps(vector) if vector else None
+    item.embedding_model = embedder.model if embedder and vector else None
+    item.embedding_version = item.version if vector else None
+
+
 def approve_proposal(
     db: Session,
     proposal: Proposal,
@@ -980,6 +989,7 @@ def approve_proposal(
     v_from = valid_from or datetime.now(UTC)
     canonical = Knowledge(
         id=new_id("know"),
+        version=1,
         workspace_id=proposal.workspace_id,
         proposal_id=proposal.id,
         source_id=proposal.source_id,
@@ -997,14 +1007,7 @@ def approve_proposal(
         ),
     )
     apply_timeframe(canonical, timeframe, proposal.time_sensitive)
-    # Embed the approved wording for hybrid retrieval (statement + rationale).
-    # Best effort: an embedding failure never blocks a human's stored decision.
-    embedder = get_embedder()
-    if embedder is not None:
-        vec = embedder.embed(f"{canonical.statement} {canonical.rationale}")
-        if vec:
-            canonical.embedding = json.dumps(vec)
-            canonical.embedding_model = embedder.model
+    _refresh_embedding(canonical)
     proposal.status = "approved"
     db.add(canonical)
     db.flush()
@@ -1302,12 +1305,7 @@ def _approve_as_update(
     link_entities(
         db, item, entities if entities is not None else clean_refs(proposal.entities), actor
     )
-    embedder = get_embedder()
-    if embedder is not None:
-        vec = embedder.embed(f"{item.statement} {item.rationale}")
-        if vec:
-            item.embedding = json.dumps(vec)
-            item.embedding_model = embedder.model
+    _refresh_embedding(item)
     proposal.status = "approved"
     audit(
         db,
@@ -1390,6 +1388,7 @@ def supersede_knowledge(
     item.statement = statement
     item.rationale = rationale
     item.version = revision
+    _refresh_embedding(item)
     audit(
         db,
         item.workspace_id,
@@ -1807,10 +1806,11 @@ def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
     floor = get_settings().answer_min_similarity
     supported: set[str] = set()
     for item in items:
-        if not item.embedding:
+        embedding = item.current_embedding
+        if not embedding:
             continue
         try:
-            vec = json.loads(item.embedding)
+            vec = json.loads(embedding)
         except Exception:  # noqa: BLE001 — a corrupt embedding must not 500 a read
             continue
         if (
@@ -2854,15 +2854,23 @@ def reindex_knowledge_embeddings(
     skipped_count = 0
     if embedder is not None:
         for item in items:
-            if not force and item.embedding:
+            if not force and item.current_embedding:
                 skipped_count += 1
                 continue
             text = f"{item.statement} {item.rationale}"
             vec = embedder.embed(text)
             if vec:
-                item.embedding = json.dumps(vec)
-                item.embedding_model = embedder.model
-                embedded_count += 1
+                # A reviewer may have edited the item while the provider ran.
+                result = db.execute(
+                    update(Knowledge)
+                    .where(Knowledge.id == item.id, Knowledge.version == item.version)
+                    .values(
+                        embedding=json.dumps(vec),
+                        embedding_model=embedder.model,
+                        embedding_version=item.version,
+                    )
+                )
+                embedded_count += result.rowcount
         db.commit()
 
     fts_rebuilt = 0

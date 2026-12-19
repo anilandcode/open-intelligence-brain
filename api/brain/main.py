@@ -2301,21 +2301,7 @@ def intake_event(
 
 
 def turn_detail(db: Session, turn: TurnRow, access: WorkspaceAccess) -> TurnDetail:
-    detail = TurnDetail.model_validate(turn)
-    steps = [TurnStepRead.model_validate(step) for step in harness_turns.turn_steps(db, turn)]
-    # Older search summaries may contain a private snippet with no source ID
-    # to check. Limit the shared view of those steps to their result counts.
-    if "private" not in access.permitted or not access.has_scope("brain:read"):
-        for step in steps:
-            if step.tool == "search_knowledge":
-                step.summary = step.summary.partition(" Top: ")[0]
-    return detail.model_copy(
-        update={
-            "steps": steps,
-            "plan": harness_turns.turn_plan(turn),
-            "active_tools": list(harness_turns.active_tools(turn.action)),
-        }
-    )
+    return operations.turn_detail(turn, access, harness_turns.turn_steps(db, turn))
 
 
 def load_turn_or_404(db: Session, access: WorkspaceAccess, turn_id: str) -> TurnRow:
@@ -2349,9 +2335,7 @@ def operation_detail(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ) -> operations.RunDetail:
-    operations.check_access(access)
-    turn = load_turn_or_404(db, access, turn_id)
-    return operations.describe_run(db, access, turn_detail(db, turn, access))
+    return operations.describe_run(db, access, turn_id)
 
 
 @app.post("/api/v1/work-items", status_code=201)
@@ -2512,12 +2496,15 @@ def put_proactivity(
             db,
             access,
             channel=payload.channel,
+            expected_updated_at=payload.expected_updated_at,
             mode=payload.mode,
             min_confidence=payload.min_confidence,
             answer_threshold=payload.answer_threshold,
             allow_investigate=payload.allow_investigate,
             react=payload.react,
         )
+    except harness_turns.TurnConflict as exc:
+        raise turn_conflict(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -196,6 +196,7 @@ export type OperationsData = {
 };
 export type ChannelPolicy = {
   channel: string;
+  updated_at?: string;
   mode: "off" | "mentions" | "contextual" | "proactive";
   min_confidence: number;
   answer_threshold: number;
@@ -835,8 +836,8 @@ export const api = {
     await request(`/api/v1/turns/${encodeURIComponent(id)}/stop`, { method: "POST" });
   },
   channelPolicies: () => request<ChannelPolicy[]>("/api/v1/proactivity"),
-  setChannelPolicy: (policy: ChannelPolicy) => request<ChannelPolicy>("/api/v1/proactivity", {
-    method: "PUT", body: JSON.stringify(policy),
+  setChannelPolicy: ({ updated_at, ...policy }: ChannelPolicy) => request<ChannelPolicy>("/api/v1/proactivity", {
+    method: "PUT", body: JSON.stringify({ ...policy, expected_updated_at: updated_at ?? "new" }),
   }),
   unanswered: (status: "open" | "answered" | "dismissed" | "all" = "open") =>
     request<Unanswered[]>(`/api/v1/unanswered?${new URLSearchParams({ status })}`),

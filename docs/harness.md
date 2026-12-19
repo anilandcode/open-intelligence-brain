@@ -74,6 +74,11 @@ audit event and leaves knowledge approval and external actions independent.
 
 ## Policy, per channel
 
+The console sends `expected_updated_at` with policy saves. Use the exact
+`updated_at` returned by GET for an edit or `"new"` for creation. A 409 means
+another writer changed the policy. Reload it before retrying. Existing clients
+can still omit the field for an unconditional save.
+
 `MODES = ("off", "mentions", "contextual", "proactive")`. The default is
 `mentions`: the Brain acts when named and stays quiet otherwise. Every downgrade
 records the rule that caused it in `TriageDecision.source` — `policy`,

@@ -540,10 +540,11 @@ def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -
         return []
     scored: list[tuple[float, str]] = []
     for item in rows:
-        if not item.embedding:
+        embedding = item.current_embedding
+        if not embedding:
             continue
         try:
-            vec = json.loads(item.embedding)
+            vec = json.loads(embedding)
         except Exception:
             continue
         sim = _cosine(query_vec, vec)

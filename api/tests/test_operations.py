@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from brain.access import ensure_default_workspace, grant_workspace
 from brain.database import SessionLocal
 from brain.models import Knowledge, Workspace
@@ -166,6 +168,85 @@ def test_worker_cannot_pin_a_revision_committed_after_grounding(client, headers,
     assert run["bucket"] == "blocked"
     assert run["evidence"] is None
     assert client.post(f"/api/v1/work-items/{turn_id}/verify", headers=headers).status_code == 409
+
+
+@pytest.fixture
+def lexical_provider():
+    from brain.embeddings import HashingEmbedder, reset_embedder, set_embedder
+
+    provider = HashingEmbedder()
+    set_embedder(provider)
+    yield provider
+    reset_embedder()
+
+
+@pytest.mark.parametrize("revision", ["embedded", "offline", "legacy"])
+def test_research_ignores_vectors_from_previous_wording(
+    client, headers, lexical_provider, revision
+):
+    from brain.embeddings import set_embedder
+
+    knowledge_id = seed_fact(client, headers)
+    with SessionLocal() as db:
+        original = db.get(Knowledge, knowledge_id).embedding
+        assert original
+
+    if revision == "offline":
+        set_embedder(None)
+    response = client.post(
+        f"/api/v1/knowledge/{knowledge_id}/supersede",
+        headers=headers,
+        json={
+            "statement": "Memberships renew every January.",
+            "rationale": "Annual memberships",
+            "change_note": "Switch to renewal terms",
+        },
+    )
+    assert response.status_code == 200
+    set_embedder(lexical_provider)
+    with SessionLocal() as db:
+        item = db.get(Knowledge, knowledge_id)
+        if revision == "legacy":
+            item.embedding = original
+            item.embedding_version = None
+            db.commit()
+        elif revision == "offline":
+            assert item.embedding is None and item.embedding_model is None
+        else:
+            assert item.current_embedding and item.current_embedding != original
+
+    question = "Is the refund window thirty days for every customer?"
+    turn_id = assign(client, headers, goal=question).json()["turn_id"]
+    Worker()._sweep()
+    run = client.get(f"/api/v1/operations/{turn_id}", headers=headers).json()
+    assert run["bucket"] == "blocked"
+    assert run["evidence"] is None
+    assert client.post(f"/api/v1/work-items/{turn_id}/verify", headers=headers).status_code == 409
+    if revision == "legacy":
+        result = client.post("/api/v1/knowledge/reindex", headers=headers)
+        assert result.json()["embedded"] == 1
+        with SessionLocal() as db:
+            assert db.get(Knowledge, knowledge_id).embedding_version == 2
+
+
+def test_run_detail_is_consistent_when_worker_finishes_during_read(client, headers, monkeypatch):
+    from brain import operations
+
+    knowledge_id = seed_fact(client, headers)
+    turn_id = assign(client, headers).json()["turn_id"]
+    worker = Worker()
+    runs = operations._runs
+
+    def finish_before_query(access):
+        worker._sweep()
+        return runs(access)
+
+    monkeypatch.setattr(operations, "_runs", finish_before_query)
+    run = client.get(f"/api/v1/operations/{turn_id}", headers=headers).json()
+    assert run["bucket"] == "needs_me"
+    assert run["evidence"]["id"] == knowledge_id
+    assert run["turn"]["status"] == "completed"
+    assert run["turn"]["steps_used"] == len(run["turn"]["steps"]) == 1
 
 
 def test_worker_looks_past_stale_ask_citations(client, headers):

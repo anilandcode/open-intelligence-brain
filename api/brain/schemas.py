@@ -741,6 +741,7 @@ class ProactivityRead(BaseModel):
 
 class ProactivityUpdate(BaseModel):
     channel: str = Field(min_length=1, max_length=120)
+    expected_updated_at: datetime | Literal["new"] | None = None
     mode: str = Field(default="mentions", pattern="^(off|mentions|contextual|proactive)$")
     min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     answer_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
