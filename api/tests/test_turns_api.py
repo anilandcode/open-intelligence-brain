@@ -311,6 +311,28 @@ def test_a_channel_policy_changes_what_arrives(client):
     )
 
 
+def test_policy_conflicts_preserve_the_other_admins_changes(client):
+    path = "/api/v1/proactivity"
+    initial = {"channel": "#sales", "mode": "mentions", "expected_updated_at": "new"}
+    created = client.put(path, headers=HEADERS, json=initial)
+    assert created.status_code == 200
+    draft = {**initial, "expected_updated_at": created.json()["updated_at"]}
+    updated = client.put(
+        path, headers=HEADERS, json={**draft, "allow_investigate": False, "answer_threshold": 0.9}
+    )
+    assert updated.status_code == 200
+    for stale in (draft, initial):
+        response = client.put(path, headers=HEADERS, json={**stale, "mode": "off"})
+        assert response.status_code == 409
+    assert client.get(path, headers=HEADERS).json() == [updated.json()]
+    retry = {**updated.json(), "expected_updated_at": updated.json()["updated_at"], "mode": "off"}
+    saved = client.put(path, headers=HEADERS, json=retry)
+    assert saved.status_code == 200
+    assert saved.json()["mode"] == "off"
+    assert saved.json()["answer_threshold"] == 0.9
+    assert saved.json()["allow_investigate"] is False
+
+
 def test_events_and_turns_need_a_token(client):
     assert (
         client.post(

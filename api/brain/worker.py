@@ -7,8 +7,7 @@ completing or suspending as needed.
 The worker is deliberately simple:
 - One process, one database connection, poll every N seconds.
 - Each turn gets a lease so two workers don't double-process.
-- Steps are recorded before the next one is attempted, so a crash leaves an
-  accurate partial transcript.
+- Each short, read-only plan commits together with its transcript.
 - The worker never approves proposals — that gate stays human-only.
 
 Run with: python -m brain.worker
@@ -19,22 +18,27 @@ from __future__ import annotations
 import logging
 import signal
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from .access import ReadScope
 from .database import SessionLocal
-from .harness import Turn, TurnStep
-from .models import new_id
-from .services import search_knowledge
-from .turns import (
-    advance_turn,
-    is_terminal,
-    turn_plan,
+from .harness import BrainEvent, Turn, WorkerHeartbeat, WorkItem
+from .models import Knowledge, new_id
+from .services import (
+    audit,
+    current_knowledge_filter,
+    grounded_candidates,
+    knowledge_is_stale,
+    latest_source_version,
+    search_knowledge,
 )
+from .turns import _append_step, turn_plan
 
 logger = logging.getLogger("brain.worker")
 
@@ -51,103 +55,110 @@ def _now_utc() -> datetime:
 
 
 def _claim_pending_turns(db: Session, worker_id: str) -> list[Turn]:
-    """Find and lease pending turns that are not already claimed."""
+    """Atomically lease a bounded batch. A competing poll must recheck eligibility."""
     now = _now_utc()
-    # Find turns that are pending and either unleased or lease-expired
-    turns = list(
-        db.scalars(
-            select(Turn)
-            .where(
-                Turn.status == "pending",
-                (Turn.leased_by.is_(None)) | (Turn.lease_expires_at < now),
-            )
-            .order_by(Turn.created_at)
-            .limit(10)
-        ).all()
+    available = (
+        Turn.status == "pending",
+        Turn.leased_by.is_(None) | (Turn.lease_expires_at < now),
     )
-    for turn in turns:
-        turn.leased_by = worker_id
-        turn.lease_expires_at = datetime.fromtimestamp(now.timestamp() + LEASE_DURATION, tz=UTC)
-    if turns:
-        db.flush()
-    return turns
+    candidates = select(Turn.id).where(*available).order_by(Turn.created_at, Turn.id).limit(10)
+    claimed = db.scalars(
+        update(Turn)
+        .where(Turn.id.in_(candidates), *available)
+        .values(leased_by=worker_id, lease_expires_at=now + timedelta(seconds=LEASE_DURATION))
+        .returning(Turn)
+        .execution_options(synchronize_session=False, populate_existing=True)
+    ).all()
+    # All workers poll the same queue. Report liveness even during idle sweeps.
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    db.execute(
+        insert(WorkerHeartbeat)
+        .values(queue="turns", checked_at=now)
+        .on_conflict_do_update(index_elements=["queue"], set_={"checked_at": now})
+    )
+    db.commit()
+    return list(claimed)
 
 
-def _release_lease(db: Session, turn: Turn) -> None:
-    """Release a turn's lease after processing."""
-    turn.leased_by = None
-    turn.lease_expires_at = None
-    db.flush()
+def _research(db: Session, item: WorkItem) -> str:
+    """Reuse Ask's grounding threshold. Persist references, never private excerpts."""
+    scope = ReadScope(item.workspace_id, "member")
+    _, answers = grounded_candidates(db, scope, item.goal)
+    for candidate in answers:
+        # A reviewer can change the wording under the same ID and excerpt.
+        # Resolve only the revision scored against this goal.
+        version = candidate.version
+        knowledge = db.scalar(
+            scope.apply(
+                select(Knowledge).where(
+                    Knowledge.id == candidate.id,
+                    Knowledge.version == version,
+                    current_knowledge_filter(),
+                ),
+                Knowledge,
+            )
+        )
+        if knowledge is None:
+            continue
+        # Pin the version before checking the excerpt so a concurrent edit
+        # cannot give an older result the newer source's version ID.
+        latest = latest_source_version(db, knowledge.source_id)
+        if latest and not knowledge_is_stale(db, knowledge):
+            item.knowledge_id = knowledge.id
+            item.knowledge_version = version
+            item.source_version_id = latest.id
+            return "Found approved evidence for review."
+    return "No current shared evidence answered the question."
+
+
+def _finish_claim(db: Session, turn: Turn, worker_id: str, status: str, reason: str) -> bool:
+    # Fence every result against a stop, suspension, manual step or lease takeover.
+    # The transcript and evidence commit in this same transaction or roll back.
+    with db.no_autoflush:
+        result = db.execute(
+            update(Turn)
+            .where(
+                Turn.id == turn.id,
+                Turn.workspace_id == turn.workspace_id,
+                Turn.status == "pending",
+                Turn.leased_by == worker_id,
+                Turn.lease_expires_at > _now_utc(),
+            )
+            .values(status=status, stop_reason=reason, leased_by=None, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+    if not result.rowcount:
+        db.rollback()
+        return False
+    audit(db, turn.workspace_id, f"turn.{status}", "turn", turn.id, reason)
+    db.commit()
+    db.refresh(turn)
+    return True
 
 
 def _process_turn(db: Session, turn: Turn, worker_id: str) -> None:
-    """Advance a single turn through its plan.
-
-    The worker executes each tool in the turn's plan, searching knowledge
-    and recording the result as a step. If the tool finds something, the
-    step records it; if not, the step records the abstention.
-
-    The worker never writes canonical knowledge — that stays human-only.
-    """
-    plan = turn_plan(turn)
-    if not plan:
-        turn.status = "completed"
-        turn.stop_reason = "no_tools"
-        _release_lease(db, turn)
-        db.commit()
+    """Run the short read-only plan and publish its transcript atomically."""
+    db.refresh(turn)
+    if turn.status != "pending" or turn.leased_by != worker_id:
         return
-
-    # Execute the plan step by step
+    item = db.scalar(
+        select(WorkItem).where(
+            WorkItem.workspace_id == turn.workspace_id, WorkItem.turn_id == turn.id
+        )
+    )
+    plan = turn_plan(turn)
+    reason = "plan_complete" if plan else "no_tools"
     for tool_name in plan:
-        if is_terminal(turn.status):
-            break
-
-        # Check budget
         if turn.steps_used >= turn.step_budget:
-            turn.status = "completed"
-            turn.stop_reason = "budget_exhausted"
-            step = TurnStep(
-                id=new_id("tst"),
-                turn_id=turn.id,
-                ordinal=0,
-                tool="",
-                kind="stop",
-                summary="Step budget exhausted; stopping rather than looping.",
-            )
-            db.add(step)
-            db.flush()
+            reason = "budget_exhausted"
+            _append_step(db, turn, tool="", kind="stop", summary="Step budget exhausted.")
             break
-
-        # Execute the tool
-        summary = _execute_tool(db, turn, tool_name)
-        try:
-            outcome = advance_turn(db, _fake_access(turn), turn, tool=tool_name, summary=summary)
-            if outcome.exhausted:
-                logger.info("Turn %s exhausted budget", turn.id)
-                break
-        except Exception as exc:
-            logger.warning("Turn %s step failed: %s", turn.id, exc)
-            turn.status = "failed"
-            turn.stop_reason = "step_error"
-            step = TurnStep(
-                id=new_id("tst"),
-                turn_id=turn.id,
-                ordinal=0,
-                tool=tool_name,
-                kind="error",
-                summary=f"Step failed: {exc}"[:600],
-            )
-            db.add(step)
-            db.flush()
+        summary = _research(db, item) if item else _execute_tool(db, turn, tool_name)
+        _append_step(db, turn, tool=tool_name, kind="tool", summary=summary)
+        if turn.steps_used >= turn.step_budget:
+            reason = "budget_exhausted"
             break
-
-    # If still running after all plan steps, complete it
-    if not is_terminal(turn.status):
-        turn.status = "completed"
-        turn.stop_reason = "plan_complete"
-
-    _release_lease(db, turn)
-    db.commit()
+    _finish_claim(db, turn, worker_id, "completed", reason)
 
 
 def _execute_tool(db: Session, turn: Turn, tool_name: str) -> str:
@@ -156,8 +167,17 @@ def _execute_tool(db: Session, turn: Turn, tool_name: str) -> str:
     The worker only has access to read tools — write tools are blocked
     at the harness level.
     """
+    # Event transcripts are shared with members. Restrict every read accordingly.
+    scope = ReadScope(turn.workspace_id, "member") if turn.event_id else _fake_scope(turn)
     if tool_name == "search_knowledge":
-        results = search_knowledge(db, _fake_scope(turn), turn.instructions or "general query")
+        question = turn.instructions
+        if not question and turn.event_id:
+            question = db.scalar(
+                select(BrainEvent.text).where(
+                    BrainEvent.id == turn.event_id, BrainEvent.workspace_id == turn.workspace_id
+                )
+            )
+        results = search_knowledge(db, scope, question or "general query")
         if results:
             # search_knowledge returns Knowledge ORM objects, NOT tuples —
             # index them by attribute. (top[0]/top[4] raised TypeError and
@@ -168,11 +188,7 @@ def _execute_tool(db: Session, turn: Turn, tool_name: str) -> str:
     elif tool_name == "list_sources":
         from .models import Source
 
-        sources = list(
-            db.scalars(
-                select(Source).where(Source.workspace_id == turn.workspace_id).limit(5)
-            ).all()
-        )
+        sources = list(db.scalars(scope.apply(select(Source), Source).limit(5)).all())
         return f"Found {len(sources)} sources."
     elif tool_name == "get_proposal":
         from .models import Proposal
@@ -182,9 +198,8 @@ def _execute_tool(db: Session, turn: Turn, tool_name: str) -> str:
         # reported 0 pending proposals.
         proposals = list(
             db.scalars(
-                select(Proposal)
+                scope.apply(select(Proposal), Proposal)
                 .where(
-                    Proposal.workspace_id == turn.workspace_id,
                     Proposal.status == "proposed",
                 )
                 .limit(5)
@@ -221,7 +236,7 @@ class Worker:
     """Background worker that processes pending turns."""
 
     def __init__(self, worker_id: str | None = None):
-        self.worker_id = worker_id or f"worker-{int(time.time())}"
+        self.worker_id = worker_id or new_id("worker")
         self.running = True
         signal.signal(signal.SIGINT, self._handle_signal)
         signal.signal(signal.SIGTERM, self._handle_signal)
@@ -268,14 +283,16 @@ class Worker:
                     _process_turn(db, turn, self.worker_id)
                     logger.info("Turn %s finished: %s (%s)", turn.id, turn.status, turn.stop_reason)
                 except Exception as exc:
+                    db.rollback()
                     logger.error("Turn %s failed: %s", turn.id, exc, exc_info=True)
-                    try:
-                        turn.status = "failed"
-                        turn.stop_reason = "worker_error"
-                        _release_lease(db, turn)
-                        db.commit()
-                    except Exception:
-                        db.rollback()
+                    _append_step(
+                        db,
+                        turn,
+                        tool="",
+                        kind="error",
+                        summary="The worker could not complete this run.",
+                    )
+                    _finish_claim(db, turn, self.worker_id, "failed", "worker_error")
         finally:
             db.close()
 

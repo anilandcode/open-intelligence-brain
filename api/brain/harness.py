@@ -15,10 +15,11 @@ Two rules shape the schema:
   company's Brain.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -99,6 +100,34 @@ class Turn(Base):
     )
 
 
+class WorkItem(Base):
+    """A shared research assignment. Its outcome outlives the executing turn."""
+
+    __tablename__ = "work_items"
+    __table_args__ = (UniqueConstraint("workspace_id", "request_id"),)
+
+    turn_id: Mapped[str] = mapped_column(ForeignKey("turns.id"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    request_id: Mapped[str] = mapped_column(String(36))
+    goal: Mapped[str] = mapped_column(Text)
+    owner: Mapped[str] = mapped_column(String(160))
+    due_date: Mapped[date | None] = mapped_column(Date)
+    knowledge_id: Mapped[str | None] = mapped_column(ForeignKey("knowledge.id"))
+    knowledge_version: Mapped[int | None] = mapped_column(Integer)
+    source_version_id: Mapped[str | None] = mapped_column(ForeignKey("source_versions.id"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_by: Mapped[str | None] = mapped_column(String(160))
+
+
+class WorkerHeartbeat(Base):
+    """Last successful poll of the shared turn queue, even when idle."""
+
+    __tablename__ = "worker_heartbeat"
+
+    queue: Mapped[str] = mapped_column(String(32), primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class TurnStep(Base):
     """One recorded step, in order.
 
@@ -141,3 +170,7 @@ class ProactivitySetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc, onupdate=now_utc
     )
+
+    # Include the version we read in the UPDATE, even when two saves race
+    # after both callers have checked the timestamp.
+    __mapper_args__ = {"version_id_col": updated_at, "version_id_generator": lambda _: now_utc()}

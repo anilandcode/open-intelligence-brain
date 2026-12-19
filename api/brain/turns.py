@@ -23,12 +23,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from .access import ReadScope, WorkspaceAccess, audit_access
-from .harness import BrainEvent, ProactivitySetting, Turn, TurnStep
+from .harness import BrainEvent, ProactivitySetting, Turn, TurnStep, WorkItem
 from .models import new_id
 from .triage import (
     MODES,
@@ -188,6 +192,7 @@ def set_policy(
     access: WorkspaceAccess,
     *,
     channel: str,
+    expected_updated_at: datetime | Literal["new"] | None = None,
     mode: str | None = None,
     min_confidence: float | None = None,
     answer_threshold: float | None = None,
@@ -208,6 +213,10 @@ def set_policy(
         if value is not None and not 0.0 <= value <= 1.0:
             raise ValueError(f"{name} must be between 0 and 1")
     row = policy_row(db, access, channel)
+    conflict = "This policy changed. Reload the latest settings before saving."
+    current_version = row.updated_at if row else "new"
+    if expected_updated_at is not None and expected_updated_at != current_version:
+        raise TurnConflict(conflict)
     if row is None:
         # Column defaults are applied by the database at INSERT time, which is
         # too late for the audit line below to read them, so an explicit default
@@ -241,7 +250,16 @@ def set_policy(
         f"{channel}: mode={row.mode} floor={row.min_confidence:.2f} "
         f"answer>={row.answer_threshold:.2f}",
     )
-    db.commit()
+    try:
+        db.commit()
+    except StaleDataError as exc:
+        db.rollback()
+        raise TurnConflict(conflict) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        if expected_updated_at == "new" and policy_row(db, access, channel) is not None:
+            raise TurnConflict(conflict) from exc
+        raise
     db.refresh(row)
     return row
 
@@ -372,6 +390,8 @@ def advance_turn(
     """
     if is_terminal(turn.status):
         raise TurnConflict(f"This turn is already {turn.status}")
+    if db.get(WorkItem, turn.id):
+        raise TurnConflict("Only the worker can record research results")
     if turn.status == "awaiting_approval":
         raise TurnConflict("This turn is waiting on an approval decision")
     if turn.steps_used >= turn.step_budget:
@@ -425,6 +445,8 @@ def suspend_turn(
     """
     if turn.status not in ("pending", "running"):
         raise TurnConflict(f"Only a pending or running turn can be suspended, not {turn.status}")
+    if db.get(WorkItem, turn.id):
+        raise TurnConflict("Research assignments do not request proposal approval")
     turn.status = "awaiting_approval"
     turn.suspension = json.dumps(
         {"proposal_id": proposal_id, "question": question[:600]}, sort_keys=True
@@ -451,11 +473,11 @@ def resume_turn(
     if approved:
         turn.status = "completed"
         turn.stop_reason = "approved"
-        summary = f"Approved by {access.principal}. {note}".strip()
+        summary = f"Approved. {note}".strip()
     else:
         turn.status = "cancelled"
         turn.stop_reason = "approval_rejected"
-        summary = f"Rejected by {access.principal}. {note}".strip()
+        summary = f"Rejected. {note}".strip()
     _append_step(db, turn, tool="approve_proposal", kind="resume", summary=summary[:600])
     audit_access(db, access, "turn.resumed", f"{turn.id}: approved={approved}")
     db.commit()
@@ -471,6 +493,8 @@ def steer_turn(db: Session, access: WorkspaceAccess, turn: Turn, *, note: str) -
     """
     if is_terminal(turn.status):
         raise TurnConflict(f"A {turn.status} turn cannot be steered")
+    if db.get(WorkItem, turn.id):
+        raise TurnConflict("Stop the research run and assign a new question to change its goal")
     turn.instructions = (turn.instructions + "\n" if turn.instructions else "") + note
     _append_step(db, turn, tool="", kind="steer", summary=note[:600])
     audit_access(db, access, "turn.steered", f"{turn.id}: {note[:120]}")
@@ -488,8 +512,23 @@ def stop_turn(db: Session, access: WorkspaceAccess, turn: Turn, *, reason: str =
     """
     if is_terminal(turn.status):
         return turn
-    turn.status = "cancelled"
-    turn.stop_reason = reason[:40] or "stopped_by_user"
+    result = db.execute(
+        update(Turn)
+        .where(
+            Turn.id == turn.id,
+            Turn.workspace_id == access.workspace_id,
+            Turn.status.in_(OPEN_STATUSES),
+        )
+        .values(
+            status="cancelled",
+            stop_reason=reason[:40] or "stopped_by_user",
+            leased_by=None,
+            lease_expires_at=None,
+        )
+    )
+    db.refresh(turn)
+    if not result.rowcount:
+        return turn
     _append_step(db, turn, tool="", kind="stop", summary=reason[:600] or "Stopped by a person.")
     audit_access(db, access, "turn.stopped", f"{turn.id}: {turn.stop_reason}")
     db.commit()

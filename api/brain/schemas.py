@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from .triage import TRIAGE_VERSION
 
@@ -647,6 +647,19 @@ class TurnStepRead(BaseModel):
     summary: str
     created_at: datetime
 
+    @field_validator("summary")
+    @classmethod
+    def hide_legacy_principal(cls, summary: str, info: ValidationInfo) -> str:
+        # Older resume steps interpolated the caller's principal, including
+        # legacy workspace tokens. Never expose that text in the transcript.
+        if info.data.get("kind") != "resume":
+            return summary
+        if summary.startswith("Approved by "):
+            return "Approved."
+        if summary.startswith("Rejected by "):
+            return "Rejected."
+        return summary
+
 
 class TurnRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -728,6 +741,7 @@ class ProactivityRead(BaseModel):
 
 class ProactivityUpdate(BaseModel):
     channel: str = Field(min_length=1, max_length=120)
+    expected_updated_at: datetime | Literal["new"] | None = None
     mode: str = Field(default="mentions", pattern="^(off|mentions|contextual|proactive)$")
     min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     answer_threshold: float = Field(default=0.75, ge=0.0, le=1.0)

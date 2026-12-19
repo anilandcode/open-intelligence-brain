@@ -164,6 +164,46 @@ export type Unanswered = {
   last_asked_at: string;
   resolved_at: string | null;
 };
+export type RunBucket = "needs_me" | "in_progress" | "blocked" | "verified" | "history";
+export type Assignment = { goal: string; request_id: string; due_date: string | null };
+export type Run = {
+  turn: {
+    id: string; action: string; channel: string; status: string; reason: string;
+    steps_used: number; step_budget: number; stop_reason: string; updated_at: string;
+  };
+  goal: string | null;
+  owner: string | null;
+  due_date: string | null;
+  bucket: RunBucket;
+};
+export type RunDetail = Run & {
+  turn: {
+    plan: string[];
+    steps: { id: string; kind: string; tool: string; summary: string; created_at: string }[];
+  };
+  evidence: Pick<Knowledge, "id" | "version" | "statement" | "source_excerpt"> | null;
+  verified_at: string | null;
+  verified_by: string | null;
+};
+export type OperationsData = {
+  runs: Run[];
+  counts: Partial<Record<RunBucket, number>>;
+  worker_checked_at: string | null;
+  worker_online: boolean;
+  can_execute: boolean;
+  can_verify: boolean;
+  pending_actions: number;
+};
+export type ChannelPolicy = {
+  channel: string;
+  updated_at?: string;
+  mode: "off" | "mentions" | "contextual" | "proactive";
+  min_confidence: number;
+  answer_threshold: number;
+  allow_investigate: boolean;
+  react: boolean;
+};
+
 export type TodayItem = { key: string; count: number; label: string; view: string; detail: string };
 export type Today = { generated_at: string; items: TodayItem[]; top_unanswered: { id: string; question: string; times_asked: number }[] };
 
@@ -782,6 +822,23 @@ export const api = {
   capture: (payload: CapturePayload) =>
     request<Source>("/api/v1/capture", { method: "POST", body: JSON.stringify(payload) }),
   today: () => request<Today>("/api/v1/today"),
+  operations: (bucket?: RunBucket, offset = 0, limit = 30) => {
+    const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    if (bucket) params.set("bucket", bucket);
+    return request<OperationsData>(`/api/v1/operations?${params}`);
+  },
+  runDetail: (id: string) => request<RunDetail>(`/api/v1/operations/${encodeURIComponent(id)}`),
+  assignGoal: (assignment: Assignment) => request<{ turn_id: string }>("/api/v1/work-items", {
+    method: "POST", body: JSON.stringify(assignment),
+  }),
+  verifyGoal: (id: string) => request<void>(`/api/v1/work-items/${encodeURIComponent(id)}/verify`, { method: "POST" }),
+  stopTurn: async (id: string) => {
+    await request(`/api/v1/turns/${encodeURIComponent(id)}/stop`, { method: "POST" });
+  },
+  channelPolicies: () => request<ChannelPolicy[]>("/api/v1/proactivity"),
+  setChannelPolicy: ({ updated_at, ...policy }: ChannelPolicy) => request<ChannelPolicy>("/api/v1/proactivity", {
+    method: "PUT", body: JSON.stringify({ ...policy, expected_updated_at: updated_at ?? "new" }),
+  }),
   unanswered: (status: "open" | "answered" | "dismissed" | "all" = "open") =>
     request<Unanswered[]>(`/api/v1/unanswered?${new URLSearchParams({ status })}`),
   dismissUnanswered: (id: string) =>

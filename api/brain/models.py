@@ -294,6 +294,8 @@ class Knowledge(Base):
     # are re-embedded by the search-index rebuild or lazily on read.
     embedding: Mapped[str | None] = mapped_column(Text, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    embedding_version: Mapped[int | None] = mapped_column(Integer)
+
     # Carried over from the proposal at approval (and editable there), so
     # approved knowledge can be browsed and filtered by topic. `tags` is a JSON
     # string list, the same shape proposals use. Descriptive metadata only:
@@ -324,6 +326,13 @@ class Knowledge(Base):
     last_reviewed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    @property
+    def current_embedding(self) -> str | None:
+        # Unversioned vectors predate revision tracking. Only the original
+        # wording is known to match them. Keep pgvector_search in sync.
+        version = self.embedding_version if self.embedding_version is not None else 1
+        return self.embedding if version == self.version else None
 
 
 class Entity(Base):

@@ -67,6 +67,33 @@ test("Ask follows a citation and returns to the invoking reference", async ({ pa
   await expect(trigger).toBeFocused();
 });
 
+test("phone Ask assigns shared research and opens the verified result from Home", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/demo/ask");
+  const question = "Who owns the first customer week?";
+  await page.getByLabel("Question", { exact: true }).fill(question);
+  const assign = page.getByRole("button", { name: "Assign a goal" });
+  await assign.click();
+  await page.keyboard.press("Escape");
+  await expect(assign).toBeFocused();
+  await assign.click();
+  await page.getByLabel("Due date (optional)").fill("2027-01-31");
+  await page.getByRole("button", { name: "Assign research" }).click();
+  const drawer = page.getByRole("dialog", { name: "Run details" });
+  await expect(drawer.getByRole("heading", { name: question })).toBeVisible();
+  await expect(drawer).toContainText("Due 2027-01-31");
+  await expect(drawer.getByRole("blockquote")).toContainText("Assign one named owner");
+  expect(await drawer.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await drawer.getByRole("button", { name: "Verify result" }).click();
+  await expect(drawer).toContainText("Verified by Demo workspace");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await page.goto("/#/demo/overview");
+  await page.getByRole("button", { name: "Verified 1" }).click();
+  await page.getByRole("button", { name: /Who owns the first customer week/ }).click();
+  await expect(drawer).toContainText("Verified by Demo workspace");
+});
+
 test("failed copy leaves the pack accessible without success feedback", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
     value: { writeText: async () => { throw new Error("Denied"); } },

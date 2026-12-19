@@ -168,6 +168,7 @@ def pgvector_search(
         SELECT knowledge.id
         FROM knowledge
         WHERE knowledge.status = 'canonical'
+          AND COALESCE(knowledge.embedding_version, 1) = knowledge.version
           AND knowledge.{COLUMN} IS NOT NULL
           AND vector_dims(knowledge.{COLUMN}) = {dim}
           AND (knowledge.{COLUMN}::vector({dim}) <=> CAST(:query AS vector({dim}))) < :max_distance

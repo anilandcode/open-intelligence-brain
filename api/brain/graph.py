@@ -97,7 +97,7 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
     for item in items:
         by_source.setdefault(item.source_id, []).append(item)
 
-    embeddings = {item.id: _embedding(item.embedding) for item in items}
+    embeddings = {item.id: _embedding(item.current_embedding) for item in items}
     relations: dict[str, dict[str, str]] = {item.id: {} for item in items}
 
     # extends: facts from the same source, linked in reading order as a chain.

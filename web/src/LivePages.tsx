@@ -9,6 +9,7 @@ import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./da
 import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
+import { AssignGoal, Operations } from "./Operations";
 import { Detail } from "./Detail";
 import { useModalDialog } from "./useModalDialog";
 import { ListToolbar, Selection } from "./ListToolbar";
@@ -196,6 +197,7 @@ export function OverviewView({
         </button>
       </form>
 
+      <Operations compact onNavigate={onNavigate}/>
       <TodayPanel onNavigate={onNavigate}/>
 
       <section className="ob-home-activity" aria-labelledby="home-activity-heading">
@@ -1323,7 +1325,11 @@ function SourceCard({ source, onChanged, onNotice, onError }: { source: Source; 
   );
 }
 
-export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?: string; onSeedConsumed?: () => void }) {
+export function AskView({ initialQuestion, onSeedConsumed, onAssigned }: {
+  initialQuestion?: string;
+  onSeedConsumed?: () => void;
+  onAssigned?: (id: string) => void;
+}) {
   const client = useBrainClient();
   const [question, setQuestion] = useState(initialQuestion ?? "What do we believe makes AI-generated output valuable?");
   const [result, setResult] = useState<ChatResult | null>(null);
@@ -1396,7 +1402,13 @@ export function AskView({ initialQuestion, onSeedConsumed }: { initialQuestion?:
         <form action="/api/v1/chat" method="post" onSubmit={submit}>
           <label className="sr-only" htmlFor="question">Question</label>
           <textarea id="question" name="question" value={question} onChange={(event) => setQuestion(event.target.value)} rows={3} required minLength={3} placeholder="Ask about an approved position, lesson, or decision…" />
-          <div className="ask-actions"><span><ShieldCheck size={16} /> Approved knowledge only</span><button className="primary-button" type="submit" disabled={asking || savingTest}>{asking ? "Searching…" : "Ask the Brain"}<ArrowRight size={17} /></button></div>
+          <div className="ask-actions">
+            <span><ShieldCheck size={16} /> Approved knowledge only</span>
+            <div className="run-actions">
+              {onAssigned && <AssignGoal question={question} onAssigned={onAssigned} disabled={asking || savingTest} />}
+              <button className="primary-button" type="submit" disabled={asking || savingTest}>{asking ? "Searching…" : "Ask the Brain"}<ArrowRight size={17} /></button>
+            </div>
+          </div>
         </form>
       </section>
       {asking && <div role="status" className="ob-pending">Checking approved knowledge for evidence…</div>}

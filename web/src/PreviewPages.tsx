@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
-import { Activity, ArrowRight, Brain, KeyRound, LockKeyhole, Search, Sparkles, UploadCloud } from "lucide-react";
+import { ArrowRight, Brain, KeyRound, LockKeyhole, Search, Sparkles, UploadCloud } from "lucide-react";
 import type { ChatImportPreview, ChatImportResult, WorkspacePolicy } from "./api";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
@@ -22,11 +22,6 @@ const requests = [
   { id: "req-a30", operation: "Capture", status: "Success", latency: "210 ms", time: "10:38", detail: "Created a new versioned source" },
   { id: "req-a29", operation: "Ask", status: "Unavailable", latency: "Not available", time: "10:21", detail: "No answer generated because retrieval was unavailable" },
 ];
-const turns = [
-  { id: "turn-01", title: "What did we decide about onboarding?", actor: "Research agent", time: "Today, 10:42", status: "Sample" },
-  { id: "turn-02", title: "Summarize the launch retrospective", actor: "Codex", time: "Yesterday, 16:18", status: "Sample" },
-];
-
 function Banner({ demo, children }: { demo: boolean; children?: React.ReactNode }) { return <div className="preview-banner"><Sparkles size={16}/><strong>{demo ? "Demo workspace" : "Design preview"}</strong><span>{children ?? "This interface uses synthetic data. Changes here stay in your browser and do not reach the Brain API."}</span></div>; }
 function Panel({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) { return <section className="preview-panel"><header><h2>{title}</h2>{action}</header>{children}</section>; }
 
@@ -394,12 +389,10 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
   const [busy, setBusy] = useState(false);
   const [importError, setImportError] = useState("");
   const [draftKeys, setDraftKeys] = useState<Array<{ name: string; scope: string; expiry: string }>>([]);
-  const [policy, setPolicy] = useState({ recommendations: false, reminders: false });
 
   const filteredProviders = useMemo(() => providers.filter(p => `${p.name} ${p.kind}`.toLowerCase().includes(search.toLowerCase()) && (tab === "All" || p.kind === tab)), [search, tab]);
   const selectedProvider = providers.find(p => p.name === selected);
   const selectedRequest = requests.find(r => r.id === selected);
-  const selectedTurn = turns.find(t => t.id === selected);
 
   async function importText(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -591,9 +584,7 @@ function PreviewContent({ view, demo, onNavigate, onImported, theme, onTheme, se
 
   if (view === "insights") return <div className="preview-page narrow-page"><Banner demo={demo}>This is a sample usage report. Live knowledge counts remain in Analytics.</Banner><Panel title="Sample audience insights"><div className="insight-lead"><div><small>Summary</small><h3>Questions cluster around onboarding and decisions.</h3><p>Illustrative report drawn from synthetic activity. No user profile analysis is running.</p></div><div className="insight-kpis"><div><small>Sample users</small><strong>42</strong></div><div><small>Segments</small><strong>3</strong></div></div></div><div className="insight-bars"><div><span>Onboarding questions</span><b style={{width:"62%"}}/><strong>62%</strong></div><div><span>Decision history</span><b style={{width:"25%"}}/><strong>25%</strong></div><div><span>Other</span><b style={{width:"13%"}}/><strong>13%</strong></div></div></Panel></div>;
 
-  if (view === "turns") return <div className="preview-page narrow-page"><Banner demo={demo}>Turns are example activity. No agent execution is being represented as live.</Banner><Panel title="Activity timeline">{turns.map(t=><Row key={t.id} onClick={()=>setSelected(t.id)}><Activity size={17}/><strong>{t.title}</strong><span>{t.actor}</span><small>{t.time}</small></Row>)}</Panel>{selectedTurn&&<Detail title={selectedTurn.title} onClose={()=>setSelected(null)}><p>{selectedTurn.actor} · {selectedTurn.time}</p><p>Example turn detail with cited context and status. No execution occurred.</p></Detail>}</div>;
 
-  if (view === "proactivity") return <div className="preview-page narrow-page"><Banner demo={demo}>Policy controls are interactive locally only. Nothing is scheduled or saved to the server.</Banner><Panel title="Proactivity policy"><p className="panel-intro">Choose which kinds of suggestions a future Brain may offer.</p><label className="toggle-row"><span><strong>Knowledge recommendations</strong><small>Suggest connections and possible conflicts for review.</small></span><input type="checkbox" checked={policy.recommendations} onChange={e=>setPolicy({...policy,recommendations:e.target.checked})}/></label><label className="toggle-row"><span><strong>Review reminders</strong><small>Remind owners about proposals awaiting a decision.</small></span><input type="checkbox" checked={policy.reminders} onChange={e=>setPolicy({...policy,reminders:e.target.checked})}/></label><button className="secondary-button" onClick={()=>setNotice("Preview policy held in this browser only.")}>Review policy preview</button></Panel>{notice&&<p role="status" className="inline-notice">{notice}</p>}</div>;
 
   if (view === "settings") return <div className="preview-page narrow-page"><Banner demo={demo}>{demo ? "Appearance is saved in this browser. Administration controls are design previews." : "Workspace administration and deterministic governance policies."}</Banner>{settingsSection === "General" ? <Panel title="Organization"><div className="setting-row"><div><strong>Appearance</strong><p>Choose a comfortable theme for the interface.</p></div><select aria-label="Appearance" value={theme} onChange={e=>onTheme(e.target.value as "light"|"dark")}><option value="dark">Dark</option><option value="light">Light</option></select></div><div className="setting-row"><div><strong>Organization context</strong><p>Default workspace identifier and active organization scope.</p></div><span className="status-pill">Active</span></div></Panel> : settingsSection === "Governance" ? <GovernanceSettingsPanel demo={demo} /> : <Panel title={settingsSection}><div className="preview-empty"><LockKeyhole size={26}/><h3>{settingsSection} administration preview</h3><p>Settings for {settingsSection.toLowerCase()} are not connected in this UI phase.</p></div></Panel>}</div>;
 

@@ -1,3 +1,4 @@
+import { Operations, Proactivity } from "./Operations";
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
@@ -44,8 +45,8 @@ const moreNav: NavItem[] = [
   { id: "agents", label: "MCP setup", icon: Brain },
   { id: "audit", label: "Audit", icon: Activity },
   { id: "workspaces", label: "Workspaces", icon: Boxes, future: true },
-  { id: "turns", label: "Turns", icon: History, future: true },
-  { id: "proactivity", label: "Proactivity", icon: CircleDot, future: true },
+  { id: "turns", label: "Agent runs", icon: History },
+  { id: "proactivity", label: "Proactivity", icon: CircleDot },
   { id: "insights", label: "Insights", icon: Activity, future: true },
   { id: "requests", label: "Requests", icon: Activity, future: true },
   { id: "settings", label: "Settings", icon: ShieldCheck, future: true },
@@ -110,8 +111,8 @@ const titleMap: Record<View, { title: string; description: string }> = {
   agents: { title: "Agents & MCP", description: "Connect coding tools to your own Brain deployment." },
   requests: { title: "Requests", description: "Inspect API operations and latency separately from domain events." },
   insights: { title: "Insights", description: "Preview how usage patterns could be reported." },
-  turns: { title: "Turns", description: "Review individual agent interactions and their context." },
-  proactivity: { title: "Proactivity", description: "Define when the Brain should suggest the next step." },
+  turns: { title: "Agent runs", description: "Track research goals and inspect each agent’s steps." },
+  proactivity: { title: "Proactivity", description: "Control when the Brain responds to incoming channel events." },
   settings: { title: "Settings", description: "Manage appearance and preview future administration controls." },
 };
 
@@ -822,14 +823,14 @@ export default function App() {
           {error && <div className="alert alert--error" role="alert"><X size={18} /><span>{error}</span><button onClick={refresh}>Retry loading</button><button onClick={() => setError("")}>Dismiss</button></div>}
           {notice && <div className="alert alert--success" role="status"><Check size={18} /><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
 
-          {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Sample data only. No live services.</span></div>}
+          {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit", "turns", "proactivity"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Sample data only. No live services.</span></div>}
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
             <>
               {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
               {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} total={overview?.canonical} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "sources" && <SourcesView recordId={route.record} onSelect={id=>navigate("sources", id ?? undefined)} sources={sources} onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {view === "ask" && <AskView initialQuestion={askSeed || undefined} onSeedConsumed={() => setAskSeed("")} />}
+              {view === "ask" && <AskView onAssigned={id => navigate("turns", id)} initialQuestion={askSeed || undefined} onSeedConsumed={() => setAskSeed("")} />}
               {view === "studio" && <StudioView interviews={interviews} drafts={drafts} knowledge={knowledge} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "activate" && <ActivateView knowledge={knowledge} onNavigate={navigate} onNotice={setNotice} />}
               {view === "analytics" && <AnalyticsPreview overview={overview} knowledge={knowledge} integrity={integrity} />}
@@ -841,7 +842,9 @@ export default function App() {
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "connections" && <ConnectionsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "api-keys" && route.screen === "console" && <AgentAccessView onNotice={setNotice} onError={setError} />}
-              {(["import", "workspaces", "requests", "insights", "turns", "proactivity", "settings"].includes(view) || (view === "api-keys" && route.screen === "demo")) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
+              {view === "turns" && <Operations key={route.screen} record={route.record} onNavigate={navigate} />}
+              {view === "proactivity" && <Proactivity key={route.screen} />}
+              {(["import", "workspaces", "requests", "insights", "settings"].includes(view) || (view === "api-keys" && route.screen === "demo")) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
             </>
           )}
         </main>

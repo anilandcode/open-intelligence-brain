@@ -72,6 +72,7 @@ def add_knowledge_embedding() -> list[str]:
         "knowledge": [
             ("embedding", "TEXT"),
             ("embedding_model", "VARCHAR(64)"),
+            ("embedding_version", "INTEGER"),
         ],
     }
     with engine.begin() as connection:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.0 — Agent runs
+
+- **Assign a goal**: Ask can queue a research question with an optional due date. A separate worker searches approved knowledge shared with workspace members and attaches the exact evidence it used.
+- **Home and Agent runs**: Track what needs you, what is in progress, what is blocked and what is verified. Inspect run transcripts and evidence, stop a run and see when the worker last checked in. Owners and admins verify results against the current revision.
+- **Proactivity**: Edit channel policies in the console. Saves are rejected when another admin changed the policy first.
+- **Search vectors follow revisions**: Revised knowledge no longer matches on vectors computed from earlier wording.
+
 ## 2.8.2 — Console inner pages
 
 - Updated page layouts, spacing and contrast in both themes. Added compact filters, improved keyboard navigation and focus when returning from details, and refined transitions for reduced motion.
