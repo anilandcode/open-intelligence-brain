@@ -60,7 +60,7 @@ def test_assignment_is_scoped(client, headers):
         assert assign(client, restricted).status_code == 403
 
 
-def seed_fact(client, headers, sensitivity="internal"):
+def seed_fact(client, headers, sensitivity="internal", days="thirty"):
     response = client.post(
         "/api/v1/sources",
         headers=headers,
@@ -68,15 +68,19 @@ def seed_fact(client, headers, sensitivity="internal"):
             "title": "Refund policy",
             "kind": "note",
             "sensitivity": sensitivity,
-            "content": "Therefore the refund window is thirty days for every customer.",
+            "content": f"Therefore the refund window is {days} days for every customer.",
         },
     )
     assert response.status_code == 201
-    proposal = client.get("/api/v1/proposals", headers=headers).json()[0]
+    proposal = next(
+        row
+        for row in client.get("/api/v1/proposals", headers=headers).json()
+        if row["source_id"] == response.json()["id"]
+    )
     approved = client.post(
         f"/api/v1/proposals/{proposal['id']}/approve",
         headers=headers,
-        json={"statement": proposal["statement"], "rationale": "Refund policy"},
+        json={"statement": proposal["statement"], "rationale": "Refund policy", "as_new": True},
     )
     assert approved.status_code == 200
     return approved.json()["id"]
@@ -133,6 +137,66 @@ def test_worker_does_not_expose_private_evidence_or_accept_manual_results(client
     assert client.post(f"/api/v1/work-items/{turn_id}/verify", headers=headers).status_code == 409
 
 
+def test_worker_cannot_pin_a_revision_committed_after_grounding(client, headers, monkeypatch):
+    from brain import worker
+    from brain.services import supersede_knowledge
+
+    knowledge_id = seed_fact(client, headers)
+    turn_id = assign(client, headers).json()["turn_id"]
+    ground = worker.grounded_candidates
+
+    def revise_after_grounding(*args, **kwargs):
+        result = ground(*args, **kwargs)
+        with SessionLocal() as reviewer:
+            supersede_knowledge(
+                reviewer,
+                reviewer.get(Knowledge, knowledge_id),
+                "Memberships renew every January.",
+                "Membership terms",
+                "Replace the previous statement",
+            )
+        return result
+
+    monkeypatch.setattr(worker, "grounded_candidates", revise_after_grounding)
+    Worker()._sweep()
+    with SessionLocal() as db:
+        assert db.get(Knowledge, knowledge_id).version == 2
+    run = client.get(f"/api/v1/operations/{turn_id}", headers=headers).json()
+    assert run["turn"]["status"] == "completed"
+    assert run["bucket"] == "blocked"
+    assert run["evidence"] is None
+    assert client.post(f"/api/v1/work-items/{turn_id}/verify", headers=headers).status_code == 409
+
+
+def test_worker_looks_past_stale_ask_citations(client, headers):
+    from brain.access import ReadScope
+    from brain.services import answer_question
+
+    ids = {seed_fact(client, headers, days=days) for days in ("ten", "twenty", "thirty", "sixty")}
+    with SessionLocal() as db:
+        scope = ReadScope(ensure_default_workspace(db).id, "member")
+        question = "What is our refund window?"
+        citations = answer_question(db, scope, question, write=False).citations
+    assert len(citations) == 3
+    (remaining,) = ids.difference(c.knowledge_id for c in citations)
+    for citation in citations:
+        changed = client.post(
+            f"/api/v1/sources/{citation.source_id}/versions",
+            headers=headers,
+            json={
+                "content": "Please contact support for the latest terms.",
+                "change_note": "Updated",
+            },
+        )
+        assert changed.status_code == 201
+    turn_id = assign(client, headers, goal=question).json()["turn_id"]
+    Worker()._sweep()
+    run = client.get(f"/api/v1/operations/{turn_id}", headers=headers).json()
+    assert run["bucket"] == "needs_me"
+    assert run["evidence"]["id"] == remaining
+    assert client.post(f"/api/v1/work-items/{turn_id}/verify", headers=headers).status_code == 204
+
+
 def test_replaced_source_blocks_verification_and_hides_old_excerpt(client, headers):
     knowledge_id = seed_fact(client, headers)
     turn_id = assign(client, headers).json()["turn_id"]
@@ -179,7 +243,7 @@ def test_failure_is_terminal_and_preserves_the_audit_trail(client, headers, monk
     def unavailable(*args, **kwargs):
         raise RuntimeError("Temporary retrieval issue")
 
-    monkeypatch.setattr(worker, "answer_question", unavailable)
+    monkeypatch.setattr(worker, "grounded_candidates", unavailable)
     turn_id = assign(client, headers).json()["turn_id"]
     Worker()._sweep()
     detail = client.get(f"/api/v1/operations/{turn_id}", headers=headers).json()

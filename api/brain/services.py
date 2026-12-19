@@ -1639,6 +1639,17 @@ def knowledge_revision_count(db: Session, knowledge_id: str) -> int:
     )
 
 
+def current_knowledge_filter():
+    """Use the same validity window when selecting and verifying research evidence."""
+    now = datetime.now(UTC)
+    return and_(
+        Knowledge.status == "canonical",
+        Knowledge.valid_to.is_(None),
+        or_(Knowledge.valid_from.is_(None), Knowledge.valid_from <= now),
+        or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > now),
+    )
+
+
 def knowledge_is_stale(db: Session, item: Knowledge) -> bool:
     current_revision = db.scalar(
         select(KnowledgeRevision)
@@ -1810,6 +1821,27 @@ def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
     return supported
 
 
+def grounded_candidates(
+    db: Session, scope: ReadScope, question: str
+) -> tuple[list[Knowledge], list[Knowledge]]:
+    """Return the search pool and all ranked answers before any display limits."""
+    candidates = search_knowledge(db, scope, question, limit=12)
+    terms = _answer_terms(question)
+    needed = _required_hits(len(terms))
+    semantic = _semantic_support(question, candidates)
+    scores = {item.id: coverage(terms, item) if terms else 0.0 for item in candidates}
+    # Expired knowledge can still appear as a labelled near match in Ask.
+    answering = [
+        item
+        for item in candidates
+        if not is_expired(item)
+        and (item.id in semantic or (terms and scores[item.id] * len(terms) >= needed - 1e-9))
+    ]
+    # Lead with coverage of the question, using search order to break ties.
+    answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
+    return candidates, answering
+
+
 def answer_question(
     db: Session, scope: ReadScope, question: str, *, write: bool = True
 ) -> ChatResponse:
@@ -1827,23 +1859,7 @@ def answer_question(
     model's words from the matching items and checked sentence by sentence
     (`answers.py`); otherwise it quotes the approved statements.
     """
-    candidates = search_knowledge(db, scope, question, limit=12)
-    terms = _answer_terms(question)
-    needed = _required_hits(len(terms))
-    semantic = _semantic_support(question, candidates)
-    scores = {item.id: coverage(terms, item) if terms else 0.0 for item in candidates}
-    # An expired item stays in the Brain but is never cited as an answer;
-    # it can still show up as a near match, labelled.
-    answering = [
-        item
-        for item in candidates
-        if not is_expired(item)
-        and (item.id in semantic or (terms and scores[item.id] * len(terms) >= needed - 1e-9))
-    ]
-    # Rerank: the fused search rank favours items that repeat one rare word;
-    # an answer should lead with the item that covers most of the question.
-    # Stable, so search order breaks ties.
-    answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
+    candidates, answering = grounded_candidates(db, scope, question)
     matches = answering[:5]
     near = [item for item in candidates if item not in matches][:3]
     source_ids = {item.source_id for item in [*matches, *near]}

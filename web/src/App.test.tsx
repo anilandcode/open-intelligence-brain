@@ -873,7 +873,7 @@ describe("App", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("loads a workspace channel policy and preserves its thresholds when saving a mode", async () => {
+  it.each(["select", "paste", "paste and trim"])("preserves the workspace policy when changing mode via %s", async method => {
     window.history.replaceState(null, "", "#/console/proactivity");
     const original = vi.mocked(fetch).getMockImplementation()!;
     const policy = { channel: "#sales", mode: "mentions", min_confidence: 0.4,
@@ -885,8 +885,16 @@ describe("App", () => {
     });
     const user = userEvent.setup();
     render(<App/>);
-    await user.click(await screen.findByRole("button", { name: /#sales/ }));
+    const channel = await screen.findByLabelText("Channel");
+    if (method !== "select") {
+      await user.click(channel);
+      await user.paste("  #sales ");
+      expect(screen.getByLabelText("Allow investigation")).not.toBeChecked();
+    } else {
+      await user.click(screen.getByRole("button", { name: /#sales/ }));
+    }
     await user.selectOptions(screen.getByLabelText("Mode"), "off");
+    if (method === "paste and trim") fireEvent.change(channel, { target: { value: "#sales" } });
     await user.click(screen.getByRole("button", { name: "Save policy" }));
     expect(await screen.findByText("Saved policy for #sales")).toBeVisible();
     const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT");

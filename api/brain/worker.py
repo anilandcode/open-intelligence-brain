@@ -31,8 +31,9 @@ from .database import SessionLocal
 from .harness import BrainEvent, Turn, WorkerHeartbeat, WorkItem
 from .models import Knowledge, new_id
 from .services import (
-    answer_question,
     audit,
+    current_knowledge_filter,
+    grounded_candidates,
     knowledge_is_stale,
     latest_source_version,
     search_knowledge,
@@ -82,10 +83,20 @@ def _claim_pending_turns(db: Session, worker_id: str) -> list[Turn]:
 def _research(db: Session, item: WorkItem) -> str:
     """Reuse Ask's grounding threshold. Persist references, never private excerpts."""
     scope = ReadScope(item.workspace_id, "member")
-    answer = answer_question(db, scope, item.goal, write=False)
-    for citation in answer.citations:
+    _, answers = grounded_candidates(db, scope, item.goal)
+    for candidate in answers:
+        # A reviewer can change the wording under the same ID and excerpt.
+        # Resolve only the revision scored against this goal.
+        version = candidate.version
         knowledge = db.scalar(
-            scope.apply(select(Knowledge).where(Knowledge.id == citation.knowledge_id), Knowledge)
+            scope.apply(
+                select(Knowledge).where(
+                    Knowledge.id == candidate.id,
+                    Knowledge.version == version,
+                    current_knowledge_filter(),
+                ),
+                Knowledge,
+            )
         )
         if knowledge is None:
             continue
@@ -94,7 +105,7 @@ def _research(db: Session, item: WorkItem) -> str:
         latest = latest_source_version(db, knowledge.source_id)
         if latest and not knowledge_is_stale(db, knowledge):
             item.knowledge_id = knowledge.id
-            item.knowledge_version = knowledge.version
+            item.knowledge_version = version
             item.source_version_id = latest.id
             return "Found approved evidence for review."
     return "No current shared evidence answered the question."

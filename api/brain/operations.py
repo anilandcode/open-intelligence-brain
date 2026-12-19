@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from .connections import StagedAction
 from .harness import Turn, WorkerHeartbeat, WorkItem
 from .models import Knowledge, SourceVersion, new_id
 from .schemas import TurnDetail, TurnRead
-from .services import audit
+from .services import audit, current_knowledge_filter
 from .turns import step_budget
 
 Bucket = Literal["needs_me", "in_progress", "blocked", "verified", "history"]
@@ -122,7 +122,6 @@ def assign(db: Session, access: WorkspaceAccess, payload: Assignment) -> str:
 
 
 def _current_evidence():
-    now = datetime.now(UTC)
     latest = (
         select(SourceVersion.id)
         .where(SourceVersion.source_id == Knowledge.source_id)
@@ -134,10 +133,7 @@ def _current_evidence():
     return and_(
         Knowledge.id == WorkItem.knowledge_id,
         Knowledge.version == WorkItem.knowledge_version,
-        Knowledge.status == "canonical",
-        Knowledge.valid_to.is_(None),
-        or_(Knowledge.valid_from.is_(None), Knowledge.valid_from <= now),
-        or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > now),
+        current_knowledge_filter(),
         WorkItem.source_version_id == latest,
     )
 

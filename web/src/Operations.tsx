@@ -239,6 +239,7 @@ const defaults: ChannelPolicy = {
 export function Proactivity() {
   const client = useBrainClient();
   const [rows, setRows] = useState<ChannelPolicy[]>();
+  const [channelInput, setChannelInput] = useState("");
   const [draft, setDraft] = useState(defaults);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -258,13 +259,23 @@ export function Proactivity() {
     setError("");
   }
 
+  function changeChannel(input: string) {
+    setChannelInput(input);
+    const channel = input.trim();
+    if (channel === draft.channel) return;
+    const saved = rows?.find(row => row.channel === channel);
+    const previous = rows?.some(row => row.channel === draft.channel) ? defaults : draft;
+    edit(saved ?? { ...previous, channel });
+  }
+
   async function save() {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const saved = await client.setChannelPolicy({ ...draft, channel: draft.channel.trim() });
+      const saved = await client.setChannelPolicy(draft);
       setRows(current => [saved, ...(current ?? []).filter(row => row.channel !== saved.channel)]);
+      setChannelInput(saved.channel);
       setDraft(saved);
       setNotice("Saved policy for " + saved.channel);
     } catch (err) {
@@ -278,13 +289,14 @@ export function Proactivity() {
     <h2>Channel policies</h2>
     <p>Channels default to mentions. Owners and admins can change how the Brain responds to new events.</p>
     {!rows && !error && <p role="status">Loading policies…</p>}
-    {rows?.map(row => <button key={row.channel} className="run-row" disabled={busy} onClick={() => edit(row)}>
+    {rows?.map(row => <button key={row.channel} className="run-row" disabled={busy}
+      onClick={() => { setChannelInput(row.channel); edit(row); }}>
       <strong>{row.channel}</strong><span>{row.mode} · {Math.round(row.min_confidence * 100)}% minimum</span><ChevronRight size={16}/>
     </button>)}
     {rows && <form className="policy-form" onSubmit={event => { event.preventDefault(); void save(); }}>
       <label className="run-field">Channel
-        <input required maxLength={120} placeholder="#engineering" disabled={busy} value={draft.channel}
-          onChange={e => edit(rows.find(row => row.channel === e.target.value) ?? { ...draft, channel: e.target.value })} />
+        <input required maxLength={120} placeholder="#engineering" disabled={busy} value={channelInput}
+          onChange={e => changeChannel(e.target.value)} />
       </label>
       <label className="run-field">Mode
         <select value={draft.mode} disabled={busy} onChange={e => edit({ ...draft, mode: e.target.value as ChannelPolicy["mode"] })}>
