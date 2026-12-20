@@ -46,6 +46,7 @@ from .connections_schemas import (
 from .database import get_db
 from .plugins import egress, vault
 from .plugins import tools as tool_runtime
+from .plugins.models import PluginConnection
 from .plugins.registry import ResolvedTool, ToolUnavailable, resolve_tool
 from .plugins.runtime import connection_owner, oauth_refresher, payload_digest
 
@@ -113,6 +114,7 @@ def _staged_read(row: StagedAction) -> StagedActionRead:
         status=row.status,
         result_urn=row.result_urn,
         error=row.error,
+        created_by_kind=row.created_by_kind,
         created_at=row.created_at,
         decided_at=row.decided_at,
     )
@@ -282,26 +284,21 @@ def stage_action(
     resolved = _resolve_or_refuse(db, access.workspace_id, body.tool_name)
     if resolved.spec.risk == "read":
         raise HTTPException(400, "read_tools_are_not_staged")
+    if resolved.spec.handler == "http.request":
+        row = tool_runtime.stage_http_action(
+            db,
+            access,
+            body.tool_name,
+            body.connection_id or "",
+            body.payload,
+            resolved=resolved,
+        )
+        return _staged_read(row)
     connection_id = ""
     request_sha256 = ""
     account_alias = body.account_alias
     payload = body.payload
-    if resolved.spec.handler == "http.request":
-        if not body.connection_id:
-            raise HTTPException(422, "connection_id_required")
-        connection = tool_runtime.stage_connection(
-            db, access, resolved.manifest.id, body.connection_id
-        )
-        if not tool_runtime.granted_scopes(connection, resolved.spec, resolved.manifest):
-            raise HTTPException(409, "scope_not_granted")
-        try:
-            rendered = tool_runtime.render(resolved.spec, body.payload)
-        except tool_runtime.ToolArgumentError as exc:
-            raise HTTPException(422, str(exc)) from None
-        connection_id = connection.id
-        account_alias = connection.alias
-        request_sha256 = tool_runtime.request_digest(rendered)
-    elif not body.account_alias:
+    if not body.account_alias:
         raise HTTPException(422, "account_alias_required")
     kind, actor = actor_ref(access)
     row = StagedAction(
@@ -348,15 +345,22 @@ def approve_action(
             raise HTTPException(409, "tool_not_staged")
         if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
             raise HTTPException(409, "payload_changed")
+        connection = db.scalar(
+            select(PluginConnection).where(
+                PluginConnection.id == row.connection_id,
+                PluginConnection.workspace_id == access.workspace_id,
+                PluginConnection.plugin_id == resolved.manifest.id,
+                PluginConnection.status == "active",
+            )
+        )
+        if connection is None:
+            raise HTTPException(404, "connection_not_found")
+        if connection_owner(access) != connection.user_id:
+            raise HTTPException(403, "connection_owner_must_approve")
         if resolved.spec.risk in ADMIN_RISKS and not access.can_administer:
             raise HTTPException(
                 403, f"Only an owner or admin can approve {resolved.spec.risk} actions"
             )
-        connection = tool_runtime.stage_connection(
-            db, access, resolved.manifest.id, row.connection_id
-        )
-        if connection_owner(access) != connection.user_id:
-            raise HTTPException(403, "connection_owner_must_approve")
         if staged_digest != row.payload_sha256:
             raise HTTPException(409, "payload_changed")
         if not tool_runtime.granted_scopes(connection, resolved.spec, resolved.manifest):

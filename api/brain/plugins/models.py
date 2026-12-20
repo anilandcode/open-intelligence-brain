@@ -162,6 +162,26 @@ class ToolCall(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class ToolGrant(Base):
+    """One API credential's grant to one tool on one provider connection."""
+
+    __tablename__ = "tool_grants"
+    __table_args__ = (
+        UniqueConstraint(
+            "credential_id", "connection_id", "tool_name", name="uq_tool_grant_key_connection_tool"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    credential_id: Mapped[str] = mapped_column(String(32), index=True)
+    connection_id: Mapped[str] = mapped_column(String(64), index=True)
+    tool_name: Mapped[str] = mapped_column(String(64))
+    granted_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class OAuthState(Base):
     """A pending OAuth consent: who started it and the PKCE verifier. Single use.
 

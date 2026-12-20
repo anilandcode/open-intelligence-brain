@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolRunResult, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolRunResult, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2791,6 +2791,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
               <li key={action.id} className="connection-row">
                 <span className="connection-alias" title={action.tool_name}>{TOOL_LABELS[action.tool_name] ?? action.tool_name}</span>
                 <span className="connection-meta">{action.account_alias}{typeof action.payload.text === "string" ? ` · ${action.payload.text}` : ""}</span>
+                {action.created_by_kind === "token" ? <span className="connection-meta">Staged by an agent key</span> : null}
                 {action.risk ? <span className={`status-pill risk-${action.risk}`}>{RISK_LABELS[action.risk] ?? action.risk}</span> : null}
                 <span className={`status-pill status-${action.status.toLowerCase()}`}>{action.status}</span>
                 {action.connection_id ? <pre>{JSON.stringify(action.payload, null, 2)}</pre> : null}
@@ -2914,6 +2915,7 @@ function RenameField({ initial, onSave }: { initial: string; onSave: (next: stri
 }
 
 const AGENT_READ_SCOPES = KNOWN_SCOPES.filter(scope => scope.endsWith(":read") || scope === "brain:ask");
+type ToolAccessConnection = { plugin: Plugin; connection: PluginConnection };
 
 function agentTokenStatus(token: AgentToken): "active" | "revoked" | "expired" {
   if (token.revoked_at) return "revoked";
@@ -2946,12 +2948,17 @@ export function AgentAccessView({
   const [name, setName] = useState("");
   const [ceiling, setCeiling] = useState<"public" | "internal" | "private" | "role">("public");
   const [canAddNotes, setCanAddNotes] = useState(false);
+  const [canStageTools, setCanStageTools] = useState(false);
   const [expiry, setExpiry] = useState("2160");
   const [actorInput, setActorInput] = useState("");
   const [actorFilter, setActorFilter] = useState("");
   const [confirming, setConfirming] = useState<AgentToken | null>(null);
   const [issuedToken, setIssuedToken] = useState<{ name: string; principal: string } | null>(null);
   const [copyState, setCopyState] = useState("");
+  const [toolConnections, setToolConnections] = useState<ToolAccessConnection[]>([]);
+  const [toolGrants, setToolGrants] = useState<ToolGrant[]>([]);
+  const [selectedToolConnections, setSelectedToolConnections] = useState<Record<string, string>>({});
+  const [selectedToolNames, setSelectedToolNames] = useState<Record<string, string[]>>({});
 
   const load = useCallback((filter = actorFilter) => {
     return Promise.resolve()
@@ -2970,11 +2977,26 @@ export function AgentAccessView({
         return Promise.all([
           client.agentTokens(slug),
           client.agentActivity(filter || undefined, 100),
+          client.plugins(),
+          client.toolGrants(),
         ] as const);
       })
-      .then(([listedTokens, events]) => {
+      .then(async ([listedTokens, events, pluginRows, grants]) => {
+        const connectionGroups = await Promise.all(
+          pluginRows.filter(plugin => plugin.enabled).map(async plugin => {
+            try {
+              return (await client.pluginConnections(plugin.id))
+                .filter(connection => connection.status === "active")
+                .map(connection => ({ plugin, connection }));
+            } catch {
+              return [];
+            }
+          }),
+        );
         setTokens(listedTokens);
         setActivity(events);
+        setToolConnections(connectionGroups.flat());
+        setToolGrants(grants);
       })
       .catch((requestError: unknown) => {
         onError(requestError instanceof Error ? requestError.message : "Agent access could not be loaded.");
@@ -2995,7 +3017,9 @@ export function AgentAccessView({
     setBusy(true);
     try {
       const scopes: string[] = [...AGENT_READ_SCOPES];
+      scopes.push("tools:run");
       if (canAddNotes) scopes.push("sources:write");
+      if (canStageTools) scopes.push("reviews:write");
       const created = await client.createAgentToken({
         name: name.trim(),
         role: "member",
@@ -3009,6 +3033,49 @@ export function AgentAccessView({
       await load();
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Agent key could not be created.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveToolGrant(token: AgentToken) {
+    const connectionId =
+      selectedToolConnections[token.id] || toolConnections[0]?.connection.id || "";
+    const selected = toolConnections.find(item => item.connection.id === connectionId);
+    const tools = selectedToolNames[token.id] ?? [];
+    if (!selected || tools.length === 0) return;
+    if (!token.scopes.includes("tools:run")) {
+      onError("This key needs the tools:run scope before it can use granted tools.");
+      return;
+    }
+    const selectedWrite = tools.some(name =>
+      selected.plugin.tools.find(tool => tool.name === name)?.risk !== "read",
+    );
+    if (selectedWrite && !token.scopes.includes("reviews:write")) {
+      onError("This key needs reviews:write to stage write tools; the connection owner still approves.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.createToolGrant(token.id, connectionId, tools);
+      onNotice(`Granted ${tools.length} tool${tools.length === 1 ? "" : "s"} to ${token.name || token.principal_preview}.`);
+      setSelectedToolNames(previous => ({ ...previous, [token.id]: [] }));
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Tool access could not be granted.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeToolGrant(grant: ToolGrant) {
+    setBusy(true);
+    try {
+      await client.revokeToolGrant(grant.id);
+      onNotice(`Revoked ${grant.tool_name} access for ${grant.credential_name}.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Tool access could not be revoked.");
     } finally {
       setBusy(false);
     }
@@ -3084,6 +3151,119 @@ export function AgentAccessView({
                     <span><strong>Last used</strong> {token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Never"}</span>
                     <span><strong>Expires</strong> {token.expires_at ? new Date(token.expires_at).toLocaleDateString() : "Never"}</span>
                   </div>
+                  {state === "active" && token.kind === "api_key" && (() => {
+                    const selectedId =
+                      selectedToolConnections[token.id] && toolConnections.some(item => item.connection.id === selectedToolConnections[token.id])
+                        ? selectedToolConnections[token.id]
+                        : toolConnections[0]?.connection.id ?? "";
+                    const selected = toolConnections.find(item => item.connection.id === selectedId);
+                    const choices = selected
+                      ? selected.plugin.tools.filter(tool =>
+                        tool.handler === "http.request" &&
+                        selected.plugin.services.some(service => service.id === tool.service && service.enabled),
+                      )
+                      : [];
+                    const chosenNames = selectedToolNames[token.id] ?? [];
+                    const currentGrants = toolGrants.filter(grant =>
+                      grant.credential_id === token.id && grant.revoked_at === null,
+                    );
+                    return (
+                      <div className="agent-tool-access">
+                        <h3>Tool access</h3>
+                        {!token.scopes.includes("tools:run") && (
+                          <p className="connection-meta">This key needs tools:run to use granted provider tools. Create a new key to add this scope.</p>
+                        )}
+                        {toolConnections.length === 0 ? (
+                          <p className="connection-meta">Connect an active provider account before granting tool access.</p>
+                        ) : (
+                          <>
+                            <div className="form-field">
+                              <label htmlFor={`tool-access-connection-${token.id}`}>Provider connection</label>
+                              <select
+                                id={`tool-access-connection-${token.id}`}
+                                value={selectedId}
+                                onChange={event => {
+                                  setSelectedToolConnections(previous => ({ ...previous, [token.id]: event.target.value }));
+                                  setSelectedToolNames(previous => ({ ...previous, [token.id]: [] }));
+                                }}
+                              >
+                                {toolConnections.map(item => (
+                                  <option key={item.connection.id} value={item.connection.id}>
+                                    {item.plugin.name} · {item.connection.alias}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {selected && (
+                              <fieldset className="agent-tool-checklist">
+                                <legend>{selected.plugin.name} tools</legend>
+                                {choices.length ? choices.map(tool => {
+                                  const requiresStageScope = tool.risk !== "read" && !token.scopes.includes("reviews:write");
+                                  return (
+                                    <label className="connection-row" key={tool.name}>
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Grant ${tool.name} to ${token.name || token.principal_preview}`}
+                                        checked={chosenNames.includes(tool.name)}
+                                        disabled={!token.scopes.includes("tools:run") || requiresStageScope}
+                                        onChange={event => setSelectedToolNames(previous => {
+                                          const current = previous[token.id] ?? [];
+                                          return {
+                                            ...previous,
+                                            [token.id]: event.target.checked
+                                              ? [...current, tool.name]
+                                              : current.filter(name => name !== tool.name),
+                                          };
+                                        })}
+                                      />
+                                      <span>
+                                        <strong>{tool.name}</strong>
+                                        <span className={`status-pill risk-${tool.risk}`}>{tool.risk}</span>
+                                        {tool.risk !== "read" && (
+                                          <small className="connection-meta">
+                                            {requiresStageScope
+                                              ? "requires reviews:write; create a key with staging enabled"
+                                              : "can stage, you approve"}
+                                          </small>
+                                        )}
+                                      </span>
+                                    </label>
+                                  );
+                                }) : <p className="connection-meta">No enabled HTTP tools for this connection.</p>}
+                              </fieldset>
+                            )}
+                            <button
+                              className="secondary-button"
+                              type="button"
+                              aria-label={`Save tool access for ${token.name || token.principal_preview}`}
+                              disabled={busy || !selected || chosenNames.length === 0}
+                              onClick={() => void saveToolGrant(token)}
+                            >
+                              Save tool access
+                            </button>
+                          </>
+                        )}
+                        {currentGrants.length > 0 && (
+                          <ul className="agent-tool-grants">
+                            {currentGrants.map(grant => (
+                              <li key={grant.id}>
+                                <span><strong>{grant.tool_name}</strong> · {grant.connection_alias}</span>
+                                <button
+                                  className="text-button"
+                                  type="button"
+                                  aria-label={`Revoke tool grant ${grant.tool_name}`}
+                                  disabled={busy}
+                                  onClick={() => void revokeToolGrant(grant)}
+                                >
+                                  Revoke
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {state === "active" && (
                     <button
                       className="text-button"
@@ -3108,7 +3288,7 @@ export function AgentAccessView({
           <div>
             <span className="section-kicker">Least privilege</span>
             <h2>Connect an agent</h2>
-            <p className="section-sub">Start with read-only access. Notes are filed for review and never become canonical automatically.</p>
+            <p className="section-sub">Start with approved-knowledge reads. Provider access is per-key and per-tool; notes and staged writes still need human review.</p>
           </div>
         </div>
         <form className="ingest-form" onSubmit={createToken}>
@@ -3141,7 +3321,15 @@ export function AgentAccessView({
               onChange={event => setCanAddNotes(event.target.checked)}
             />
           </label>
-          <p className="connection-meta">Included read-only scopes: {AGENT_READ_SCOPES.join(", ")}.</p>
+          <label className="toggle-row">
+            <span><strong>Can stage granted write tools</strong><small>Adds reviews:write. Actions wait for the connection owner to approve.</small></span>
+            <input
+              type="checkbox"
+              checked={canStageTools}
+              onChange={event => setCanStageTools(event.target.checked)}
+            />
+          </label>
+          <p className="connection-meta">Included scopes: {AGENT_READ_SCOPES.join(", ")}, tools:run. Provider tools still require an explicit grant for this key.</p>
           <button className="primary-button" disabled={busy || !name.trim() || !workspaceSlug}>{busy ? "Creating key…" : "Create agent key"}</button>
         </form>
       </section>

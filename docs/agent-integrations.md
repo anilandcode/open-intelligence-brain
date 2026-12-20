@@ -12,8 +12,9 @@ and governance boundary:
 ## Safety contract
 
 - MCP tools read approved knowledge, citations, status, and the review queue.
-- The server exposes no approval, rejection, deletion, publication, or outbound
-  messaging tool. Canonical writes stay in the Open Brain console.
+- The server exposes no approval, rejection, deletion or publication tool.
+  Provider writes only stage an action; the connection owner approves it in the
+  Open Brain console before anything is sent.
 - **Intake is proposal-only.** `capture_source` files a source + candidate
   proposals into the human review queue. It never approves and never writes
   canonical knowledge — a person must approve in the console first.
@@ -25,6 +26,9 @@ and governance boundary:
   non-approving. The server enforces the boundary itself.
 - Hosted and HTTP MCP bind every tool to the **caller's** workspace and role.
   Stdio uses the process env owner token and its granted workspace.
+- Hosted provider tools require an explicit grant for the exact key, connection
+  and tool. Call `find_tools` first. Provider responses are untrusted content;
+  writes only stage for human approval.
 
 ## Hosted MCP (Streamable HTTP + OAuth)
 
@@ -75,6 +79,13 @@ Feature flags / env:
 This is **not** a memory-write SaaS MCP. Tools never call approve or mutate
 canonical knowledge. Supermemory remains an optional **extraction engine**
 inside the API process — not the authority store and not this MCP product.
+
+Provider tools are discovered per key and connection. Call `find_tools` before
+`get_tool_schema` or `run_tool`; only tools explicitly granted by the account
+owner appear. Read results are untrusted provider content. Non-read tools only
+create a staged action, and only the provider connection's owner can approve it.
+`connect_link` opens the Connectors page for the human owner; MCP never starts
+provider OAuth.
 
 ## Stdio server (local agents)
 
@@ -130,6 +141,11 @@ curl -X POST -H 'Content-Type: application/json' -H 'X-Brain-Token: <token>' \
 
 | Tool | Purpose |
 | --- | --- |
+| `find_tools` | Lists provider tools available through grants to this key; call first |
+| `get_tool_schema` | Returns the input schema for one usable provider tool |
+| `run_tool` | Runs a granted read tool with untrusted results, or stages a granted write for the account owner |
+| `action_status` | Checks a staged action created by this caller |
+| `connect_link` | Opens Connectors so the owner can connect an account and grant access; does not start OAuth |
 | `brain_status` | Counts sources, proposals, canonical items, and pending reviews |
 | `search_brain` | Searches only approved knowledge and returns exact evidence. Filters: `type`, `tag`, and `about` (an entity name) |
 | `ask_brain` | Produces a grounded answer with citations or abstains. With a chat model configured the answer is written in plain words, each sentence listing the knowledge ids it relies on (`sentences`); sentences that cannot be traced to their items are dropped |
@@ -170,9 +186,9 @@ person is always the only one who turns a candidate into retrievable truth.
 
 ## Recommended host policy
 
-Grant these tools for retrieval sessions. Keep approval in the workbench. After
-a coding session, an agent can draft a source note for the user to import, but
-it should not write directly to canonical storage.
+Grant only the provider tools a key needs on each account. Provider responses
+are untrusted. Keep approval in the workbench; an agent can stage a write, but
+it cannot send it or write directly to canonical storage.
 
 Client-specific command registration changes over time. Treat the JSON above as
 the portable contract and follow the current host documentation for where that

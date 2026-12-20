@@ -257,6 +257,11 @@ export function createDemoClient(): BrainClient {
       throw new Error("Sample data cannot call a real account.");
     },
     toolCalls: async () => [],
+    toolGrants: async () => [],
+    createToolGrant: async () => {
+      throw new Error("Sample data cannot grant real tool access.");
+    },
+    revokeToolGrant: async () => undefined,
     approveStagedAction: async (id: string) => ({
       id,
       tool_name: "X_CREATE_POST",

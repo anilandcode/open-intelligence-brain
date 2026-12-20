@@ -128,3 +128,40 @@ class ToolCallRead(BaseModel):
     error: str
     duration_ms: int
     created_at: datetime
+
+
+class ToolConnectionRead(BaseModel):
+    id: str
+    alias: str
+    account_label: str
+
+
+class ToolCatalogRead(BaseModel):
+    name: str
+    description: str
+    plugin_id: str
+    service: str
+    risk: str
+    needs_approval: bool
+    connections: list[ToolConnectionRead]
+
+
+class ToolDetailRead(ToolCatalogRead):
+    input_schema: dict
+
+
+class ToolGrantCreate(BaseModel):
+    credential_id: str = Field(min_length=1, max_length=32)
+    connection_id: str = Field(min_length=1, max_length=64)
+    tools: list[str] = Field(min_length=1, max_length=50)
+
+
+class ToolGrantRead(BaseModel):
+    id: str
+    credential_id: str
+    credential_name: str
+    connection_id: str
+    connection_alias: str
+    tool_name: str
+    created_at: datetime
+    revoked_at: datetime | None = None
