@@ -1,8 +1,60 @@
 import type { BrainClient } from "./client";
 import type { ChannelPolicy, OperationsData, RunDetail } from "./api";
-import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
+import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
+const demoPlugins: Plugin[] = [
+  {
+    id: "google-drive",
+    name: "Google Drive",
+    version: "1.0.0",
+    description: "Bring one Drive file or Google Doc into the review queue as plain text.",
+    auth_type: "token",
+    enabled: true,
+    can_ingest: true,
+    services: [{ id: "drive", name: "Drive", scopes: ["https://www.googleapis.com/auth/drive.readonly"], enabled: true }],
+    tools: [{ name: "GOOGLE_DRIVE_FETCH_DOCUMENT", description: "Read one Drive file by id.", risk: "read", service: "drive" }],
+  },
+  {
+    id: "notion",
+    name: "Notion",
+    version: "1.0.0",
+    description: "Bring one Notion page into the review queue.",
+    auth_type: "token",
+    enabled: false,
+    can_ingest: true,
+    services: [{ id: "pages", name: "Pages", scopes: ["read_content"], enabled: false }],
+    tools: [{ name: "NOTION_FETCH_PAGE", description: "Read one Notion page and its blocks by id.", risk: "read", service: "pages" }],
+  },
+  {
+    id: "x",
+    name: "X",
+    version: "1.0.0",
+    description: "Publish to X accounts held by the optional mcp-auth-bridge broker, after approval.",
+    auth_type: "bridge",
+    enabled: true,
+    can_ingest: false,
+    services: [{ id: "posts", name: "Posts", scopes: [], enabled: true }],
+    tools: [
+      { name: "X_CREATE_POST", description: "Publish a post.", risk: "external-send", service: "posts" },
+      { name: "X_DELETE_POST", description: "Delete a post.", risk: "destructive", service: "posts" },
+    ],
+  },
+];
+
+const demoConnection: PluginConnection = {
+  id: "sample-connection-1",
+  plugin_id: "google-drive",
+  alias: "work",
+  status: "active",
+  scopes: [],
+  account_label: "Sample Drive",
+  credential_state: "stored",
+  expires_at: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
 export function createDemoClient(): BrainClient {
   const date = () => new Date().toISOString();
   let sequence = 10;
@@ -151,10 +203,24 @@ export function createDemoClient(): BrainClient {
       saved: true,
     }),
     verifyOAuthSession: async () => ({ connected_account_id: "sample-account-1", status: "ACTIVE" }),
+    plugins: async () => demoPlugins,
+    updatePlugin: async (pluginId: string, change: { enabled?: boolean; services?: string[] }) => {
+      const plugin = demoPlugins.find((row) => row.id === pluginId)!;
+      return {
+        ...plugin,
+        enabled: change.enabled ?? plugin.enabled,
+        services: plugin.services.map((service) => ({ ...service, enabled: change.services ? change.services.includes(service.id) : service.enabled })),
+      };
+    },
+    pluginConnections: async (pluginId: string) => (pluginId === "google-drive" ? [demoConnection] : []),
+    savePluginConnection: async (pluginId: string, payload: { alias: string }) => ({ ...demoConnection, plugin_id: pluginId, alias: payload.alias }),
+    revokePluginConnection: async () => undefined,
     stagedActions: async () => [
       {
         id: "sample-action-1",
         tool_name: "X_CREATE_POST",
+        plugin_id: "x",
+        risk: "external-send",
         account_alias: "personal-x",
         payload: { text: "Sample staged post" },
         status: "PENDING",

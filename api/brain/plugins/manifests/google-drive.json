@@ -1,0 +1,38 @@
+{
+  "id": "google-drive",
+  "name": "Google Drive",
+  "version": "1.0.0",
+  "description": "Bring one Drive file or Google Doc into the review queue as plain text.",
+  "auth": {
+    "type": "token"
+  },
+  "services": [
+    {
+      "id": "drive",
+      "name": "Drive",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.readonly"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "GOOGLE_DRIVE_FETCH_DOCUMENT",
+      "description": "Read one Drive file by id.",
+      "risk": "read",
+      "service": "drive",
+      "handler": "connector.fetch_document",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "document_id"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

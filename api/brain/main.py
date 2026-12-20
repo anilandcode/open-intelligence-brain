@@ -48,7 +48,7 @@ from .chat_imports import (
 )
 from .config import get_settings
 from .connections_api import router as connections_router
-from .connectors import ConnectorError, get_connector, ingest_fetched
+from .connectors import ConnectorError, ingest_fetched
 from .database import Base, SessionLocal, engine, get_db
 from .deploy_guard import (
     check_owner_token,
@@ -95,6 +95,7 @@ from .migrate import (
     add_nullable_evidence_span,
     add_proposal_relation,
     add_proposal_summary_tags,
+    add_staged_action_plugin_columns,
     add_temporal_knowledge_and_conflict_columns,
     add_workspace_columns,
     backfill_mcp_oauth_credential_links,
@@ -117,6 +118,9 @@ from .models import (
     WorkspaceGrant,
     new_id,
 )
+from .plugins.registry import backfill_enablement, get_manifest, service_enabled, sync_tools
+from .plugins.runtime import fetch_document, owned_connection
+from .plugins_api import router as plugins_router
 from .retrieval import SEARCH_INDEX_VERSION, dialect_name, ensure_fts, rebuild_fts
 from .schemas import (
     AgentActivityRead,
@@ -315,6 +319,9 @@ async def lifespan(app: FastAPI):
             "Added temporal and conflict radar columns: %s", ", ".join(temporal)
         )
     # Ensure workspace auto-approval policies table exists
+    staged = add_staged_action_plugin_columns()
+    if staged:
+        logging.getLogger(__name__).info("Added staged action columns: %s", ", ".join(staged))
     policies = ensure_workspace_policies_table()
     if policies:
         logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
@@ -360,6 +367,14 @@ async def lifespan(app: FastAPI):
         # seeded, otherwise a non-demo deployment could not authenticate at all.
         grant_workspace(db, workspace, settings.owner_token, role="owner")
         report_or_retire_stale_owner_grants(db, settings)
+        # Plugins stay off by default; the registry mirrors the manifests, and
+        # only a workspace that already used a plugin's tools gets it enabled.
+        sync_tools(db)
+        backfilled = backfill_enablement(db)
+        if backfilled:
+            logging.getLogger(__name__).info(
+                "Enabled plugins already in use: %s", ", ".join(backfilled)
+            )
         db.commit()
     for workspace_row in _workspaces():
         with SessionLocal() as db:
@@ -398,6 +413,7 @@ app.include_router(mcp_http_router)
 app.include_router(studio_router)
 app.include_router(auth_router)
 app.include_router(connections_router)
+app.include_router(plugins_router)
 app.include_router(mem0_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must
@@ -1039,16 +1055,34 @@ def connector_ingest(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    """Fetch one document from a provider and ingest it for human review.
+    """Fetch one document through a content plugin and ingest it for human review.
 
     External content becomes a source + candidate proposals — never canonical.
-    The provider token is used for the read only and never stored; a provider
-    failure is a clean 502 and never blocks reads, review, or export.
+    The plugin and its service must be enabled for the workspace. A one-time
+    token is used for the read only and never stored; a saved connection's
+    token stays in the vault. A provider failure is a clean 502 and never
+    blocks reads, review, or export.
     """
     require_scope(access, "connectors:manage")
+    manifest = get_manifest(provider)
+    tool = manifest.ingest_tool if manifest is not None else None
+    if manifest is None or tool is None:
+        raise HTTPException(status_code=404, detail="Unknown connector")
+    if not service_enabled(db, access.workspace_id, manifest.id, tool.service):
+        raise HTTPException(status_code=409, detail="plugin_not_enabled")
+    connection = None
+    if payload.connection_id:
+        connection = owned_connection(db, access, manifest.id, payload.connection_id)
+        if connection is None:
+            raise HTTPException(status_code=404, detail="Connection not found")
     try:
-        connector = get_connector(provider)
-        fetched = connector.fetch_document(payload.document_id, payload.access_token)
+        fetched = fetch_document(
+            db,
+            manifest,
+            payload.document_id,
+            token=payload.access_token,
+            connection=connection,
+        )
         source = ingest_fetched(
             db, access.workspace_id, fetched, sensitivity=payload.sensitivity, actor=access
         )

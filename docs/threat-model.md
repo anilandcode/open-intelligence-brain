@@ -59,20 +59,27 @@ named here still exists. Read with [architecture](architecture.md) and the
 
 ## Boundaries the plugin foundation adds
 
-These come with the plugin foundation (Phase 1) and gain their tests there.
+The plugin foundation adds these. Plugins and their services are off until an
+owner or admin enables them.
 
-| Boundary | Threat | Control |
-| --- | --- | --- |
-| Plugin manifest → registry | A plugin claiming tools, scopes or risk it should not have | Manifests are validated against a schema; plugins are off until an admin enables them |
-| Token vault → responses and logs | Provider tokens leaking | Tokens are encrypted at rest with a server key, refreshed server-side and never returned |
-| Connection → owner | One user's provider account used by another | Connections and vault entries are keyed by workspace and user |
-| Registered tool → external system | Agents writing, deleting or sending without approval | Every tool declares a risk class; anything but `read` is staged for approval |
-| Sync job → sources | Synced content bypassing review or overwriting evidence | Sync writes new source versions and proposals only |
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Plugin manifest → registry | A plugin claiming tools or a risk class its handler cannot honour | Manifests are strict schema data; a handler only accepts its own risk classes | `api/tests/test_plugins.py::test_a_read_handler_cannot_be_declared_as_a_write` |
+| Plugin → workspace | A plugin acting before anyone turned it on | Every plugin and service starts off; only owners and admins switch them | `api/tests/test_plugins.py::test_disabled_content_plugin_refuses_ingest` |
+| Token vault → responses and logs | Provider tokens leaking | AES-GCM with `BRAIN_VAULT_KEY`; no response, audit or repr carries a token | `api/tests/test_plugins.py::test_saved_token_is_encrypted_and_never_returned` |
+| Vault entry → its connection | A ciphertext copied onto another user's row | The workspace, user and connection are the AES-GCM associated data | `api/tests/test_plugins.py::test_ciphertext_is_bound_to_its_owner` |
+| Connection → owner | One user's provider account used by another | Connections are keyed by workspace and user; others get 404 | `api/tests/test_plugins.py::test_connections_are_private_to_their_owner` |
+| Registered tool → external system | Agents writing, deleting or sending without approval | Risk comes from the registry; non-read tools are staged; destructive and external-send need an owner or admin | `api/tests/test_plugins.py::test_member_cannot_approve_external_send` |
+| Approval → staged payload | Approving one payload and running another | Approval can name the payload's SHA-256 and is refused on mismatch | `api/tests/test_plugins.py::test_approval_naming_another_payload_is_refused` |
+| Plugin content → sources | Fetched content bypassing review | Reads become a source version and proposals only | `api/tests/test_plugins.py::test_connection_ingest_creates_a_source_version_and_proposals_only` |
+
+Sync jobs have a table and a read endpoint but no scheduler yet; Google sync
+(Phase 2) runs them through the same ingest path and adds its own tests.
 
 ## Known gaps
 
 - Isolation is enforced in the application, not by PostgreSQL row-level security.
 - Source text and the database are not encrypted at rest; the host operator can read them.
-- Provider tokens for the existing connectors are passed per request and not stored.
+- The vault key lives in the server environment; anyone with host access and the key can decrypt stored provider tokens. Rotating the key makes existing connections unreadable until they are saved again.
 - Prompt injection is contained by span checks and the approval gate, not detected. No test yet feeds a source written to steer a model.
 - URL import has no SSRF protection because no endpoint fetches a caller-supplied URL. One must be added before such an endpoint exists.

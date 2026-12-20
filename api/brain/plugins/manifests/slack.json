@@ -1,0 +1,39 @@
+{
+  "id": "slack",
+  "name": "Slack",
+  "version": "1.0.0",
+  "description": "Bring a Slack channel's recent history or one thread into the review queue.",
+  "auth": {
+    "type": "token"
+  },
+  "services": [
+    {
+      "id": "conversations",
+      "name": "Conversations",
+      "scopes": [
+        "channels:history",
+        "groups:history"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "SLACK_FETCH_CONVERSATION",
+      "description": "Read a channel id, or channel:thread_ts for one thread.",
+      "risk": "read",
+      "service": "conversations",
+      "handler": "connector.fetch_document",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "document_id"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

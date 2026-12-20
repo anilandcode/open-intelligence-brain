@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import brain.connectors as connectors
 
 
@@ -141,6 +143,21 @@ class TestProviderFetch:
 
 
 class TestIngestIsGoverned:
+    @pytest.fixture(autouse=True)
+    def _plugins_on(self, client, headers):
+        # Content plugins are off by default; these tests exercise them switched on.
+        for plugin_id, service in (
+            ("google-drive", "drive"),
+            ("onedrive", "files"),
+            ("github", "repositories"),
+        ):
+            response = client.patch(
+                f"/api/v1/plugins/{plugin_id}",
+                headers=headers,
+                json={"enabled": True, "services": [service]},
+            )
+            assert response.status_code == 200
+
     def test_connector_ingest_creates_proposals_never_canonical(self, client, headers, monkeypatch):
         def fake_get(url, token, *, params=None, headers=None):
             if url.endswith("/export") or "alt=media" in str(params):

@@ -543,3 +543,28 @@ def add_knowledge_timeframe() -> list[str]:
             connection.execute(text(f"ALTER TABLE knowledge ADD COLUMN {column} {kind}"))
             added.append(f"knowledge.{column}")
     return added
+
+
+def add_staged_action_plugin_columns() -> list[str]:
+    """Record each staged action's plugin, risk class and payload digest.
+
+    Additive and idempotent. Existing rows keep empty values; approval looks
+    the tool up in the registry again, so an old row is never approved on a
+    risk class it did not record.
+    """
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    if "staged_actions" not in columns:
+        return []
+    wanted = [
+        ("plugin_id", "VARCHAR(40) NOT NULL DEFAULT ''"),
+        ("risk", "VARCHAR(20) NOT NULL DEFAULT ''"),
+        ("payload_sha256", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ]
+    with engine.begin() as connection:
+        for column, definition in wanted:
+            if column in columns["staged_actions"]:
+                continue
+            connection.execute(text(f"ALTER TABLE staged_actions ADD COLUMN {column} {definition}"))
+            added.append(f"staged_actions.{column}")
+    return added

@@ -64,6 +64,16 @@ class FakeBridge:
         }
 
 
+def _enable_posting(client, headers) -> None:  # type: ignore[no-untyped-def]
+    for plugin_id in ("x", "linkedin"):
+        response = client.patch(
+            f"/api/v1/plugins/{plugin_id}",
+            headers=headers,
+            json={"enabled": True, "services": ["posts"]},
+        )
+        assert response.status_code == 200
+
+
 def _use_fake(monkeypatch: Any) -> FakeBridge:
     fake = FakeBridge()
     monkeypatch.setattr(connections_api, "get_bridge", lambda: fake)
@@ -111,6 +121,7 @@ def test_link_start_and_verify_redeem(client, headers, monkeypatch) -> None:  # 
 
 def test_staged_approval_executes_exactly_once(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     fake = _use_fake(monkeypatch)
+    _enable_posting(client, headers)
     response = client.post(
         "/api/v1/staged-actions",
         headers=headers,
@@ -140,6 +151,7 @@ def test_staged_approval_executes_exactly_once(client, headers, monkeypatch) -> 
 
 def test_reject_then_approve_conflicts(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     _use_fake(monkeypatch)
+    _enable_posting(client, headers)
     action = client.post(
         "/api/v1/staged-actions",
         headers=headers,

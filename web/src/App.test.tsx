@@ -75,6 +75,19 @@ function mockJson(value: unknown) {
   return Promise.resolve({ ok: true, json: () => Promise.resolve(value) } as Response);
 }
 
+const plugins = [
+  {
+    id: "google-drive", name: "Google Drive", version: "1.0.0", description: "Drive files.", auth_type: "token", enabled: false, can_ingest: true,
+    services: [{ id: "drive", name: "Drive", scopes: [], enabled: false }],
+    tools: [{ name: "GOOGLE_DRIVE_FETCH_DOCUMENT", description: "Read one Drive file by id.", risk: "read", service: "drive" }],
+  },
+  {
+    id: "x", name: "X", version: "1.0.0", description: "Posts.", auth_type: "bridge", enabled: true, can_ingest: false,
+    services: [{ id: "posts", name: "Posts", scopes: [], enabled: true }],
+    tools: [{ name: "X_CREATE_POST", description: "Publish a post.", risk: "external-send", service: "posts" }],
+  },
+];
+
 describe("App", () => {
   let currentAgentTokens: AgentToken[];
 
@@ -124,6 +137,8 @@ describe("App", () => {
       if (url.includes("/chat")) return mockJson({ answer: knowledge.statement, grounded: true, citations: [{ knowledge_id: knowledge.id, source_id: source.id, source_title: source.title, excerpt: knowledge.source_excerpt }] });
       if (url.includes("/studio/interviews")) return mockJson([]);
       if (url.includes("/studio/drafts")) return mockJson([]);
+      if (url.includes("/api/v1/plugins/") && url.includes("/connections")) return mockJson([]);
+      if (url.endsWith("/api/v1/plugins")) return mockJson(plugins);
       if (url.includes("/connectors/ingest")) return mockJson(source);
       if (url.includes("/mcp/connections")) return mockJson([]);
       if (url.includes("/connections/app-config")) return mockJson({ redirect_uri: "https://bridge.trulyagentic.io/oauth/callback" });
@@ -394,6 +409,15 @@ describe("App", () => {
     await waitFor(() => expect(drafts).toHaveFocus());
     await user.keyboard("{Enter}");
     expect(screen.getByRole("tabpanel", { name: /Drafts/ })).toBeVisible();
+  });
+  it("keeps content plugins off and never asks for a token until one is switched on", async () => {
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Content plugins" })).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "Google Drive: Drive" })).not.toBeChecked();
+    expect(screen.getByText("No plugin switched on")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Provider access token")).toBeNull();
+    expect(screen.getByRole("button", { name: "Fetch & ingest for review" })).toBeDisabled();
   });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();

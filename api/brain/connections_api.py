@@ -6,7 +6,7 @@ Routes:
     PATCH /api/v1/connections/{account_id}       rename an alias
     POST  /api/v1/oauth/verify                   redeem the bridge's session_uri
     GET   /api/v1/staged-actions                 the approval queue
-    POST  /api/v1/staged-actions                 stage a mutating tool call
+    POST  /api/v1/staged-actions                 stage a registered non-read tool call
     POST  /api/v1/staged-actions/{id}/approve    execute exactly once
     POST  /api/v1/staged-actions/{id}/reject     discard
 
@@ -37,17 +37,21 @@ from .connections_schemas import (
     LinkStartRead,
     LinkStartRequest,
     StagedActionCreate,
+    StagedActionDecision,
     StagedActionRead,
     VerifyRead,
     VerifyRequest,
 )
 from .database import get_db
+from .plugins.registry import ResolvedTool, ToolUnavailable, resolve_tool
+from .plugins.runtime import payload_digest
 
 logger = logging.getLogger("brain.connections")
 
 router = APIRouter(prefix="/api/v1", tags=["Connections"])
 
-WRITE_TOOLS = {"LINKEDIN_CREATE_POST", "X_CREATE_POST", "X_DELETE_POST", "OPENBRAIN_PROXY_EXECUTE"}
+# Risk classes whose approval needs an owner or admin, not just reviews:write.
+ADMIN_RISKS = frozenset({"destructive", "external-send"})
 
 
 class BridgeNotConfigured(RuntimeError):
@@ -97,6 +101,9 @@ def _staged_read(row: StagedAction) -> StagedActionRead:
     return StagedActionRead(
         id=row.id,
         tool_name=row.tool_name,
+        plugin_id=row.plugin_id,
+        risk=row.risk,
+        payload_sha256=row.payload_sha256,
         account_alias=row.account_alias,
         payload=payload if isinstance(payload, dict) else {},
         status=row.status,
@@ -268,13 +275,17 @@ def stage_action(
     db: Session = Depends(get_db),
 ) -> StagedActionRead:
     require_scope(access, "reviews:write")
-    if body.tool_name not in WRITE_TOOLS:
-        raise HTTPException(400, "tool_not_staged")
+    resolved = _resolve_or_refuse(db, access.workspace_id, body.tool_name)
+    if resolved.spec.risk == "read":
+        raise HTTPException(400, "read_tools_are_not_staged")
     kind, actor = actor_ref(access)
     row = StagedAction(
         id=f"sta_{uuid4().hex}",
         workspace_id=access.workspace_id,
         tool_name=body.tool_name,
+        plugin_id=resolved.manifest.id,
+        risk=resolved.spec.risk,
+        payload_sha256=payload_digest(body.payload),
         account_alias=body.account_alias,
         payload_json=json.dumps(body.payload, sort_keys=True),
         status="PENDING",
@@ -290,6 +301,7 @@ def stage_action(
 @router.post("/staged-actions/{action_id}/approve", response_model=StagedActionRead)
 def approve_action(
     action_id: str,
+    body: StagedActionDecision | None = None,
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> StagedActionRead:
@@ -297,6 +309,18 @@ def approve_action(
     row = db.get(StagedAction, action_id)
     if row is None or row.workspace_id != access.workspace_id:
         raise HTTPException(404, "not_found")
+    if row.status != "PENDING":
+        raise HTTPException(409, "already_decided")
+    # The registry decides, not the row: a plugin switched off since staging,
+    # or a tool whose risk class changed, is checked again at approval.
+    resolved = _resolve_or_refuse(db, access.workspace_id, row.tool_name)
+    if resolved.spec.risk == "read" or resolved.spec.handler != "bridge.call_tool":
+        raise HTTPException(409, "tool_not_staged")
+    if resolved.spec.risk in ADMIN_RISKS and not access.can_administer:
+        raise HTTPException(403, f"Only an owner or admin can approve {resolved.spec.risk} actions")
+    staged_digest = payload_digest(json.loads(row.payload_json or "{}"))
+    if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
+        raise HTTPException(409, "payload_changed")
     # Exactly-once: only one caller can move PENDING -> EXECUTING.
     claimed = db.execute(
         update(StagedAction)
@@ -358,6 +382,15 @@ def reject_action(
     db.commit()
     db.refresh(row)
     return _staged_read(row)
+
+
+def _resolve_or_refuse(db: Session, workspace_id: str, tool_name: str) -> ResolvedTool:
+    try:
+        return resolve_tool(db, workspace_id, tool_name)
+    except ToolUnavailable as exc:
+        if exc.code == "tool_not_registered":
+            raise HTTPException(400, "tool_not_staged") from None
+        raise HTTPException(409, exc.code) from None
 
 
 def _extract_urn(result: dict) -> str:

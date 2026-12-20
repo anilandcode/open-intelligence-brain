@@ -1,0 +1,38 @@
+{
+  "id": "notion",
+  "name": "Notion",
+  "version": "1.0.0",
+  "description": "Bring one Notion page into the review queue.",
+  "auth": {
+    "type": "token"
+  },
+  "services": [
+    {
+      "id": "pages",
+      "name": "Pages",
+      "scopes": [
+        "read_content"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "NOTION_FETCH_PAGE",
+      "description": "Read one Notion page and its blocks by id.",
+      "risk": "read",
+      "service": "pages",
+      "handler": "connector.fetch_document",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "document_id"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

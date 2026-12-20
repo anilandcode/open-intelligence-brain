@@ -58,9 +58,17 @@ class StagedActionCreate(BaseModel):
     payload: dict = Field(default_factory=dict)
 
 
+class StagedActionDecision(BaseModel):
+    # When given, approval fails unless it matches the staged payload's digest.
+    payload_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class StagedActionRead(BaseModel):
     id: str
     tool_name: str
+    plugin_id: str = ""
+    risk: str = ""
+    payload_sha256: str = ""
     account_alias: str
     payload: dict = Field(default_factory=dict)
     status: str

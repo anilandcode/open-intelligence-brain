@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **Answer baseline**: A 154-question set over a fictional company (`python -m brain.question_set`) loads its facts through the sources and approval endpoints in strict local mode and scores retrieval and answers through `answer_eval`. The baseline in `docs/eval/baseline.md` is 104/154 passed, recall@8 0.846, MRR 0.758 and 26 false answers. A test fails if any of these regress.
+- **Plugin foundation**: Connectors and posting tools are now plugins described by JSON manifests (`api/brain/plugins/manifests`). Every plugin starts off; owners and admins switch each service on in Connectors. New `plugins`, `plugin_tools`, `connections`, `vault_entries` and `sync_jobs` tables; workspaces that already used a plugin keep it on.
+- **Token vault**: Saved provider connections keep their tokens encrypted with `BRAIN_VAULT_KEY`, keyed by workspace and user, refreshed on the server and never returned. Connectors ingest through a saved connection instead of a pasted token.
+- **Staged actions for any registered tool**: The approval queue accepts any enabled non-read tool and records its risk class (`write`, `destructive`, `external-send`) from the registry. Destructive and external-send actions need an owner or admin, and an approval can pin the payload digest.
 - **Threat model**: `docs/threat-model.md` lists assets, actors and 20 trust boundaries, each pinned to a regression test.
 
 ## 2.9.0 — Agent runs

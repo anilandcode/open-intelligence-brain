@@ -2,7 +2,14 @@ import json
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from .triage import TRIAGE_VERSION
 
@@ -48,14 +55,22 @@ class SourceCreate(BaseModel):
 class ConnectorIngestRequest(BaseModel):
     """Fetch one provider document and ingest it as a source + proposals.
 
-    `access_token` is the provider's OAuth/access token, used for the read only —
-    never stored, never logged, never echoed back.
+    Give exactly one credential: `access_token`, used for this read only and
+    never stored, logged or echoed back; or `connection_id`, one of the caller's
+    saved connections, whose token stays in the vault.
     """
 
     document_id: str = Field(min_length=1, max_length=500)
-    access_token: str = Field(min_length=1, max_length=4000)
+    access_token: str | None = Field(default=None, min_length=1, max_length=4000)
+    connection_id: str | None = Field(default=None, min_length=1, max_length=32)
     sensitivity: str = Field(default="private", pattern="^(private|internal|public)$")
     kind: str = Field(default="research", pattern="^(note|research|interview|decision|transcript)$")
+
+    @model_validator(mode="after")
+    def _one_credential(self) -> "ConnectorIngestRequest":
+        if bool(self.access_token) == bool(self.connection_id):
+            raise ValueError("Give either access_token or connection_id")
+        return self
 
 
 class CaptureRequest(BaseModel):

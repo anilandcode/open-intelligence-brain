@@ -1,8 +1,8 @@
-"""Staged action ledger: Open Brain's approval queue for brokered writes.
+"""Staged action ledger: Open Brain's approval queue for plugin tools.
 
-Mutating tool calls (LINKEDIN_CREATE_POST, X_CREATE_POST, X_DELETE_POST,
-OPENBRAIN_PROXY_EXECUTE writes) never fire directly from an agent session.
-They land here as PENDING rows; only the approve endpoint executes them, and
+Any registered tool whose risk class is write, destructive or external-send
+never fires directly from an agent session. Its call lands here as a PENDING
+row, with the risk class and plugin copied from the registry; only the approve endpoint executes them, and
 exactly once: the PENDING -> EXECUTING transition is an atomic conditional
 update, so a double-clicked Approve turns into a 409, never a duplicate post.
 The provider's returned post URN is recorded on the row.
@@ -24,6 +24,10 @@ class StagedAction(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    plugin_id: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    risk: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    # SHA-256 of the staged payload, so an approval can name exactly what it approves.
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     account_alias: Mapped[str] = mapped_column(String(64), nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
