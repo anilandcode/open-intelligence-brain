@@ -87,6 +87,39 @@ create a staged action, and only the provider connection's owner can approve it.
 `connect_link` opens the Connectors page for the human owner; MCP never starts
 provider OAuth.
 
+## Admin-imported remote MCP servers
+
+An owner or admin can import an official server from **Connectors → MCP
+servers**. Confirm the URL with the provider’s current documentation before
+importing it. Examples include GitHub
+(`https://api.githubcopilot.com/mcp/`), Linear
+(`https://mcp.linear.app/mcp`), and Notion
+(`https://mcp.notion.com/mcp`). Only HTTPS endpoints with publicly resolved
+addresses are accepted; calls stay on the server’s declared host and redirects
+are not followed.
+
+Choose one authentication mode:
+
+- **Bearer token**: save a provider token once; it is encrypted in the
+  per-connection vault and never returned to the console.
+- **OAuth (PKCE)**: the provider must publish authorization-server metadata
+  and support public-client dynamic registration, authorization code, and
+  S256. A provider without dynamic client registration returns
+  `mcp_oauth_needs_registration`; manual client-id registration is a follow-up.
+- **None**: the server uses an empty connection, with no vault entry or
+  Authorization header.
+
+After import, select **Refresh tools**. New tools are pending review; inspect
+each risk classification and enable only the definitions you intend to use.
+Definition changes require a new review, and a staged write is bound to the
+definition hash it was staged against. Reads run immediately and are labelled
+untrusted; writes only run after the connection owner approves them. Results
+are trimmed before they are shown to an agent.
+
+The optional Google API proxy is a separate service that is off by default. It
+uses the scopes already granted to the Google connection, is limited to Google
+hosts declared by the manifest, and still stages writes for approval.
+
 ## Stdio server (local agents)
 
 Install the project, set the same database URL used by the API, then run:

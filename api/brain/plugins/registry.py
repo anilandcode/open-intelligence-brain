@@ -17,8 +17,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..models import new_id
-from .manifest import PluginManifest, ToolSpec
-from .models import Plugin, PluginTool
+from .manifest import AuthSpec, PluginManifest, ServiceSpec, ToolSpec, with_proxy_tools
+from .models import McpServer, McpServerTool, Plugin, PluginTool
 
 MANIFEST_DIR = Path(__file__).with_name("manifests")
 
@@ -36,7 +36,9 @@ def load_manifests() -> dict[str, PluginManifest]:
     manifests: dict[str, PluginManifest] = {}
     owners: dict[str, str] = {}
     for path in sorted(MANIFEST_DIR.glob("*.json")):
-        manifest = PluginManifest.model_validate_json(path.read_text(encoding="utf-8"))
+        manifest = with_proxy_tools(
+            PluginManifest.model_validate_json(path.read_text(encoding="utf-8"))
+        )
         if manifest.id in manifests:
             raise ValueError(f"Duplicate plugin id {manifest.id}")
         for tool in manifest.tools:
@@ -49,6 +51,108 @@ def load_manifests() -> dict[str, PluginManifest]:
 
 def get_manifest(plugin_id: str) -> PluginManifest | None:
     return load_manifests().get(plugin_id)
+
+
+def manifest_for(db: Session, workspace_id: str, plugin_id: str) -> PluginManifest | None:
+    """Resolve a shipped manifest or synthesize an imported MCP plugin in this workspace."""
+    manifest = get_manifest(plugin_id)
+    if manifest is not None or not plugin_id.startswith("mcp-"):
+        return manifest
+    server = db.scalar(
+        select(McpServer).where(
+            McpServer.workspace_id == workspace_id,
+            McpServer.slug == plugin_id.removeprefix("mcp-"),
+        )
+    )
+    if server is None:
+        return None
+    try:
+        oauth_metadata = json.loads(server.oauth_metadata or "{}")
+        declared_hosts = json.loads(server.declared_hosts or "[]")
+    except ValueError:
+        return None
+    if not isinstance(oauth_metadata, dict) or not isinstance(declared_hosts, list):
+        return None
+    enabled_tools = (
+        db.scalars(
+            select(McpServerTool)
+            .where(
+                McpServerTool.server_id == server.id,
+                McpServerTool.workspace_id == workspace_id,
+                McpServerTool.status == "enabled",
+            )
+            .order_by(McpServerTool.name)
+        ).all()
+        if server.status == "active"
+        else []
+    )
+    auth = (
+        AuthSpec(
+            type="oauth2",
+            authorize_url=str(oauth_metadata.get("authorization_endpoint", "")),
+            token_url=str(oauth_metadata.get("token_endpoint", "")),
+        )
+        if server.auth_type == "oauth"
+        else AuthSpec(type="token")
+    )
+    scopes = oauth_metadata.get("scopes_supported", [])
+    services = (
+        ServiceSpec(
+            id="tools",
+            name="Tools",
+            scopes=tuple(scope for scope in scopes if isinstance(scope, str))
+            if isinstance(scopes, list)
+            else (),
+        ),
+    )
+    tools: list[ToolSpec] = []
+    for row in enabled_tools:
+        try:
+            input_schema = json.loads(row.input_schema)
+            annotations = json.loads(row.annotations or "{}")
+        except ValueError:
+            continue
+        if not isinstance(input_schema, dict) or not isinstance(annotations, dict):
+            continue
+        tools.append(
+            ToolSpec(
+                name=row.name,
+                description=row.description,
+                risk=row.risk,
+                service="tools",
+                handler="mcp.call_tool",
+                input_schema=input_schema,
+                remote_name=row.remote_name,
+                definition_sha256=row.definition_sha256,
+            )
+        )
+    return PluginManifest(
+        id=plugin_id,
+        name=server.name,
+        version="1.0.0",
+        description=f"Imported remote MCP server at {server.host}.",
+        auth=auth,
+        hosts=tuple(host for host in declared_hosts if isinstance(host, str)),
+        services=services,
+        tools=tuple(tools),
+        mcp_url=server.url,
+        mcp_server_id=server.id,
+        mcp_auth_type=server.auth_type,
+        mcp_client_id=server.client_id,
+        mcp_oauth_metadata=oauth_metadata,
+    )
+
+
+def manifest_catalog(db: Session, workspace_id: str) -> dict[str, PluginManifest]:
+    manifests = dict(load_manifests())
+    servers = db.scalars(
+        select(McpServer).where(McpServer.workspace_id == workspace_id).order_by(McpServer.name)
+    ).all()
+    for server in servers:
+        manifest = manifest_for(db, workspace_id, f"mcp-{server.slug}")
+        if manifest is not None:
+            manifests[manifest.id] = manifest
+    return manifests
 
 
 def sync_tools(db: Session) -> int:
@@ -126,9 +230,25 @@ class ResolvedTool:
 
 def resolve_tool(db: Session, workspace_id: str, name: str) -> ResolvedTool:
     """The registered tool, if its plugin and service are on in this workspace."""
-    row = db.get(PluginTool, name)
-    manifest = get_manifest(row.plugin_id) if row is not None else None
-    spec = manifest.tool(name) if manifest is not None else None
+    if name.startswith("MCP_"):
+        row = db.scalar(
+            select(McpServerTool).where(
+                McpServerTool.workspace_id == workspace_id,
+                McpServerTool.name == name,
+                McpServerTool.status == "enabled",
+            )
+        )
+        server = db.get(McpServer, row.server_id) if row is not None else None
+        if server is not None and server.status != "active":
+            raise ToolUnavailable("plugin_not_enabled")
+        manifest = (
+            manifest_for(db, workspace_id, f"mcp-{server.slug}") if server is not None else None
+        )
+        spec = manifest.tool(name) if manifest is not None else None
+    else:
+        row = db.get(PluginTool, name)
+        manifest = get_manifest(row.plugin_id) if row is not None else None
+        spec = manifest.tool(name) if manifest is not None else None
     if spec is None:
         raise ToolUnavailable("tool_not_registered")
     if not service_enabled(db, workspace_id, manifest.id, spec.service):

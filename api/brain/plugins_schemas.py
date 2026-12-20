@@ -52,7 +52,7 @@ class ConnectionSave(BaseModel):
     alias: str = Field(
         default="default", min_length=1, max_length=63, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$"
     )
-    access_token: str = Field(min_length=1, max_length=8192)
+    access_token: str = Field(default="", max_length=8192)
     refresh_token: str | None = Field(default=None, max_length=8192)
     expires_at: datetime | None = None
     scopes: list[str] = Field(default_factory=list, max_length=50)
@@ -139,6 +139,47 @@ class OAuthStart(BaseModel):
 
 class OAuthStarted(BaseModel):
     authorize_url: str
+
+
+class McpServerCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    slug: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
+    url: str = Field(min_length=12, max_length=500)
+    auth_type: Literal["none", "token", "oauth"]
+
+
+class McpServerToolRead(BaseModel):
+    id: str
+    remote_name: str
+    name: str
+    description: str
+    risk: str
+    risk_source: str
+    status: str
+    definition_sha256: str
+
+
+class McpServerRead(BaseModel):
+    id: str
+    plugin_id: str
+    slug: str
+    name: str
+    url: str
+    host: str
+    auth_type: Literal["none", "token", "oauth"]
+    status: Literal["active", "disabled"]
+    created_at: datetime
+    tools_refreshed_at: datetime | None = None
+    tools: list[McpServerToolRead]
+
+
+class McpServerUpdate(BaseModel):
+    status: Literal["active", "disabled"]
+
+
+class McpServerToolUpdate(BaseModel):
+    status: Literal["enabled", "disabled"] | None = None
+    risk: Literal["read", "write", "destructive", "external-send"] | None = None
 
 
 class SyncJobCreate(BaseModel):

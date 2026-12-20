@@ -82,6 +82,11 @@
       ]
     },
     {
+      "id": "proxy",
+      "name": "API proxy",
+      "scopes": []
+    },
+    {
       "id": "gmail-drafts",
       "name": "Gmail drafts",
       "scopes": [
@@ -110,6 +115,25 @@
       ]
     }
   ],
+  "proxy": {
+    "hosts": [
+      "gmail.googleapis.com",
+      "www.googleapis.com",
+      "docs.googleapis.com",
+      "sheets.googleapis.com",
+      "people.googleapis.com",
+      "tasks.googleapis.com"
+    ],
+    "read_methods": [
+      "GET"
+    ],
+    "write_methods": [
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
   "tools": [
     {
       "name": "GOOGLE_GMAIL_SYNC",

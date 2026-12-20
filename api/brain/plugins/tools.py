@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import HTTPException
 from jsonschema import Draft202012Validator, FormatChecker
@@ -21,14 +21,14 @@ from ..credentials import api_credential_is_active
 from ..models import ApiCredential, new_id
 from ..schemas import SourceCreate
 from ..services import create_source_with_proposals
-from . import builders, egress, vault
-from .manifest import ToolSpec
+from . import builders, egress, mcp_client, vault
+from .manifest import PluginManifest, ToolSpec
 from .models import PluginConnection, ToolCall, ToolGrant
 from .registry import (
     ToolUnavailable,
     enabled_services,
-    get_manifest,
-    load_manifests,
+    manifest_catalog,
+    manifest_for,
     plugin_row,
     resolve_tool,
 )
@@ -37,6 +37,10 @@ from .runtime import connection_owner, oauth_refresher, payload_digest
 
 class ToolArgumentError(ValueError):
     """An argument cannot be safely used by a tool."""
+
+
+class ToolDefinitionChanged(ToolArgumentError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -52,7 +56,9 @@ def _canonical(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def render(spec: ToolSpec, args: dict) -> RenderedRequest:
+def validate_arguments(spec: ToolSpec, args: dict) -> dict:
+    if not isinstance(args, dict):
+        raise ToolArgumentError("arguments: must be an object")
     errors = list(
         Draft202012Validator(spec.input_schema, format_checker=FormatChecker()).iter_errors(args)
     )
@@ -73,6 +79,11 @@ def render(spec: ToolSpec, args: dict) -> RenderedRequest:
             "format": "does not match the required format",
         }.get(error.validator, "does not satisfy a schema constraint")
         raise ToolArgumentError(f"{path}: {message}")
+    return args
+
+
+def render(spec: ToolSpec, args: dict) -> RenderedRequest:
+    validate_arguments(spec, args)
     request = spec.request
     if spec.handler != "http.request" or request is None:
         raise ToolArgumentError("tool does not declare an HTTP request")
@@ -104,6 +115,96 @@ def render(spec: ToolSpec, args: dict) -> RenderedRequest:
         if isinstance(body, dict):
             content_type = "application/json"
     return RenderedRequest(request.method, url, params, body, content_type)
+
+
+def proxy_request(spec: ToolSpec, manifest: PluginManifest, args: dict) -> dict:
+    validate_arguments(spec, args)
+    proxy = manifest.proxy
+    if proxy is None or spec.handler != "http.proxy":
+        raise ToolArgumentError("tool does not declare a proxy")
+    method = str(args.get("method", "")).upper()
+    allowed_methods = proxy.read_methods if spec.risk == "read" else proxy.write_methods
+    if method not in allowed_methods:
+        raise ToolArgumentError("method is not allowed for this tool")
+    url = args.get("url")
+    if not isinstance(url, str) or len(url) > 2000:
+        raise ToolArgumentError("url: must be a short https URL")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.hostname not in proxy.hosts
+        or parsed.netloc != parsed.hostname
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ToolArgumentError("url: host or URL form is not allowed")
+    query = args.get("query") or {}
+    if (
+        not isinstance(query, dict)
+        or len(query) > 30
+        or any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in query.items()
+        )
+    ):
+        raise ToolArgumentError("query: must contain at most 30 string parameters")
+    body = args.get("json")
+    if body is not None and not isinstance(body, dict):
+        raise ToolArgumentError("json: must be an object or null")
+    if method == "GET" and body is not None:
+        raise ToolArgumentError("GET requests cannot include a JSON body")
+    return {
+        "method": method,
+        "url": url,
+        "query": dict(sorted(query.items())),
+        "json": body,
+    }
+
+
+def _stage_values(spec: ToolSpec, manifest: PluginManifest, payload: dict) -> tuple[dict, str]:
+    if spec.handler == "http.request":
+        rendered = render(spec, payload)
+        return payload, request_digest(rendered)
+    if spec.handler == "mcp.call_tool":
+        arguments = validate_arguments(spec, payload)
+        request = _mcp_stage_request(spec, manifest, arguments)
+    elif spec.handler == "http.proxy":
+        request = proxy_request(spec, manifest, payload)
+    else:
+        raise ToolArgumentError("tool cannot be staged")
+    return request, hashlib.sha256(_canonical(request)).hexdigest()
+
+
+def _mcp_stage_request(spec: ToolSpec, manifest: PluginManifest, arguments: dict) -> dict:
+    return {
+        "server_id": manifest.mcp_server_id,
+        "url": manifest.mcp_url,
+        "remote_name": spec.remote_name,
+        "arguments": arguments,
+        "definition_sha256": spec.definition_sha256,
+    }
+
+
+def approval_values(spec: ToolSpec, manifest: PluginManifest, payload: dict) -> tuple[dict, str]:
+    if spec.handler == "http.request":
+        return payload, request_digest(render(spec, payload))
+    if spec.handler == "mcp.call_tool":
+        if (
+            not isinstance(payload, dict)
+            or payload.get("server_id") != manifest.mcp_server_id
+            or payload.get("url") != manifest.mcp_url
+            or payload.get("remote_name") != spec.remote_name
+            or payload.get("definition_sha256") != spec.definition_sha256
+            or not isinstance(payload.get("arguments"), dict)
+        ):
+            raise ToolDefinitionChanged("tool definition changed since staging")
+        arguments = validate_arguments(spec, payload["arguments"])
+        request = _mcp_stage_request(spec, manifest, arguments)
+        return arguments, hashlib.sha256(_canonical(request)).hexdigest()
+    if spec.handler == "http.proxy":
+        request = proxy_request(spec, manifest, payload)
+        return request, hashlib.sha256(_canonical(request)).hexdigest()
+    raise ToolArgumentError("tool cannot be approved here")
 
 
 def request_digest(rendered: RenderedRequest) -> str:
@@ -173,6 +274,64 @@ def _send(rendered: RenderedRequest, token: str, hosts: tuple[str, ...]) -> egre
     return egress.send(rendered.method, rendered.url, **kwargs)
 
 
+def _proxy_send(request: dict, token: str | None, manifest: PluginManifest) -> egress.RawResponse:
+    if manifest.proxy is None:
+        raise egress.EgressRefused("host_not_allowed")
+    url = request["url"]
+    if request["query"]:
+        url += "?" + urlencode(request["query"])
+    body = request["json"]
+    return egress.send_raw(
+        request["method"],
+        url,
+        token=token,
+        allowed_hosts=manifest.proxy.hosts,
+        headers={"Content-Type": "application/json"} if body is not None else None,
+        content=_canonical(body) if body is not None else None,
+    )
+
+
+def _proxy_result(response: egress.RawResponse) -> tuple[Any, bool]:
+    try:
+        data = json.loads(response.body) if response.body else None
+    except (ValueError, UnicodeDecodeError):
+        data = {"text": response.body.decode("utf-8", errors="replace")[:20_000]}
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode()) > 100_000:
+        return {"preview": encoded[:100_000]}, True
+    return data, False
+
+
+def _record_failure(
+    db: Session,
+    access: WorkspaceAccess,
+    spec: ToolSpec,
+    manifest: PluginManifest,
+    connection: PluginConnection,
+    args: dict,
+    *,
+    status: str,
+    started: float,
+    error: str,
+    http_status: int | None = None,
+) -> None:
+    db.add(
+        _call_row(
+            access,
+            plugin_id=manifest.id,
+            tool_name=spec.name,
+            risk=spec.risk,
+            connection_id=connection.id,
+            args=args,
+            status=status,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            http_status=http_status,
+            error=error,
+        )
+    )
+    db.commit()
+
+
 def _connection_is_usable(
     db: Session, access: WorkspaceAccess, connection: PluginConnection, tool_name: str
 ) -> bool:
@@ -222,12 +381,12 @@ def _tool_item(
     *,
     include_schema: bool,
 ) -> dict | None:
-    manifest = get_manifest(manifest_id)
+    manifest = manifest_for(db, access.workspace_id, manifest_id)
     if manifest is None:
         return None
     service = manifest.service(spec.service)
     if (
-        spec.handler != "http.request"
+        spec.handler not in {"http.request", "mcp.call_tool", "http.proxy"}
         or service is None
         or spec.service not in enabled_services(plugin_row(db, access.workspace_id, manifest_id))
     ):
@@ -267,12 +426,15 @@ def list_available_tools(
 ) -> list[dict]:
     terms = query.casefold().split()
     matched: list[tuple[tuple[int, int, str], dict]] = []
-    for manifest in load_manifests().values():
+    for manifest in manifest_catalog(db, access.workspace_id).values():
         if plugin and manifest.id.casefold() != plugin.casefold():
             continue
         services = {service.id: service for service in manifest.services}
         for spec in manifest.tools:
-            if spec.handler != "http.request" or spec.service not in services:
+            if (
+                spec.handler not in {"http.request", "mcp.call_tool", "http.proxy"}
+                or spec.service not in services
+            ):
                 continue
             item = _tool_item(db, access, manifest.id, spec, include_schema=False)
             if item is None:
@@ -331,11 +493,11 @@ def create_tool_grants(
         or not api_credential_is_active(db, credential_id)
     ):
         raise HTTPException(404, "credential_not_found")
-    manifest = get_manifest(connection.plugin_id)
+    manifest = manifest_for(db, access.workspace_id, connection.plugin_id)
     specs = {spec.name: spec for spec in manifest.tools} if manifest else {}
     for tool_name in dict.fromkeys(tool_names):
         spec = specs.get(tool_name)
-        if spec is None or spec.handler != "http.request":
+        if spec is None or spec.handler not in {"http.request", "mcp.call_tool", "http.proxy"}:
             raise HTTPException(422, f"unknown_tool:{tool_name}")
 
     grants: list[ToolGrant] = []
@@ -395,7 +557,7 @@ def stage_http_action(
         except ToolUnavailable as exc:
             raise HTTPException(409, exc.code) from None
     spec, manifest = resolved.spec, resolved.manifest
-    if spec.handler != "http.request" or spec.risk == "read":
+    if spec.handler not in {"http.request", "mcp.call_tool", "http.proxy"} or spec.risk == "read":
         raise HTTPException(400, "read_tools_are_not_staged")
     if not connection_id:
         raise HTTPException(422, "connection_id_required")
@@ -403,7 +565,7 @@ def stage_http_action(
     if not granted_scopes(connection, spec, manifest):
         raise HTTPException(409, "scope_not_granted")
     try:
-        rendered = render(spec, payload)
+        stored_payload, rendered_digest = _stage_values(spec, manifest, payload)
     except ToolArgumentError as exc:
         raise HTTPException(422, str(exc)) from None
     kind, actor = actor_ref(access)
@@ -413,11 +575,11 @@ def stage_http_action(
         tool_name=tool_name,
         plugin_id=manifest.id,
         risk=spec.risk,
-        payload_sha256=payload_digest(payload),
+        payload_sha256=payload_digest(stored_payload),
         connection_id=connection.id,
-        request_sha256=request_digest(rendered),
+        request_sha256=rendered_digest,
         account_alias=connection.alias,
-        payload_json=json.dumps(payload, sort_keys=True),
+        payload_json=json.dumps(stored_payload, ensure_ascii=False, sort_keys=True),
         status="PENDING",
         created_by_kind=kind,
         created_by_id=actor,
@@ -441,7 +603,7 @@ def run_read(
     except ToolUnavailable as exc:
         raise HTTPException(409, exc.code) from None
     spec, manifest = resolved.spec, resolved.manifest
-    if spec.handler != "http.request" or spec.risk != "read":
+    if spec.handler not in {"http.request", "mcp.call_tool", "http.proxy"} or spec.risk != "read":
         raise HTTPException(409, "stage_required")
     connection = usable_connection(db, access, manifest.id, connection_id, tool_name)
     service = manifest.service(spec.service)
@@ -450,77 +612,119 @@ def run_read(
     ):
         raise HTTPException(409, "scope_not_granted")
     try:
-        rendered = render(spec, args)
+        rendered = render(spec, args) if spec.handler == "http.request" else None
+        proxy = proxy_request(spec, manifest, args) if spec.handler == "http.proxy" else None
+        if spec.handler == "mcp.call_tool":
+            validate_arguments(spec, args)
     except ToolArgumentError as exc:
         raise HTTPException(422, str(exc)) from None
     if capture:
         require_scope(access, "sources:write")
-    try:
-        token = vault.access_token(db, connection, refresher=oauth_refresher(manifest))
-    except vault.CredentialUnavailable as exc:
-        raise HTTPException(409, str(exc)) from None
+    token = None
+    if manifest.mcp_auth_type != "none":
+        try:
+            token = vault.access_token(db, connection, refresher=oauth_refresher(manifest))
+        except vault.CredentialUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
 
     started = time.monotonic()
     try:
-        response = _send(rendered, token, manifest.hosts)
+        if spec.handler == "http.request":
+            response = _send(rendered, token or "", manifest.hosts)
+            http_status = response.status_code
+            if http_status >= 300:
+                data = None
+                truncated = False
+            else:
+                data = builders.RESULTS[spec.request.result](response.json_or_none or {})
+                truncated = len(json.dumps(data, ensure_ascii=False)) > 100_000
+                if truncated:
+                    data = {"preview": json.dumps(data, ensure_ascii=False)[:100_000]}
+        elif spec.handler == "mcp.call_tool":
+            data = mcp_client.call_tool(
+                manifest.mcp_url,
+                token=token,
+                allowed_hosts=manifest.hosts,
+                name=spec.remote_name,
+                arguments=args,
+            )
+            http_status = None
+            truncated = False
+        else:
+            response = _proxy_send(proxy, token, manifest)
+            http_status = response.status_code
+            data, truncated = _proxy_result(response)
     except egress.EgressFailed as exc:
-        db.add(
-            _call_row(
-                access,
-                plugin_id=manifest.id,
-                tool_name=tool_name,
-                risk=spec.risk,
-                connection_id=connection.id,
-                args=args,
-                status="error",
-                duration_ms=int((time.monotonic() - started) * 1000),
-                error=exc.code,
-            )
+        _record_failure(
+            db,
+            access,
+            spec,
+            manifest,
+            connection,
+            args,
+            status="error",
+            started=started,
+            error=exc.code,
         )
-        db.commit()
         raise HTTPException(502, exc.code) from None
-    except (egress.EgressUnknown, egress.EgressRefused) as exc:
-        code = exc.code
-        db.add(
-            _call_row(
-                access,
-                plugin_id=manifest.id,
-                tool_name=tool_name,
-                risk=spec.risk,
-                connection_id=connection.id,
-                args=args,
-                status="unknown" if isinstance(exc, egress.EgressUnknown) else "error",
-                duration_ms=int((time.monotonic() - started) * 1000),
-                error=code,
-            )
+    except egress.EgressUnknown as exc:
+        _record_failure(
+            db,
+            access,
+            spec,
+            manifest,
+            connection,
+            args,
+            status="unknown",
+            started=started,
+            error=exc.code,
         )
-        db.commit()
-        raise HTTPException(502, code) from None
+        raise HTTPException(502, exc.code) from None
+    except egress.EgressRefused as exc:
+        _record_failure(
+            db,
+            access,
+            spec,
+            manifest,
+            connection,
+            args,
+            status="error",
+            started=started,
+            error=exc.code,
+        )
+        raise HTTPException(502, exc.code) from None
+    except mcp_client.McpError as exc:
+        status = "error" if exc.code == "unauthorized" else "provider_error"
+        _record_failure(
+            db,
+            access,
+            spec,
+            manifest,
+            connection,
+            args,
+            status=status,
+            started=started,
+            error=exc.code,
+            http_status=exc.status_code,
+        )
+        raise HTTPException(409 if exc.code == "unauthorized" else 502, exc.code) from None
 
     duration = int((time.monotonic() - started) * 1000)
-    if response.status_code >= 400 or 300 <= response.status_code < 400:
-        db.add(
-            _call_row(
-                access,
-                plugin_id=manifest.id,
-                tool_name=tool_name,
-                risk=spec.risk,
-                connection_id=connection.id,
-                args=args,
-                status="error",
-                duration_ms=duration,
-                http_status=response.status_code,
-                error=f"provider_error:{response.status_code}",
-            )
+    provider_error = spec.handler == "mcp.call_tool" and bool(data.get("isError"))
+    if spec.handler != "mcp.call_tool" and http_status >= 300:
+        _record_failure(
+            db,
+            access,
+            spec,
+            manifest,
+            connection,
+            args,
+            status="error",
+            started=started,
+            error=f"provider_error:{http_status}",
+            http_status=http_status,
         )
-        db.commit()
-        raise HTTPException(502, f"provider_error:{response.status_code}")
-
-    shaped = builders.RESULTS[spec.request.result](response.json_or_none or {})
-    serialized = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)
-    truncated = len(serialized) > 100_000
-    if truncated:
-        shaped = {"preview": serialized[:100_000]}
+        raise HTTPException(502, f"provider_error:{http_status}")
     db.add(
         _call_row(
             access,
@@ -529,13 +733,19 @@ def run_read(
             risk=spec.risk,
             connection_id=connection.id,
             args=args,
-            status="ok",
+            status="provider_error" if provider_error else "ok",
             duration_ms=duration,
-            http_status=response.status_code,
+            http_status=http_status,
+            error="provider_error" if provider_error else "",
         )
     )
+    shaped = data
+    serialized = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(serialized.encode()) > 100_000:
+        shaped = {"preview": serialized[:100_000]}
+        truncated = True
     source_id = None
-    if capture:
+    if capture and not provider_error:
         content = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)[:100_000]
         if len(content) < 20:
             content += " " * (20 - len(content))

@@ -143,10 +143,21 @@ them.
 | Event triage → sync result | Event-handler failure loses already-landed sources | Sync completion is committed before isolated event dispatch | `api/tests/test_triggers.py::test_sync_event_failure_does_not_lose_sources_or_job` |
 | Webhook secret → storage and console | A database read or listing recovers a signing secret | Secrets are workspace-bound AES-GCM ciphertext and are returned only at creation | `api/tests/test_triggers.py::test_webhook_secret_is_encrypted_and_shown_once` |
 
+## Boundaries remote MCP plugins add
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Admin URL import → remote endpoint | SSRF reaches loopback, metadata, or private services | HTTPS only, public-IP DNS checks, exact declared hosts, no redirects; DNS rebinding between check and connection remains a residual risk | `api/tests/test_mcp_plugins.py::test_egress_refuses_private_or_special_address_results`, `api/tests/test_mcp_plugins.py::test_egress_refuses_http_and_does_not_follow_redirects` |
+| Remote tool definition → agent runtime | Tool poisoning or a provider rug-pull changes behavior | New tools are pending review; changed hashes stop execution until re-enabled; only enabled definitions are discoverable | `api/tests/test_mcp_plugins.py::test_refresh_review_state_workspace_isolation_and_untrusted_read` |
+| Staged MCP write → approval | A definition changes after an owner reviews a request | Approval re-resolves the workspace-scoped tool and requires the same definition hash, otherwise returning `tool_changed_since_staging` | `api/tests/test_mcp_plugins.py::test_changed_mcp_definition_cannot_pass_staged_approval` |
+| Remote result → agent context | Prompt injection or large payloads are treated as trusted instructions | Results are labelled untrusted; each text item is capped at 20,000 characters, image/audio bytes are omitted, and the serialized result is capped at 100 KB | `api/tests/test_mcp_plugins.py::test_mcp_tool_result_is_trimmed_and_media_is_omitted` |
+| MCP OAuth → provider connection | Token is exposed or sent to a different resource | Public PKCE client with S256; tokens stay in the workspace/user/connection-bound vault; authorization, token and refresh requests include the MCP server’s RFC 8707 resource | `api/tests/test_mcp_plugins.py::test_oauth_requests_use_pkce_resource_and_vault` |
+| Optional proxy → provider host | Arbitrary hosts, methods, or unapproved writes are reached | Only opted-in static manifests synthesize a separate off-by-default service; hosts/methods are allowlisted, requests are bounded, custom headers are unavailable, and writes are staged | `api/tests/test_mcp_plugins.py::test_proxy_is_off_by_default_and_enforces_hosts_methods` |
+
 ## Known gaps
 
 - Isolation is enforced in the application, not by PostgreSQL row-level security.
 - Source text and the database are not encrypted at rest; the host operator can read them.
 - The vault key lives in the server environment; anyone with host access and the key can decrypt stored provider tokens. Rotating the key makes existing connections unreadable until they are saved again.
 - Prompt injection is contained by span checks and the approval gate, not detected. No test yet feeds a source written to steer a model.
-- URL import has no SSRF protection because no endpoint fetches a caller-supplied URL. One must be added before such an endpoint exists.
+- DNS rebinding can occur in the window between public-address validation and the HTTP client's connection lookup. Egress validates on every request and disables redirects, but a resolver/connector that pins the validated address is needed to close that residual window.

@@ -24,6 +24,8 @@ HANDLERS: dict[str, frozenset[str]] = {
     "bridge.call_tool": frozenset({"write", "destructive", "external-send"}),
     "sync.pull": frozenset({"read"}),
     "http.request": frozenset(RISKS),
+    "http.proxy": frozenset({"read", "write"}),
+    "mcp.call_tool": frozenset(RISKS),
 }
 
 _SLUG = r"^[a-z0-9][a-z0-9-]{0,31}$"
@@ -61,6 +63,20 @@ class AuthSpec(_Strict):
         return self
 
 
+class ProxySpec(_Strict):
+    hosts: tuple[str, ...] = Field(min_length=1)
+    read_methods: tuple[Literal["GET"], ...] = Field(default=("GET",), min_length=1)
+    write_methods: tuple[Literal["POST", "PUT", "PATCH", "DELETE"], ...] = Field(
+        default=(
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+        ),
+        min_length=1,
+    )
+
+
 class RequestSpec(_Strict):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     url: str
@@ -77,9 +93,18 @@ class ToolSpec(_Strict):
     description: str = Field(min_length=1, max_length=300)
     risk: Risk
     service: str = Field(pattern=_SLUG)
-    handler: Literal["connector.fetch_document", "bridge.call_tool", "sync.pull", "http.request"]
+    handler: Literal[
+        "connector.fetch_document",
+        "bridge.call_tool",
+        "sync.pull",
+        "http.request",
+        "http.proxy",
+        "mcp.call_tool",
+    ]
     input_schema: dict = Field(default_factory=dict)
     request: RequestSpec | None = None
+    remote_name: str = ""
+    definition_sha256: str = ""
 
     @model_validator(mode="after")
     def _handler_matches_risk(self) -> ToolSpec:
@@ -100,6 +125,12 @@ class PluginManifest(_Strict):
     hosts: tuple[str, ...] = ()
     services: tuple[ServiceSpec, ...] = Field(min_length=1)
     tools: tuple[ToolSpec, ...] = ()
+    proxy: ProxySpec | None = None
+    mcp_url: str = ""
+    mcp_server_id: str = ""
+    mcp_auth_type: str = ""
+    mcp_client_id: str = ""
+    mcp_oauth_metadata: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> PluginManifest:
@@ -120,8 +151,25 @@ class PluginManifest(_Strict):
                 raise ValueError(f"{tool.name}: bridge tools need bridge auth")
             if tool.handler == "http.request":
                 self._validate_request(tool)
+            elif tool.handler == "http.proxy":
+                if self.proxy is None or tool.service != "proxy" or tool.request is not None:
+                    raise ValueError(f"{tool.name}: proxy tools need proxy configuration")
+                try:
+                    Draft202012Validator.check_schema(tool.input_schema)
+                except SchemaError:
+                    raise ValueError(f"{tool.name}: invalid input schema") from None
+            elif tool.handler == "mcp.call_tool":
+                if not self.id.startswith("mcp-") or not self.mcp_url or tool.request is not None:
+                    raise ValueError(f"{tool.name}: remote MCP tools need an MCP server")
             elif tool.request is not None:
                 raise ValueError(f"{tool.name}: only http.request tools may declare a request")
+        if self.proxy is not None:
+            if "proxy" not in service_ids:
+                raise ValueError(f"{self.id}: proxy configuration needs a proxy service")
+            if len(set(self.proxy.hosts)) != len(self.proxy.hosts):
+                raise ValueError(f"{self.id}: duplicate proxy host")
+            if any(host not in self.hosts for host in self.proxy.hosts):
+                raise ValueError(f"{self.id}: proxy hosts must be a subset of declared hosts")
         return self
 
     def _validate_request(self, tool: ToolSpec) -> None:
@@ -205,3 +253,52 @@ class PluginManifest(_Strict):
     @property
     def ingest_tool(self) -> ToolSpec | None:
         return next((t for t in self.tools if t.handler == "connector.fetch_document"), None)
+
+
+def with_proxy_tools(manifest: PluginManifest) -> PluginManifest:
+    if manifest.proxy is None:
+        return manifest
+    prefix = re.sub(r"[^A-Z0-9_]", "_", manifest.id.upper())
+
+    def schema(methods: tuple[str, ...]) -> dict:
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "method": {"type": "string", "enum": list(methods)},
+                "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "pattern": "^https://",
+                    "maxLength": 2000,
+                },
+                "query": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "maxProperties": 30,
+                },
+                "json": {"type": ["object", "null"]},
+            },
+            "required": ["method", "url"],
+        }
+
+    tools = (
+        *manifest.tools,
+        ToolSpec(
+            name=f"{prefix}_PROXY_READ",
+            description=f"Read a declared {manifest.name} API path through this connection.",
+            risk="read",
+            service="proxy",
+            handler="http.proxy",
+            input_schema=schema(manifest.proxy.read_methods),
+        ),
+        ToolSpec(
+            name=f"{prefix}_PROXY_WRITE",
+            description=f"Stage a write to a declared {manifest.name} API path for approval.",
+            risk="write",
+            service="proxy",
+            handler="http.proxy",
+            input_schema=schema(manifest.proxy.write_methods),
+        ),
+    )
+    return manifest.model_copy(update={"tools": tools})

@@ -55,8 +55,14 @@ from .plugins.models import (
     ToolGrant,
     WatchChannel,
 )
-from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
-from .plugins.runtime import connection_owner, oauth_client, owned_connection
+from .plugins.registry import (
+    enabled_services,
+    manifest_catalog,
+    manifest_for,
+    plugin_row,
+    set_state,
+)
+from .plugins.runtime import connection_owner, oauth_client_for, owned_connection
 from .plugins_schemas import (
     ConnectionSave,
     OAuthStart,
@@ -91,8 +97,8 @@ def _resolve_access(
     return resolve_request_access(db, x_brain_token, x_brain_session, x_brain_workspace)
 
 
-def _manifest_or_404(plugin_id: str) -> PluginManifest:
-    manifest = get_manifest(plugin_id)
+def _manifest_or_404(db: Session, workspace_id: str, plugin_id: str) -> PluginManifest:
+    manifest = manifest_for(db, workspace_id, plugin_id)
     if manifest is None:
         raise HTTPException(404, "Plugin not found")
     return manifest
@@ -106,11 +112,11 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
         name=manifest.name,
         version=manifest.version,
         description=manifest.description,
-        auth_type=manifest.auth.type,
+        auth_type=manifest.mcp_auth_type or manifest.auth.type,
         enabled=bool(row and row.enabled),
         can_ingest=manifest.ingest_tool is not None,
         can_sync=any(t.handler == "sync.pull" for t in manifest.tools),
-        oauth_ready=manifest.auth.type == "oauth2" and oauth_client(manifest.id) is not None,
+        oauth_ready=manifest.auth.type == "oauth2" and oauth_client_for(manifest) is not None,
         gmail_push_ready=manifest.id == "google"
         and bool(
             settings.google_pubsub_topic
@@ -129,7 +135,8 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
                 service=t.service,
                 handler=t.handler,
                 input_schema=t.input_schema,
-                runnable=t.handler == "http.request" and t.risk == "read",
+                runnable=t.handler in {"http.request", "mcp.call_tool", "http.proxy"}
+                and t.risk == "read",
             )
             for t in manifest.tools
         ],
@@ -317,7 +324,10 @@ def list_plugins(
         row.plugin_id: row
         for row in db.scalars(select(Plugin).where(Plugin.workspace_id == access.workspace_id))
     }
-    return [_plugin_read(m, rows.get(m.id)) for m in load_manifests().values()]
+    return [
+        _plugin_read(manifest, rows.get(manifest.id))
+        for manifest in manifest_catalog(db, access.workspace_id).values()
+    ]
 
 
 @router.patch("/plugins/{plugin_id}", response_model=PluginRead)
@@ -330,7 +340,7 @@ def update_plugin(
     require_scope(access, "admin")
     if not access.can_administer:
         raise HTTPException(403, "Only an owner or admin can change plugins")
-    manifest = _manifest_or_404(plugin_id)
+    manifest = _manifest_or_404(db, access.workspace_id, plugin_id)
     try:
         row = set_state(
             db,
@@ -384,7 +394,7 @@ def list_plugin_connections(
     db: Session = Depends(get_db),
 ) -> list[PluginConnectionRead]:
     require_scope(access, "connectors:read")
-    _manifest_or_404(plugin_id)
+    _manifest_or_404(db, access.workspace_id, plugin_id)
     rows = db.scalars(_owned(db, access, plugin_id).order_by(PluginConnection.alias)).all()
     return [_connection_read(db, row) for row in rows]
 
@@ -399,12 +409,19 @@ def save_plugin_connection(
     db: Session = Depends(get_db),
 ) -> PluginConnectionRead:
     require_scope(access, "connectors:manage")
-    manifest = _manifest_or_404(plugin_id)
+    manifest = _manifest_or_404(db, access.workspace_id, plugin_id)
     if manifest.auth.type == "bridge":
         raise HTTPException(400, "connect_through_bridge")
+    if manifest.mcp_auth_type == "oauth":
+        raise HTTPException(400, "connect_through_oauth")
+    no_auth = manifest.mcp_auth_type == "none"
+    if no_auth and (body.access_token or body.refresh_token):
+        raise HTTPException(422, "no_auth_plugin_does_not_accept_tokens")
+    if not no_auth and not body.access_token:
+        raise HTTPException(422, "access_token_required")
     if not enabled_services(plugin_row(db, access.workspace_id, plugin_id)):
         raise HTTPException(409, "plugin_not_enabled")
-    if not vault.is_configured():
+    if not no_auth and not vault.is_configured():
         raise HTTPException(503, "vault_not_configured")
     now = datetime.now(UTC)
     row = db.scalar(_owned(db, access, plugin_id).where(PluginConnection.alias == body.alias))
@@ -420,18 +437,21 @@ def save_plugin_connection(
         db.add(row)
         db.flush()
     row.status = "active"
-    row.scopes = json.dumps(body.scopes)
+    row.scopes = json.dumps([] if manifest.mcp_auth_type else body.scopes)
     row.account_label = body.account_label
     row.updated_at = now
-    vault.store(
-        db,
-        row,
-        vault.TokenBundle(
-            access_token=body.access_token,
-            refresh_token=body.refresh_token or "",
-            expires_at=body.expires_at,
-        ),
-    )
+    if no_auth:
+        vault.forget(db, row)
+    else:
+        vault.store(
+            db,
+            row,
+            vault.TokenBundle(
+                access_token=body.access_token,
+                refresh_token=body.refresh_token or "",
+                expires_at=body.expires_at,
+            ),
+        )
     audit(
         db,
         access.workspace_id,
@@ -493,7 +513,7 @@ def start_plugin_oauth(
     db: Session = Depends(get_db),
 ) -> OAuthStarted:
     require_scope(access, "connectors:manage")
-    manifest = _manifest_or_404(plugin_id)
+    manifest = _manifest_or_404(db, access.workspace_id, plugin_id)
     try:
         url = oauth.start(db, access, manifest, body.alias)
     except oauth.OAuthError as exc:
@@ -598,7 +618,7 @@ def create_sync_job(
         raise HTTPException(404, "Connection not found")
     if connection.status != "active":
         raise HTTPException(409, "connection_not_active")
-    manifest = _manifest_or_404(connection.plugin_id)
+    manifest = _manifest_or_404(db, access.workspace_id, connection.plugin_id)
     service = manifest.service(body.service)
     if service is None or manifest.sync_tool(body.service) is None:
         raise HTTPException(422, "This service does not sync")

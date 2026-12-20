@@ -24,11 +24,11 @@ from ..access import WorkspaceAccess
 from ..config import get_settings
 from ..models import new_id
 from ..services import audit
-from . import vault
+from . import egress, vault
 from .manifest import PluginManifest
 from .models import OAuthState, PluginConnection
-from .registry import enabled_services, get_manifest, plugin_row
-from .runtime import REFRESH_TIMEOUT, connection_owner, oauth_client
+from .registry import enabled_services, manifest_for, plugin_row
+from .runtime import REFRESH_TIMEOUT, connection_owner, oauth_client_for
 
 STATE_TTL = timedelta(minutes=10)
 
@@ -57,13 +57,15 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
     """Remember who asked and return the provider's consent URL."""
     if manifest.auth.type != "oauth2":
         raise OAuthError("not_an_oauth_plugin")
-    client = oauth_client(manifest.id)
+    client = oauth_client_for(manifest)
     if client is None:
         raise OAuthError("oauth_client_not_configured")
     if not vault.is_configured():
         raise OAuthError("vault_not_configured")
+    if not enabled_services(plugin_row(db, access.workspace_id, manifest.id)):
+        raise OAuthError("plugin_not_enabled")
     scopes = requested_scopes(db, access.workspace_id, manifest)
-    if not scopes:
+    if not scopes and not manifest.mcp_url:
         raise OAuthError("plugin_not_enabled")
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
@@ -88,18 +90,50 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
         "response_type": "code",
         "client_id": client["client_id"],
         "redirect_uri": redirect_uri(manifest.id),
-        "scope": " ".join(scopes),
         "state": state,
         "code_challenge": challenge.decode().rstrip("="),
         "code_challenge_method": "S256",
     }
-    return f"{manifest.auth.authorize_url}?{urlencode(params)}"
+    if scopes:
+        params["scope"] = " ".join(scopes)
+    if manifest.mcp_url:
+        params["resource"] = str(manifest.mcp_oauth_metadata.get("resource") or manifest.mcp_url)
+    separator = "&" if "?" in manifest.auth.authorize_url else "?"
+    return f"{manifest.auth.authorize_url}{separator}{urlencode(params)}"
 
 
-def _post_token(url: str, data: dict[str, str]) -> dict:
+def _post_token(manifest: PluginManifest, data: dict[str, str]) -> dict:
     """Single token-endpoint chokepoint (mocked in tests). Never logs the response."""
+    if manifest.mcp_url:
+        data = {
+            **data,
+            "resource": str(manifest.mcp_oauth_metadata.get("resource") or manifest.mcp_url),
+        }
+        try:
+            response = egress.send_raw(
+                "POST",
+                manifest.auth.token_url,
+                token=None,
+                allowed_hosts=manifest.hosts,
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                content=urlencode(data).encode(),
+            )
+        except (egress.EgressFailed, egress.EgressUnknown, egress.EgressRefused) as exc:
+            raise OAuthError("token_exchange_failed") from exc
+        if response.status_code >= 400:
+            raise OAuthError("token_exchange_rejected")
+        try:
+            body = json.loads(response.body)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise OAuthError("token_exchange_rejected") from exc
+        if not isinstance(body, dict) or not body.get("access_token"):
+            raise OAuthError("token_exchange_rejected")
+        return body
     try:
-        response = httpx.post(url, data=data, timeout=REFRESH_TIMEOUT)
+        response = httpx.post(manifest.auth.token_url, data=data, timeout=REFRESH_TIMEOUT)
     except httpx.HTTPError as exc:
         raise OAuthError("token_exchange_failed") from exc
     if response.status_code >= 400:
@@ -135,8 +169,8 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
     db.commit()
     if pending["expires_at"] <= datetime.now(UTC):
         raise OAuthError("state_expired")
-    manifest = get_manifest(plugin_id)
-    client = oauth_client(plugin_id)
+    manifest = manifest_for(db, pending["workspace_id"], plugin_id)
+    client = oauth_client_for(manifest) if manifest is not None else None
     if manifest is None or client is None:
         raise OAuthError("oauth_client_not_configured")
     if not enabled_services(plugin_row(db, pending["workspace_id"], plugin_id)):
@@ -144,7 +178,7 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
     if not code:
         raise OAuthError("missing_code")
     body = _post_token(
-        manifest.auth.token_url,
+        manifest,
         {
             "grant_type": "authorization_code",
             "code": code,
