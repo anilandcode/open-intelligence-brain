@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -36,6 +37,8 @@ class PluginRead(BaseModel):
     can_sync: bool = False
     # An OAuth plugin whose client id and secret are configured on the server.
     oauth_ready: bool = False
+    # Gmail push is available only when all server-side Pub/Sub settings exist.
+    gmail_push_ready: bool = False
     services: list[PluginServiceRead]
     tools: list[PluginToolRead]
 
@@ -70,6 +73,11 @@ class PluginConnectionRead(BaseModel):
     updated_at: datetime
 
 
+class PushStatusRead(BaseModel):
+    status: str
+    expires_at: datetime
+
+
 class SyncJobRead(BaseModel):
     id: str
     connection_id: str
@@ -83,6 +91,44 @@ class SyncJobRead(BaseModel):
     next_run_at: datetime | None = None
     last_error: str = ""
     created_at: datetime
+    push: PushStatusRead | None = None
+
+
+class WatchChannelRead(BaseModel):
+    id: str
+    sync_job_id: str
+    connection_id: str
+    service: str
+    status: str
+    expires_at: datetime
+    error: str
+    last_notified_at: datetime | None = None
+    created_at: datetime
+
+
+class WebhookCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    channel: str = Field(
+        min_length=9,
+        max_length=48,
+        pattern=r"^webhook:[a-z0-9-]{1,40}$",
+    )
+    format: Literal["brain", "github"]
+
+
+class WebhookRead(BaseModel):
+    id: str
+    name: str
+    channel: str
+    format: Literal["brain", "github"]
+    status: str
+    last_event_at: datetime | None = None
+    created_at: datetime
+
+
+class WebhookCreated(WebhookRead):
+    url: str
+    secret: str
 
 
 class OAuthStart(BaseModel):

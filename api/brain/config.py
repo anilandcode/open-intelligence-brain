@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     # the service URL so Cursor/Claude can complete OAuth redirects.
     public_base_url: str = "http://127.0.0.1:8000"
 
+    # Gmail push is disabled unless the operator configures a Pub/Sub topic and
+    # the authenticated push subscription's audience and service account.
+    google_pubsub_topic: str = ""
+    google_pubsub_audience: str = ""
+    google_pubsub_service_account: str = ""
+
     # When false, Streamable HTTP MCP + OAuth routes are not mounted. Stdio MCP
     # and the legacy /api/v1/mcp adapter stay available either way.
     mcp_hosted: bool = True

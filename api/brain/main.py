@@ -245,6 +245,7 @@ from .services import (
 )
 from .studio_api import router as studio_router
 from .transcripts import normalize_transcript
+from .triggers_api import router as triggers_router
 from .unanswered import build_today, list_unanswered, record_answer
 
 # Imported at module level on purpose: UsageEvent must be registered on Base
@@ -425,6 +426,7 @@ app.include_router(studio_router)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(plugins_router)
+app.include_router(triggers_router)
 app.include_router(mem0_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must

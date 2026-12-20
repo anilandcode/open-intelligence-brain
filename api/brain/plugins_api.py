@@ -12,6 +12,9 @@ Routes:
     POST   /api/v1/sync-jobs                                sync one service through a connection
     POST   /api/v1/sync-jobs/{id}/run                       queue a job to run on the next sweep
     DELETE /api/v1/sync-jobs/{id}                           stop syncing (sources stay)
+    POST   /api/v1/sync-jobs/{id}/push                      enable Google push notifications
+    DELETE /api/v1/sync-jobs/{id}/push                      stop Google push notifications
+    GET    /api/v1/triggers                                 the caller's provider watches
     POST   /api/v1/tools/{tool_name}/run                    run a declared read tool
     GET    /api/v1/tool-calls                               the caller's tool-call log
 
@@ -41,8 +44,17 @@ from .database import get_db
 from .models import ApiCredential, new_id
 from .plugins import oauth, vault
 from .plugins import tools as tool_runtime
+from .plugins import triggers as push_triggers
 from .plugins.manifest import PluginManifest
-from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob, ToolCall, ToolGrant
+from .plugins.models import (
+    Plugin,
+    PluginConnection,
+    SyncedItem,
+    SyncJob,
+    ToolCall,
+    ToolGrant,
+    WatchChannel,
+)
 from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
 from .plugins.runtime import connection_owner, oauth_client, owned_connection
 from .plugins_schemas import (
@@ -54,6 +66,7 @@ from .plugins_schemas import (
     PluginServiceRead,
     PluginToolRead,
     PluginUpdate,
+    PushStatusRead,
     SyncJobCreate,
     SyncJobRead,
     ToolCallRead,
@@ -87,6 +100,7 @@ def _manifest_or_404(plugin_id: str) -> PluginManifest:
 
 def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
     on = enabled_services(row)
+    settings = get_settings()
     return PluginRead(
         id=manifest.id,
         name=manifest.name,
@@ -97,6 +111,12 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
         can_ingest=manifest.ingest_tool is not None,
         can_sync=any(t.handler == "sync.pull" for t in manifest.tools),
         oauth_ready=manifest.auth.type == "oauth2" and oauth_client(manifest.id) is not None,
+        gmail_push_ready=manifest.id == "google"
+        and bool(
+            settings.google_pubsub_topic
+            and settings.google_pubsub_audience
+            and settings.google_pubsub_service_account
+        ),
         services=[
             PluginServiceRead(id=s.id, name=s.name, scopes=list(s.scopes), enabled=s.id in on)
             for s in manifest.services
@@ -322,6 +342,19 @@ def update_plugin(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    enabled = enabled_services(row)
+    channels = db.scalars(
+        select(WatchChannel)
+        .join(SyncJob, SyncJob.id == WatchChannel.sync_job_id)
+        .where(
+            SyncJob.workspace_id == access.workspace_id,
+            SyncJob.plugin_id == manifest.id,
+            WatchChannel.status.in_(("active", "error")),
+        )
+    ).all()
+    for channel in channels:
+        if channel.service not in enabled:
+            push_triggers.stop_watch(db, channel)
     audit(
         db,
         access.workspace_id,
@@ -424,6 +457,14 @@ def revoke_plugin_connection(
     row = db.scalar(_owned(db, access, plugin_id).where(PluginConnection.id == connection_id))
     if row is None:
         raise HTTPException(404, "Connection not found")
+    channels = db.scalars(
+        select(WatchChannel).where(
+            WatchChannel.connection_id == row.id,
+            WatchChannel.status.in_(("active", "error")),
+        )
+    ).all()
+    for channel in channels:
+        push_triggers.stop_watch(db, channel)
     vault.forget(db, row)
     for job in db.scalars(select(SyncJob).where(SyncJob.connection_id == row.id)):
         job.status = "paused"
@@ -490,8 +531,21 @@ def plugin_oauth_callback(
     return _console("connected")
 
 
-def _job_read(row: SyncJob) -> SyncJobRead:
-    return SyncJobRead.model_validate(row, from_attributes=True)
+def _job_read(db: Session, row: SyncJob) -> SyncJobRead:
+    result = SyncJobRead.model_validate(row, from_attributes=True)
+    channel = db.scalar(
+        select(WatchChannel)
+        .where(
+            WatchChannel.sync_job_id == row.id,
+            WatchChannel.status.in_(("active", "error")),
+        )
+        .order_by(WatchChannel.created_at.desc())
+    )
+    if channel is None:
+        return result
+    return result.model_copy(
+        update={"push": PushStatusRead(status=channel.status, expires_at=channel.expires_at)}
+    )
 
 
 def _owned_job(db: Session, access: WorkspaceAccess, job_id: str) -> SyncJob:
@@ -520,7 +574,7 @@ def list_sync_jobs(
         )
         .order_by(SyncJob.created_at.desc())
     ).all()
-    return [_job_read(row) for row in rows]
+    return [_job_read(db, row) for row in rows]
 
 
 @router.post("/sync-jobs", response_model=SyncJobRead, status_code=201)
@@ -586,7 +640,7 @@ def create_sync_job(
     )
     db.commit()
     db.refresh(row)
-    return _job_read(row)
+    return _job_read(db, row)
 
 
 @router.post("/sync-jobs/{job_id}/run", response_model=SyncJobRead)
@@ -603,7 +657,45 @@ def run_sync_job(
         row.next_run_at = datetime.now(UTC)
         db.commit()
         db.refresh(row)
-    return _job_read(row)
+    return _job_read(db, row)
+
+
+@router.post("/sync-jobs/{job_id}/push", response_model=SyncJobRead)
+def start_sync_job_push(
+    job_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> SyncJobRead:
+    require_scope(access, "connectors:manage")
+    row = _owned_job(db, access, job_id)
+    try:
+        push_triggers.start_watch(db, row)
+    except push_triggers.TriggerError as exc:
+        db.rollback()
+        raise HTTPException(409, exc.code) from None
+    db.commit()
+    db.refresh(row)
+    return _job_read(db, row)
+
+
+@router.delete("/sync-jobs/{job_id}/push", status_code=204)
+def stop_sync_job_push(
+    job_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> Response:
+    require_scope(access, "connectors:manage")
+    row = _owned_job(db, access, job_id)
+    channels = db.scalars(
+        select(WatchChannel).where(
+            WatchChannel.sync_job_id == row.id,
+            WatchChannel.status.in_(("active", "error")),
+        )
+    ).all()
+    for channel in channels:
+        push_triggers.stop_watch(db, channel)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.delete("/sync-jobs/{job_id}", status_code=204)
@@ -614,6 +706,14 @@ def delete_sync_job(
 ) -> Response:
     require_scope(access, "connectors:manage")
     row = _owned_job(db, access, job_id)
+    channels = db.scalars(
+        select(WatchChannel).where(
+            WatchChannel.sync_job_id == row.id,
+            WatchChannel.status.in_(("active", "error")),
+        )
+    ).all()
+    for channel in channels:
+        push_triggers.stop_watch(db, channel)
     db.execute(delete(SyncedItem).where(SyncedItem.sync_job_id == row.id))
     db.delete(row)
     audit(

@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import type { ChannelPolicy, OperationsData, RunDetail, SyncJob } from "./api";
+import type { ChannelPolicy, OperationsData, RunDetail, SyncJob, WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -225,7 +225,16 @@ export function createDemoClient(): BrainClient {
     runSyncJob: async (): Promise<SyncJob> => {
       throw new Error("Sample data cannot sync a real account.");
     },
+    startSyncJobPush: async (): Promise<SyncJob> => {
+      throw new Error("Sample data cannot configure provider push notifications.");
+    },
+    stopSyncJobPush: async () => undefined,
     deleteSyncJob: async () => undefined,
+    webhooks: async (): Promise<WebhookTrigger[]> => [],
+    createWebhook: async () => {
+      throw new Error("Sample data cannot create a live webhook.");
+    },
+    deleteWebhook: async () => undefined,
     stagedActions: async () => [
       {
         id: "sample-action-1",

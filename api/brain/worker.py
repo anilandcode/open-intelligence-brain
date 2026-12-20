@@ -308,6 +308,24 @@ class Worker:
         except Exception as exc:
             db.rollback()
             logger.error("Sync sweep failed: %s", exc, exc_info=True)
+        try:
+            from .plugins.triggers import renew_due
+
+            renewed = renew_due(db)
+            if renewed:
+                logger.info("Renewed %d provider watch channel(s)", renewed)
+        except Exception as exc:
+            db.rollback()
+            logger.error("Provider watch renewal sweep failed: %s", exc, exc_info=True)
+        try:
+            from .plugins.triggers import prune_deliveries
+
+            pruned = prune_deliveries()
+            if pruned:
+                logger.info("Pruned %d expired webhook delivery records", pruned)
+        except Exception as exc:
+            db.rollback()
+            logger.error("Webhook delivery cleanup failed: %s", exc, exc_info=True)
 
 
 def main() -> None:

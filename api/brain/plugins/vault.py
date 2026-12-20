@@ -113,6 +113,33 @@ def _open(connection: PluginConnection, entry: VaultEntry) -> TokenBundle:
     )
 
 
+def seal_secret(secret: str, *, record_id: str, workspace_id: str) -> tuple[str, str]:
+    """Encrypt a standalone secret with workspace-bound associated data."""
+    _, cipher = _cipher()
+    nonce = os.urandom(12)
+    associated = f"{record_id}|{workspace_id}".encode()
+    ciphertext = cipher.encrypt(nonce, secret.encode(), associated)
+    return (
+        base64.urlsafe_b64encode(ciphertext).decode(),
+        base64.urlsafe_b64encode(nonce).decode(),
+    )
+
+
+def open_secret(ciphertext: str, nonce: str, *, record_id: str, workspace_id: str) -> str:
+    """Decrypt a standalone secret only in its original workspace and record."""
+    _, cipher = _cipher()
+    associated = f"{record_id}|{workspace_id}".encode()
+    try:
+        plain = cipher.decrypt(
+            base64.urlsafe_b64decode(nonce),
+            base64.urlsafe_b64decode(ciphertext),
+            associated,
+        )
+    except (InvalidTag, ValueError) as exc:
+        raise CredentialUnavailable("secret_unreadable") from exc
+    return plain.decode()
+
+
 def store(db: Session, connection: PluginConnection, bundle: TokenBundle) -> None:
     """Seal and save a connection's tokens, replacing any earlier ones."""
     key_id, ciphertext = _seal(connection, bundle)

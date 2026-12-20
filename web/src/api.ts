@@ -575,6 +575,8 @@ export type Plugin = {
   can_sync?: boolean;
   // An OAuth plugin whose client is configured on the server.
   oauth_ready?: boolean;
+  // Gmail push needs server-side Pub/Sub topic and subscription settings.
+  gmail_push_ready?: boolean;
   services: PluginService[];
   tools: PluginTool[];
 };
@@ -607,7 +609,20 @@ export type SyncJob = {
   next_run_at: string | null;
   last_error: string;
   created_at: string;
+  push?: { status: string; expires_at: string } | null;
 };
+
+export type WebhookFormat = "brain" | "github";
+export type WebhookTrigger = {
+  id: string;
+  name: string;
+  channel: string;
+  format: WebhookFormat;
+  status: string;
+  last_event_at: string | null;
+  created_at: string;
+};
+export type CreatedWebhook = WebhookTrigger & { url: string; secret: string };
 
 export type StagedAction = {
   id: string;
@@ -904,7 +919,16 @@ export const api = {
   createSyncJob: (payload: { connection_id: string; service: string }) =>
     request<SyncJob>("/api/v1/sync-jobs", { method: "POST", body: JSON.stringify(payload) }),
   runSyncJob: (id: string) => request<SyncJob>(`/api/v1/sync-jobs/${id}/run`, { method: "POST" }),
+  startSyncJobPush: (id: string) =>
+    request<SyncJob>(`/api/v1/sync-jobs/${id}/push`, { method: "POST" }),
+  stopSyncJobPush: (id: string) =>
+    request<void>(`/api/v1/sync-jobs/${id}/push`, { method: "DELETE" }),
   deleteSyncJob: (id: string) => request<void>(`/api/v1/sync-jobs/${id}`, { method: "DELETE" }),
+  webhooks: () => request<WebhookTrigger[]>("/api/v1/webhooks"),
+  createWebhook: (payload: { name: string; channel: string; format: WebhookFormat }) =>
+    request<CreatedWebhook>("/api/v1/webhooks", { method: "POST", body: JSON.stringify(payload) }),
+  deleteWebhook: (id: string) =>
+    request<void>(`/api/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rejectStagedAction: (id: string) =>
     request<StagedAction>(`/api/v1/staged-actions/${id}/reject`, { method: "POST" }),
   graph: (includeSuperseded: boolean = false) =>

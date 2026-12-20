@@ -9,13 +9,16 @@ was switched off pauses without calling the provider.
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
+from ..access import WorkspaceAccess
 from ..connectors import ConnectorError
-from ..models import Source, new_id
+from ..models import Source, Workspace, new_id
 from ..schemas import SourceCreate
 from ..services import add_source_version, audit, create_source_with_proposals
 from . import google
@@ -30,6 +33,14 @@ MAX_CHARS = 100_000
 CLAIM_BATCH = 5
 
 PULLERS = {"google": google.pull}
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LandedItem:
+    is_new: bool
+    source_id: str
+    title: str
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -78,17 +89,17 @@ def _finish(db: Session, job: SyncJob, status: str, now: datetime, error: str = 
     db.commit()
 
 
-def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> bool:
+def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> LandedItem | None:
     content = (doc.content or "").strip()[:MAX_CHARS]
     if len(content) < 20:
-        return False
+        return None
     item = db.scalar(
         select(SyncedItem).where(
             SyncedItem.sync_job_id == job.id, SyncedItem.external_id == doc.external_id
         )
     )
     if item is not None and item.modified == doc.modified:
-        return False
+        return None
     if item is not None:
         source = db.get(Source, item.source_id)
         item.modified = doc.modified
@@ -96,7 +107,7 @@ def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> bo
         if source is None or source.workspace_id != job.workspace_id:
             # A reviewer deleted it; do not bring it back.
             db.commit()
-            return False
+            return None
         try:
             add_source_version(
                 db,
@@ -107,9 +118,10 @@ def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> bo
             )
         except ValueError:
             db.commit()
-            return False
+            return None
         db.commit()
-        return True
+        title = (doc.title or source.title or "").strip()[:240]
+        return LandedItem(is_new=False, source_id=source.id, title=title)
     title = (doc.title or "").strip()[:240]
     if len(title) < 3:
         title = f"{job.plugin_id.title()} {job.service} item"
@@ -130,7 +142,64 @@ def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> bo
         )
     )
     db.commit()
-    return True
+    return LandedItem(is_new=True, source_id=source.id, title=title)
+
+
+def _emit_provider_events(db: Session, job: SyncJob, items: list[LandedItem]) -> None:
+    from ..turns import handle_event
+
+    workspace = db.get(Workspace, job.workspace_id)
+    if workspace is None:
+        logger.warning("Cannot triage synced items for missing workspace on job %s", job.id)
+        return
+    access = WorkspaceAccess(
+        workspace=workspace,
+        principal="system",
+        role="member",
+        actor_kind="system",
+        scopes=frozenset(),
+    )
+    channel = f"{job.plugin_id}:{job.service}"
+    announced = items[:10]
+    for item in announced:
+        prefix = "New" if item.is_new else "Updated"
+        text = f"{prefix} {job.service} item: {item.title}"[:240]
+        try:
+            handle_event(
+                db,
+                access,
+                channel=channel,
+                text=text,
+                author="",
+                external_id=item.source_id,
+                addressed=False,
+                is_bot=False,
+                provider=True,
+            )
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "Provider event triage failed for sync job %s and source %s",
+                job.id,
+                item.source_id,
+            )
+    remaining = len(items) - len(announced)
+    if remaining:
+        try:
+            handle_event(
+                db,
+                access,
+                channel=channel,
+                text=f"{remaining} more {channel} items",
+                author="",
+                external_id=job.id,
+                addressed=False,
+                is_bot=False,
+                provider=True,
+            )
+        except Exception:
+            db.rollback()
+            logger.exception("Provider event summary failed for sync job %s", job.id)
 
 
 def run_job(db: Session, job_id: str, worker_id: str, now: datetime | None = None) -> int:
@@ -169,25 +238,27 @@ def run_job(db: Session, job_id: str, worker_id: str, now: datetime | None = Non
         _finish(db, db.get(SyncJob, job_id), "error", now, str(exc))
         return 0
     job = db.get(SyncJob, job_id)
-    landed = 0
+    landed_items = []
     for doc in result.docs:
-        if landed >= google.MAX_ITEMS:
+        if len(landed_items) >= google.MAX_ITEMS:
             break
-        if _land(db, job, doc, now):
-            landed += 1
+        landed = _land(db, job, doc, now)
+        if landed is not None:
+            landed_items.append(landed)
     job = db.get(SyncJob, job_id)
     job.cursor = result.cursor
-    job.items_synced = (job.items_synced or 0) + landed
+    job.items_synced = (job.items_synced or 0) + len(landed_items)
     audit(
         db,
         job.workspace_id,
         "sync.ran",
         "sync_job",
         job.id,
-        f"{job.plugin_id} {job.service}: {landed} new or changed",
+        f"{job.plugin_id} {job.service}: {len(landed_items)} new or changed",
     )
     _finish(db, job, "idle", now)
-    return landed
+    _emit_provider_events(db, job, landed_items)
+    return len(landed_items)
 
 
 def run_due(db: Session, worker_id: str, now: datetime | None = None) -> int:

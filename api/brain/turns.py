@@ -307,6 +307,7 @@ def handle_event(
     author: str = "",
     addressed: bool = False,
     is_bot: bool = False,
+    provider: bool = False,
     external_id: str = "",
     raw_output: str | None = None,
     evidence_strength: float = 0.0,
@@ -318,11 +319,18 @@ def handle_event(
     it is only answerable if it was written down.
     """
     policy = policy_for(db, access, channel)
-    kind = classify_event(text=text, channel=channel, addressed=addressed, is_bot=is_bot)
+    kind = classify_event(
+        text=text,
+        channel=channel,
+        addressed=addressed,
+        is_bot=is_bot,
+        provider=provider,
+    )
     decision = decide_event(
         kind=kind,
         text=text,
         policy=policy,
+        provider=provider,
         raw_output=raw_output,
         evidence_strength=evidence_strength,
     )

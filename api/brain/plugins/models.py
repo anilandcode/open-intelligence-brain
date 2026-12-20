@@ -120,6 +120,61 @@ class SyncJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class WatchChannel(Base):
+    """A provider push channel that only schedules a normal governed sync."""
+
+    __tablename__ = "watch_channels"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    connection_id: Mapped[str] = mapped_column(String(64), index=True)
+    sync_job_id: Mapped[str] = mapped_column(String(32), index=True)
+    service: Mapped[str] = mapped_column(String(40))
+    channel_id: Mapped[str] = mapped_column(String(64), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), default="")
+    resource_id: Mapped[str] = mapped_column(String(255), default="")
+    page_token: Mapped[str] = mapped_column(Text, default="")
+    watch_email: Mapped[str] = mapped_column(String(320), default="")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    error: Mapped[str] = mapped_column(String(80), default="")
+    last_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class WebhookTrigger(Base):
+    """An owner-managed webhook with an encrypted, one-time-shown secret."""
+
+    __tablename__ = "webhook_triggers"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    channel: Mapped[str] = mapped_column(String(48))
+    secret_ciphertext: Mapped[str] = mapped_column(Text)
+    secret_nonce: Mapped[str] = mapped_column(String(32))
+    format: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class WebhookDelivery(Base):
+    """A webhook delivery accepted once for a trigger."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (UniqueConstraint("trigger_id", "delivery_id", name="uq_webhook_delivery"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trigger_id: Mapped[str] = mapped_column(ForeignKey("webhook_triggers.id"), index=True)
+    delivery_id: Mapped[str] = mapped_column(String(120))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class SyncedItem(Base):
     """One provider item a sync job brought in, the source it became, and its change marker.
 

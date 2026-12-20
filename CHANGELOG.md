@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Provider triggers**: Optional Google Calendar/Drive watches and Gmail Pub/Sub notifications only queue existing governed sync jobs; landed items emit title-only provider events subject to channel policy. Signed Brain/GitHub webhooks use encrypted one-time secrets and delivery deduplication. Push is opt-in and polling remains the fallback; see `docs/google-push-setup.md`.
 - **Per-key provider tool access**: Owners grant individual API credentials specific tools on their provider connections. REST and hosted MCP discovery show only usable grants; reads require `tools:run`, writes require `reviews:write` and only stage for approval by the connection owner. Grant and credential revocation take effect immediately, and the console lists and revokes grants.
 - **Google tool runtime**: Google read tools run through declared-host HTTPS egress and return explicitly untrusted results; optional capture creates private sources for proposal review. Separate Gmail draft/send, Calendar event and Docs creation services stage writes for approval by the provider-connection owner. A minimal tool-call log records names and hashes rather than argument values.
 - **Answer baseline**: A 154-question set over a fictional company (`python -m brain.question_set`) loads its facts through the sources and approval endpoints in strict local mode and scores retrieval and answers through `answer_eval`. The baseline in `docs/eval/baseline.md` is 104/154 passed, recall@8 0.846, MRR 0.758 and 26 false answers. A test fails if any of these regress.
