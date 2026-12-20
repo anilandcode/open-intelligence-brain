@@ -2,7 +2,7 @@
   "id": "google",
   "name": "Google",
   "version": "1.0.0",
-  "description": "Sync Gmail, Drive, Calendar, Docs, Sheets, Slides, Contacts and Tasks into the review queue. Read-only; each service is switched on separately.",
+  "description": "Reads sync into review. Write services are separate switches, and their actions wait for approval.",
   "auth": {
     "type": "oauth2",
     "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -13,6 +13,14 @@
       "include_granted_scopes": "true"
     }
   },
+  "hosts": [
+    "gmail.googleapis.com",
+    "www.googleapis.com",
+    "docs.googleapis.com",
+    "sheets.googleapis.com",
+    "people.googleapis.com",
+    "tasks.googleapis.com"
+  ],
   "services": [
     {
       "id": "gmail",
@@ -72,6 +80,34 @@
       "scopes": [
         "https://www.googleapis.com/auth/tasks.readonly"
       ]
+    },
+    {
+      "id": "gmail-drafts",
+      "name": "Gmail drafts",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.compose"
+      ]
+    },
+    {
+      "id": "gmail-send",
+      "name": "Gmail send",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.send"
+      ]
+    },
+    {
+      "id": "calendar-events",
+      "name": "Calendar events",
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.events"
+      ]
+    },
+    {
+      "id": "docs-create",
+      "name": "Create Docs",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.file"
+      ]
     }
   ],
   "tools": [
@@ -130,7 +166,294 @@
       "risk": "read",
       "service": "tasks",
       "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_GMAIL_SEARCH",
+      "description": "Search Gmail messages.",
+      "risk": "read",
+      "service": "gmail",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 500},
+          "max_results": {"type": "integer", "minimum": 1, "maximum": 25}
+        },
+        "required": ["query", "max_results"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "query": {"q": "query", "maxResults": "max_results"}
+      }
+    },
+    {
+      "name": "GOOGLE_GMAIL_GET_MESSAGE",
+      "description": "Read one Gmail message.",
+      "risk": "read",
+      "service": "gmail",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}
+        },
+        "required": ["id"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}",
+        "fixed_query": {"format": "full"},
+        "result": "gmail.message"
+      }
+    },
+    {
+      "name": "GOOGLE_CALENDAR_LIST_EVENTS",
+      "description": "List events from the primary calendar.",
+      "risk": "read",
+      "service": "calendar",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "time_min": {"type": "string", "format": "date-time"},
+          "time_max": {"type": "string", "format": "date-time"},
+          "query": {"type": "string", "maxLength": 500},
+          "max_results": {"type": "integer", "minimum": 1, "maximum": 50}
+        },
+        "required": ["time_min", "time_max"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "query": {
+          "timeMin": "time_min",
+          "timeMax": "time_max",
+          "q": "query",
+          "maxResults": "max_results"
+        },
+        "fixed_query": {"singleEvents": "true", "orderBy": "startTime"}
+      }
+    },
+    {
+      "name": "GOOGLE_DRIVE_SEARCH",
+      "description": "Search Google Drive files.",
+      "risk": "read",
+      "service": "drive",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 500},
+          "page_size": {"type": "integer", "minimum": 1, "maximum": 50}
+        },
+        "required": ["query", "page_size"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "query": {"q": "query", "pageSize": "page_size"},
+        "fixed_query": {"fields": "files(id,name,mimeType,modifiedTime,webViewLink)"}
+      }
+    },
+    {
+      "name": "GOOGLE_DOCS_GET_TEXT",
+      "description": "Read the text of a Google Doc.",
+      "risk": "read",
+      "service": "docs",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "document_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{10,128}$"}
+        },
+        "required": ["document_id"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://docs.googleapis.com/v1/documents/{document_id}",
+        "result": "docs.text"
+      }
+    },
+    {
+      "name": "GOOGLE_SHEETS_GET_VALUES",
+      "description": "Read values from a Google Sheets range.",
+      "risk": "read",
+      "service": "sheets",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "spreadsheet_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{10,128}$"},
+          "range": {"type": "string", "minLength": 1, "maxLength": 100}
+        },
+        "required": ["spreadsheet_id", "range"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{range}"
+      }
+    },
+    {
+      "name": "GOOGLE_CONTACTS_SEARCH",
+      "description": "Search Google contacts.",
+      "risk": "read",
+      "service": "contacts",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 200},
+          "page_size": {"type": "integer", "minimum": 1, "maximum": 30}
+        },
+        "required": ["query", "page_size"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://people.googleapis.com/v1/people:searchContacts",
+        "query": {"query": "query", "pageSize": "page_size"},
+        "fixed_query": {"readMask": "names,emailAddresses,phoneNumbers"}
+      }
+    },
+    {
+      "name": "GOOGLE_TASKS_LIST",
+      "description": "List tasks in the default task list.",
+      "risk": "read",
+      "service": "tasks",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "show_completed": {"type": "boolean"}
+        },
+        "required": ["show_completed"]
+      },
+      "request": {
+        "method": "GET",
+        "url": "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks",
+        "query": {"showCompleted": "show_completed"},
+        "fixed_query": {"maxResults": "100"}
+      }
+    },
+    {
+      "name": "GOOGLE_GMAIL_CREATE_DRAFT",
+      "description": "Create a Gmail draft after approval.",
+      "risk": "write",
+      "service": "gmail-drafts",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {"type": "string", "pattern": "^[^\\s@<>,;:\"]+@[^\\s@<>,;:\"]+$"}
+          },
+          "subject": {"type": "string", "maxLength": 200},
+          "body": {"type": "string", "maxLength": 50000},
+          "thread_id": {"type": "string", "maxLength": 128}
+        },
+        "required": ["to", "subject", "body"]
+      },
+      "request": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
+        "body": "builder",
+        "builder": "gmail.draft"
+      }
+    },
+    {
+      "name": "GOOGLE_GMAIL_SEND_EMAIL",
+      "description": "Send an email after approval.",
+      "risk": "external-send",
+      "service": "gmail-send",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {"type": "string", "pattern": "^[^\\s@<>,;:\"]+@[^\\s@<>,;:\"]+$"}
+          },
+          "subject": {"type": "string", "maxLength": 200},
+          "body": {"type": "string", "maxLength": 50000},
+          "thread_id": {"type": "string", "maxLength": 128}
+        },
+        "required": ["to", "subject", "body"]
+      },
+      "request": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "body": "builder",
+        "builder": "gmail.message"
+      }
+    },
+    {
+      "name": "GOOGLE_CALENDAR_CREATE_EVENT",
+      "description": "Create a calendar event after approval.",
+      "risk": "external-send",
+      "service": "calendar-events",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "summary": {"type": "string", "minLength": 1, "maxLength": 500},
+          "description": {"type": "string", "maxLength": 10000},
+          "start": {"type": "string", "format": "date-time"},
+          "end": {"type": "string", "format": "date-time"},
+          "attendees": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {"type": "string", "pattern": "^[^\\s@<>,;:\"]+@[^\\s@<>,;:\"]+$"}
+          },
+          "location": {"type": "string", "maxLength": 500}
+        },
+        "required": ["summary", "start", "end"]
+      },
+      "request": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "fixed_query": {"sendUpdates": "all"},
+        "body": "builder",
+        "builder": "calendar.event"
+      }
+    },
+    {
+      "name": "GOOGLE_DOCS_CREATE",
+      "description": "Create a Google Doc after approval.",
+      "risk": "write",
+      "service": "docs-create",
+      "handler": "http.request",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200},
+          "content": {"type": "string", "maxLength": 200000}
+        },
+        "required": ["title", "content"]
+      },
+      "request": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files",
+        "fixed_query": {"uploadType": "multipart"},
+        "body": "builder",
+        "builder": "drive.doc"
+      }
     }
   ]
 }
-

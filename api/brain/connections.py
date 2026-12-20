@@ -28,6 +28,8 @@ class StagedAction(Base):
     risk: Mapped[str] = mapped_column(String(20), nullable=False, default="")
     # SHA-256 of the staged payload, so an approval can name exactly what it approves.
     payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    connection_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    request_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     account_alias: Mapped[str] = mapped_column(String(64), nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")

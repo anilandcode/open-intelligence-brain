@@ -119,10 +119,10 @@ def _connect(client, monkeypatch, services=("gmail",), headers=OWNER, body=None)
 
 
 class TestManifest:
-    def test_every_google_service_is_its_own_read_only_switch(self, client):
+    def test_google_read_and_write_services_are_separate_switches(self, client):
         manifest = load_manifests()["google"]
         services = {s.id: s.scopes for s in manifest.services}
-        assert set(services) == {
+        read_services = {
             "gmail",
             "drive",
             "calendar",
@@ -132,10 +132,29 @@ class TestManifest:
             "contacts",
             "tasks",
         }
-        for scopes in services.values():
+        assert set(services) == read_services | {
+            "gmail-drafts",
+            "gmail-send",
+            "calendar-events",
+            "docs-create",
+        }
+        for service in read_services:
+            scopes = services[service]
             assert scopes and all(s.endswith(".readonly") for s in scopes)
-        assert all(t.risk == "read" and t.handler == "sync.pull" for t in manifest.tools)
-        assert {t.service for t in manifest.tools} == set(services)
+        assert services["gmail-drafts"] == ("https://www.googleapis.com/auth/gmail.compose",)
+        assert services["gmail-send"] == ("https://www.googleapis.com/auth/gmail.send",)
+        assert services["calendar-events"] == ("https://www.googleapis.com/auth/calendar.events",)
+        assert services["docs-create"] == ("https://www.googleapis.com/auth/drive.file",)
+        assert all(
+            tool.risk == "read" and tool.handler == "sync.pull"
+            for tool in manifest.tools
+            if tool.name.endswith("_SYNC")
+        )
+        http_tools = [tool for tool in manifest.tools if tool.handler == "http.request"]
+        assert len(http_tools) == 12
+        assert len([tool for tool in http_tools if tool.risk == "read"]) == 8
+        assert len([tool for tool in http_tools if tool.risk != "read"]) == 4
+        assert {tool.service for tool in manifest.tools} == set(services)
         plugin = next(
             p for p in client.get("/api/v1/plugins", headers=OWNER).json() if p["id"] == "google"
         )

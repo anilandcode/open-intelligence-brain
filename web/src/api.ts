@@ -550,7 +550,15 @@ export type AppConfig = { redirect_uri: string };
 
 export type ToolRisk = "read" | "write" | "destructive" | "external-send";
 
-export type PluginTool = { name: string; description: string; risk: ToolRisk; service: string };
+export type PluginTool = {
+  name: string;
+  description: string;
+  risk: ToolRisk;
+  service: string;
+  handler: string;
+  input_schema: Record<string, unknown>;
+  runnable: boolean;
+};
 
 export type PluginService = { id: string; name: string; scopes: string[]; enabled: boolean };
 
@@ -606,6 +614,7 @@ export type StagedAction = {
   plugin_id?: string;
   risk?: ToolRisk | "";
   payload_sha256?: string;
+  connection_id?: string;
   account_alias: string;
   payload: Record<string, unknown>;
   status: string;
@@ -613,6 +622,28 @@ export type StagedAction = {
   error: string;
   created_at: string;
   decided_at: string | null;
+};
+
+export type ToolRunResult = {
+  tool: string;
+  untrusted: boolean;
+  data: Record<string, unknown>;
+  truncated: boolean;
+  source_id?: string | null;
+};
+
+export type ToolCall = {
+  id: string;
+  plugin_id: string;
+  tool_name: string;
+  risk: ToolRisk;
+  connection_id: string;
+  staged_action_id: string;
+  status: "ok" | "error" | "unknown";
+  http_status: number | null;
+  error: string;
+  duration_ms: number;
+  created_at: string;
 };
 
 export type McpConnection = {
@@ -822,10 +853,10 @@ export const api = {
       body: JSON.stringify({ session_uri: sessionUri }),
     }),
   stagedActions: () => request<StagedAction[]>("/api/v1/staged-actions"),
-  stageAction: (toolName: string, accountAlias: string, payload: Record<string, unknown>) =>
+  stageAction: (toolName: string, accountAlias: string, payload: Record<string, unknown>, connectionId?: string) =>
     request<StagedAction>("/api/v1/staged-actions", {
       method: "POST",
-      body: JSON.stringify({ tool_name: toolName, account_alias: accountAlias, payload }),
+      body: JSON.stringify({ tool_name: toolName, account_alias: accountAlias, connection_id: connectionId, payload }),
     }),
   approveStagedAction: (id: string, payloadSha256?: string) =>
     request<StagedAction>(`/api/v1/staged-actions/${id}/approve`, {
@@ -836,6 +867,12 @@ export const api = {
   updatePlugin: (pluginId: string, change: { enabled?: boolean; services?: string[] }) =>
     request<Plugin>(`/api/v1/plugins/${pluginId}`, { method: "PATCH", body: JSON.stringify(change) }),
   pluginConnections: (pluginId: string) => request<PluginConnection[]>(`/api/v1/plugins/${pluginId}/connections`),
+  runTool: (name: string, body: { connection_id: string; arguments: Record<string, unknown>; capture?: boolean }) =>
+    request<ToolRunResult>(`/api/v1/tools/${encodeURIComponent(name)}/run`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  toolCalls: () => request<ToolCall[]>("/api/v1/tool-calls"),
   savePluginConnection: (pluginId: string, payload: { alias: string; access_token: string; account_label?: string }) =>
     request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
   revokePluginConnection: (pluginId: string, connectionId: string) =>

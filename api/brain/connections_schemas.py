@@ -54,7 +54,8 @@ class VerifyRead(BaseModel):
 
 class StagedActionCreate(BaseModel):
     tool_name: str = Field(min_length=1, max_length=64)
-    account_alias: str = Field(min_length=1, max_length=63)
+    account_alias: str = Field(default="", max_length=63)
+    connection_id: str | None = Field(default=None, max_length=64)
     payload: dict = Field(default_factory=dict)
 
 
@@ -69,6 +70,7 @@ class StagedActionRead(BaseModel):
     plugin_id: str = ""
     risk: str = ""
     payload_sha256: str = ""
+    connection_id: str = ""
     account_alias: str
     payload: dict = Field(default_factory=dict)
     status: str

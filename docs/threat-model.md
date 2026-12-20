@@ -88,6 +88,26 @@ Google is one plugin with eight read-only services, each switched on separately.
 | Switch or revoke → worker | Syncing after the user turned a service off or revoked the account | The worker re-checks enablement and connection before calling Google and pauses the job | `api/tests/test_google_sync.py::test_switching_the_service_off_pauses_without_calling_google` |
 | Two workers → one job | Duplicate pulls and duplicate sources | Jobs are claimed with a compare-and-swap on status; a stale lease is reclaimed | `api/tests/test_google_sync.py::test_two_workers_cannot_claim_the_same_job` |
 
+## Boundaries Google tools add
+
+Declared HTTP tools use a single bounded egress client. Read results are
+untrusted; writes remain staged until the owner of the provider connection
+approves the exact request.
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Manifest → outbound host | A manifest directs credentials to an undeclared host | HTTPS requests require an exact declared-host match | `api/tests/test_plugin_tools.py::test_manifest_rejects_undeclared_hosts` |
+| Argument → URL path | A path argument changes the destination path | Placeholders are schema-bound and percent-encoded as one path segment | `api/tests/test_plugin_tools.py::test_path_placeholders_are_encoded` |
+| Provider → redirect | A provider redirects an authenticated request elsewhere | Redirects are disabled and returned as provider errors | `api/tests/test_plugin_tools.py::test_egress_refuses_undeclared_hosts_and_does_not_follow_redirects` |
+| Caller → provider connection | A caller reads through someone else's account | Reads require the caller's own active connection | `api/tests/test_plugin_tools.py::test_run_read_requires_caller_owned_connection` |
+| Staged write → approval | Another user approves a provider write | Only the connection owner may approve; external-send also needs an owner or admin | `api/tests/test_plugin_tools.py::test_connection_owner_must_approve_staged_google_writes` |
+| Approval → rendered request | A changed manifest alters the approved operation | Staging stores a deterministic request digest; approval re-renders and compares it | `api/tests/test_plugin_tools.py::test_approval_rejects_manifest_changed_request` |
+| Timed-out write → retry | A sent write is repeated after an unknown outcome | Unknown outcomes are final and require checking the provider before any manual retry | `api/tests/test_plugin_tools.py::test_unknown_write_outcome_is_never_retried` |
+| Mail arguments → headers | CR/LF injects an additional mail header | The RFC 5322 builder rejects CR/LF in recipients, subject and thread id | `api/tests/test_plugin_tools.py::test_gmail_builder_rejects_header_injection` |
+| Tool call → audit record | Private query or message content leaks into logs | Records contain argument names and hashes, never argument values or results | `api/tests/test_plugin_tools.py::test_read_tool_logs_only_argument_names_and_never_token` |
+| Provider result → Brain | Provider content is treated as trusted or becomes canonical | Results are labelled untrusted; capture creates a private source and proposals only | `api/tests/test_plugin_tools.py::test_capture_creates_review_source_without_knowledge` |
+| Egress response → API | A provider consumes unbounded memory or transport status is misclassified | Responses are capped at 5 MB; connection failures and unknown outcomes differ | `api/tests/test_plugin_tools.py::test_egress_limits_response_and_classifies_transport_errors` |
+
 ## Known gaps
 
 - Isolation is enforced in the application, not by PostgreSQL row-level security.

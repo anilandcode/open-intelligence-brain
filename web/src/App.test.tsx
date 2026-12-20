@@ -484,6 +484,133 @@ describe("App", () => {
     expect(JSON.parse(String(syncInit?.body))).toEqual({ connection_id: "con_g", service: "calendar" });
     go.mockRestore();
   });
+  it("runs a read tool from its schema-generated form and renders untrusted results", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Google tools.", auth_type: "oauth2",
+      enabled: true, can_ingest: false, can_sync: true, oauth_ready: true,
+      services: [{ id: "gmail", name: "Gmail", scopes: [], enabled: true }],
+      tools: [{
+        name: "GOOGLE_GMAIL_SEARCH", description: "Search Gmail.", risk: "read", service: "gmail",
+        handler: "http.request", runnable: true,
+        input_schema: {
+          type: "object", additionalProperties: false, required: ["query", "max_results"],
+          properties: {
+            query: { type: "string", maxLength: 500 },
+            max_results: { type: "integer", minimum: 1, maximum: 25 },
+          },
+        },
+      }],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/plugins/google/connections")) return mockJson([{
+        id: "con_google", plugin_id: "google", alias: "work", status: "active", scopes: [],
+        account_label: "", credential_state: "stored", expires_at: null,
+        created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z",
+      }]);
+      if (url.endsWith("/api/v1/sync-jobs") || url.endsWith("/api/v1/tool-calls")) return mockJson([]);
+      if (url.endsWith("/api/v1/tools/GOOGLE_GMAIL_SEARCH/run")) {
+        return mockJson({ tool: "GOOGLE_GMAIL_SEARCH", untrusted: true, data: { messages: [] }, truncated: false });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const heading = await screen.findByRole("heading", { name: "GOOGLE_GMAIL_SEARCH" });
+    const section = heading.closest("section")!;
+    await user.type(within(section).getByLabelText("query"), "launch");
+    await user.type(within(section).getByLabelText("max results"), "5");
+    await user.click(within(section).getByRole("button", { name: "Run" }));
+
+    await screen.findByText("Untrusted provider content");
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/tools/GOOGLE_GMAIL_SEARCH/run"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({
+      connection_id: "con_google",
+      arguments: { query: "launch", max_results: 5 },
+      capture: false,
+    });
+    expect(section).toHaveTextContent('"messages": []');
+  });
+  it("stages a Google write with the active connection id", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Google tools.", auth_type: "oauth2",
+      enabled: true, can_ingest: false, can_sync: true, oauth_ready: true,
+      services: [{ id: "gmail-drafts", name: "Gmail drafts", scopes: [], enabled: true }],
+      tools: [{
+        name: "GOOGLE_GMAIL_CREATE_DRAFT", description: "Create a draft.", risk: "write",
+        service: "gmail-drafts", handler: "http.request", runnable: false,
+        input_schema: {
+          type: "object", additionalProperties: false, required: ["to", "subject", "body"],
+          properties: {
+            to: { type: "array", items: { type: "string" }, minItems: 1 },
+            subject: { type: "string", maxLength: 200 },
+            body: { type: "string", maxLength: 50000 },
+          },
+        },
+      }],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/plugins/google/connections")) return mockJson([{
+        id: "con_google", plugin_id: "google", alias: "work", status: "active", scopes: [],
+        account_label: "", credential_state: "stored", expires_at: null,
+        created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z",
+      }]);
+      if (url.endsWith("/api/v1/sync-jobs") || url.endsWith("/api/v1/tool-calls")) return mockJson([]);
+      if (url.endsWith("/api/v1/staged-actions") && init?.method === "POST") {
+        return mockJson({ id: "sta_google", status: "PENDING" });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const heading = await screen.findByRole("heading", { name: "GOOGLE_GMAIL_CREATE_DRAFT" });
+    const section = heading.closest("section")!;
+    await user.type(within(section).getByLabelText("to"), "ana@example.com");
+    await user.type(within(section).getByLabelText("subject"), "Plan");
+    await user.type(within(section).getByLabelText("body"), "The plan is ready.");
+    await user.click(within(section).getByRole("button", { name: "Stage for approval" }));
+
+    expect(await screen.findByText("Staged for approval. Nothing was sent yet.")).toBeInTheDocument();
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/staged-actions") && init?.method === "POST",
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({
+      tool_name: "GOOGLE_GMAIL_CREATE_DRAFT",
+      account_alias: "work",
+      connection_id: "con_google",
+      payload: { to: ["ana@example.com"], subject: "Plan", body: "The plan is ready." },
+    });
+  });
+  it("warns that unknown Google write outcomes must be checked before retrying", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/staged-actions")) return mockJson([{
+        id: "sta_unknown", tool_name: "GOOGLE_GMAIL_SEND_EMAIL", plugin_id: "google",
+        risk: "external-send", payload_sha256: "a".repeat(64), connection_id: "con_google",
+        account_alias: "work", payload: { subject: "Plan" }, status: "UNKNOWN",
+        result_urn: "", error: "outcome_unknown", created_at: "2026-12-20T00:00:00Z",
+        decided_at: "2026-12-20T00:00:01Z",
+      }]);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connections");
+    render(<App />);
+
+    expect(await screen.findByText("Outcome unknown — check the provider before retrying")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
+  });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();
     render(<App />);

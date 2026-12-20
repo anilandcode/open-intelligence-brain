@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Google tool runtime**: Google read tools run through declared-host HTTPS egress and return explicitly untrusted results; optional capture creates private sources for proposal review. Separate Gmail draft/send, Calendar event and Docs creation services stage writes for approval by the provider-connection owner. A minimal tool-call log records names and hashes rather than argument values.
 - **Answer baseline**: A 154-question set over a fictional company (`python -m brain.question_set`) loads its facts through the sources and approval endpoints in strict local mode and scores retrieval and answers through `answer_eval`. The baseline in `docs/eval/baseline.md` is 104/154 passed, recall@8 0.846, MRR 0.758 and 26 false answers. A test fails if any of these regress.
 - **Plugin foundation**: Connectors and posting tools are now plugins described by JSON manifests (`api/brain/plugins/manifests`). Every plugin starts off; owners and admins switch each service on in Connectors. New `plugins`, `plugin_tools`, `connections`, `vault_entries` and `sync_jobs` tables; workspaces that already used a plugin keep it on.
 - **Token vault**: Saved provider connections keep their tokens encrypted with `BRAIN_VAULT_KEY`, keyed by workspace and user, refreshed on the server and never returned. Connectors ingest through a saved connection, or a one-time token that is never stored.

@@ -47,7 +47,9 @@ class EntityRefIn(BaseModel):
 
 class SourceCreate(BaseModel):
     title: str = Field(min_length=3, max_length=240)
-    kind: str = Field(default="note", pattern="^(note|research|interview|decision|transcript)$")
+    kind: str = Field(
+        default="note", pattern="^(note|research|interview|decision|transcript|document)$"
+    )
     sensitivity: str = Field(default="private", pattern="^(private|internal|public)$")
     content: str = Field(min_length=20, max_length=100_000)
 

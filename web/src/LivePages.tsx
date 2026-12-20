@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolRunResult, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2120,6 +2120,10 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [token, setToken] = useState("");
   const [oneTimeToken, setOneTimeToken] = useState("");
   const [jobs, setJobs] = useState<SyncJob[]>([]);
+  const [toolCalls, setToolCalls] = useState<ToolCall[]>([]);
+  const [toolValues, setToolValues] = useState<Record<string, Record<string, unknown>>>({});
+  const [toolResults, setToolResults] = useState<Record<string, ToolRunResult>>({});
+  const [captureResults, setCaptureResults] = useState<Record<string, boolean>>({});
   const [syncService, setSyncService] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -2132,6 +2136,11 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
       setJobs(on.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       setPlugins(rows);
       setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
+      try {
+        setToolCalls(await client.toolCalls());
+      } catch {
+        setToolCalls([]);
+      }
       setFailed(false);
     } catch {
       setFailed(true);
@@ -2158,6 +2167,53 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const syncable = current?.can_sync ? current.services.filter((service) => service.enabled) : [];
   const chosenService = syncable.find((service) => service.id === syncService) ?? syncable[0];
   const currentJobs = current ? jobs.filter((job) => job.plugin_id === current.id) : [];
+
+  function updateToolValue(toolName: string, key: string, value: unknown) {
+    setToolValues((previous) => ({
+      ...previous,
+      [toolName]: { ...previous[toolName], [key]: value },
+    }));
+  }
+
+  async function submitTool(
+    event: FormEvent<HTMLFormElement>,
+    tool: PluginTool,
+    connection: PluginConnection,
+  ) {
+    event.preventDefault();
+    const arguments_ = toolValues[tool.name] ?? {};
+    const args = Object.fromEntries(
+      Object.entries(arguments_).filter(([, value]) => value !== undefined && value !== ""),
+    );
+    const properties = (tool.input_schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    for (const [key, property] of Object.entries(properties)) {
+      if (property.type === "boolean" && !(key in args)) args[key] = false;
+    }
+    await run(async () => {
+      if (tool.risk === "read") {
+        const result = await client.runTool(tool.name, {
+          connection_id: connection.id,
+          arguments: args,
+          capture: captureResults[tool.name] ?? false,
+        });
+        setToolResults((previous) => ({ ...previous, [tool.name]: result }));
+        if (result.source_id) await onChanged();
+        try {
+          setToolCalls(await client.toolCalls());
+        } catch {
+          setToolCalls([]);
+        }
+      } else {
+        await client.stageAction(tool.name, connection.alias, args, connection.id);
+        onNotice("Staged for approval. Nothing was sent yet.");
+        try {
+          setToolCalls(await client.toolCalls());
+        } catch {
+          setToolCalls([]);
+        }
+      }
+    }, "The tool could not be run.");
+  }
 
   async function run(work: () => Promise<void>, fallback: string) {
     setBusy(true);
@@ -2256,12 +2312,95 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
               <li key={plugin.id} className="connection-row">
                 <span className="connection-alias">{plugin.name}</span>
                 <span className="connection-meta">{plugin.description}</span>
-                {plugin.services.map((service) => (
-                  <label key={service.id} className="connection-meta">
-                    <input type="checkbox" checked={service.enabled} disabled={busy} onChange={(event) => void toggle(plugin, service.id, event.target.checked)} />
-                    {` ${plugin.name}: ${service.name}`}
-                  </label>
-                ))}
+                {plugin.services.map((service) => {
+                  const tools = plugin.tools.filter((tool) =>
+                    tool.handler === "http.request" && tool.service === service.id,
+                  );
+                  const connection = (connections[plugin.id] ?? [])[0];
+                  return (
+                    <div key={service.id} className="connection-meta">
+                      <label>
+                        <input type="checkbox" checked={service.enabled} disabled={busy} onChange={(event) => void toggle(plugin, service.id, event.target.checked)} />
+                        {` ${plugin.name}: ${service.name}`}
+                      </label>
+                      {service.enabled && tools.map((tool) => {
+                        const schema = tool.input_schema;
+                        const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+                        const required = new Set(Array.isArray(schema.required) ? schema.required as string[] : []);
+                        const values = toolValues[tool.name] ?? {};
+                        return (
+                          <section key={tool.name} className="panel-card">
+                            <div className="section-heading">
+                              <h3>{tool.name}</h3>
+                              <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
+                            </div>
+                            <p>{tool.description}</p>
+                            {connection ? (
+                              <form className="ingest-form" onSubmit={(event) => void submitTool(event, tool, connection)}>
+                                {Object.entries(properties).map(([key, property]) => {
+                                  const type = property.type;
+                                  const label = key.replaceAll("_", " ");
+                                  const value = values[key];
+                                  const requiredField = required.has(key);
+                                  const maxLength = typeof property.maxLength === "number" ? property.maxLength : undefined;
+                                  if (type === "boolean") {
+                                    return (
+                                      <label className="form-field" key={key}>
+                                        <input type="checkbox" checked={value === true} onChange={(event) => updateToolValue(tool.name, key, event.target.checked)} />
+                                        {label}
+                                      </label>
+                                    );
+                                  }
+                                  if (type === "integer") {
+                                    return (
+                                      <div className="form-field" key={key}>
+                                        <label htmlFor={`${tool.name}-${key}`}>{label}</label>
+                                        <input id={`${tool.name}-${key}`} type="number" step="1" min={property.minimum as number | undefined} max={property.maximum as number | undefined} required={requiredField} value={typeof value === "number" ? value : ""} onChange={(event) => updateToolValue(tool.name, key, event.target.value === "" ? undefined : Number(event.target.value))} />
+                                      </div>
+                                    );
+                                  }
+                                  if (type === "array") {
+                                    return (
+                                      <div className="form-field" key={key}>
+                                        <label htmlFor={`${tool.name}-${key}`}>{label}</label>
+                                        <input id={`${tool.name}-${key}`} required={requiredField} value={Array.isArray(value) ? value.join(", ") : ""} onChange={(event) => updateToolValue(tool.name, key, event.target.value.split(",").map((part) => part.trim()).filter(Boolean))} />
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <div className="form-field" key={key}>
+                                      <label htmlFor={`${tool.name}-${key}`}>{label}</label>
+                                      {maxLength && maxLength > 500 ? (
+                                        <textarea id={`${tool.name}-${key}`} maxLength={maxLength} required={requiredField} value={typeof value === "string" ? value : ""} onChange={(event) => updateToolValue(tool.name, key, event.target.value)} />
+                                      ) : (
+                                        <input id={`${tool.name}-${key}`} maxLength={maxLength} required={requiredField} value={typeof value === "string" ? value : ""} onChange={(event) => updateToolValue(tool.name, key, event.target.value)} />
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {tool.risk === "read" ? (
+                                  <label className="form-field">
+                                    <input type="checkbox" checked={captureResults[tool.name] ?? false} onChange={(event) => setCaptureResults((previous) => ({ ...previous, [tool.name]: event.target.checked }))} />
+                                    Save as source for review
+                                  </label>
+                                ) : null}
+                                <button className="primary-button" disabled={busy}>{tool.risk === "read" ? "Run" : "Stage for approval"}</button>
+                              </form>
+                            ) : <p>Connect this plugin to use its tools.</p>}
+                            {toolResults[tool.name] ? (
+                              <div>
+                                <strong>Untrusted provider content</strong>
+                                <pre>{JSON.stringify(toolResults[tool.name].data, null, 2)}</pre>
+                                {toolResults[tool.name].truncated ? <p>Result truncated.</p> : null}
+                                {toolResults[tool.name].source_id ? <p>Saved for review: {toolResults[tool.name].source_id}</p> : null}
+                              </div>
+                            ) : null}
+                          </section>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </li>
             ))}
           </ul>
@@ -2296,7 +2435,7 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
             {current.auth_type === "oauth2" ? (
               current.oauth_ready ? (
                 <div className="ingest-form">
-                  <p>{`${current.name} asks you to approve read-only access for the services switched on above.`}</p>
+                  <p>{`${current.name} asks for access to the services switched on above. Read and write services are separate switches.`}</p>
                   <button className="primary-button" disabled={busy} onClick={() => void connectOAuth()}>{`Connect ${current.name}`}</button>
                 </div>
               ) : (
@@ -2376,6 +2515,21 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
           {current && !current.can_ingest ? <p>{`${current.name} syncs on a schedule instead of one document at a time.`}</p> : null}
           <button className="primary-button" disabled={busy || !current || !current.can_ingest || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
         </form>
+      </div>
+
+      <div className="panel-card">
+        <h2>Last tool calls</h2>
+        {toolCalls.length ? (
+          <ul className="connection-list">
+            {toolCalls.slice(0, 10).map((call) => (
+              <li key={call.id} className="connection-row">
+                <span className="connection-alias">{call.tool_name}</span>
+                <span className={`status-pill status-${call.status}`}>{call.status}</span>
+                <time className="connection-meta" dateTime={call.created_at}>{timeAgo(call.created_at)}</time>
+              </li>
+            ))}
+          </ul>
+        ) : <p>No tool calls recorded yet.</p>}
       </div>
     </div>
   );
@@ -2630,7 +2784,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
         <p>{demo ? "Sample actions only. Publishing and rejection are disabled in the demo." : "Changes wait here for your approval before publication."}</p>
         {decisionError && <p role="alert" className="inline-error">{decisionError}</p>}
         {actions.length === 0 ? (
-          <EmptyState icon={<ShieldCheck />} title="Nothing staged">Stage a post below when an account is connected.</EmptyState>
+          <EmptyState icon={<ShieldCheck />} title="Nothing staged">Stage an action from Connectors to wait for approval.</EmptyState>
         ) : (
           <ul className="connection-list">
             {actions.map((action) => (
@@ -2639,6 +2793,8 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
                 <span className="connection-meta">{action.account_alias}{typeof action.payload.text === "string" ? ` · ${action.payload.text}` : ""}</span>
                 {action.risk ? <span className={`status-pill risk-${action.risk}`}>{RISK_LABELS[action.risk] ?? action.risk}</span> : null}
                 <span className={`status-pill status-${action.status.toLowerCase()}`}>{action.status}</span>
+                {action.connection_id ? <pre>{JSON.stringify(action.payload, null, 2)}</pre> : null}
+                {action.status === "UNKNOWN" ? <p>Outcome unknown — check the provider before retrying</p> : null}
                 {action.result_urn ? <span className="connection-meta">{action.result_urn}</span> : null}
                 {action.status === "PENDING" ? (
                   <>
