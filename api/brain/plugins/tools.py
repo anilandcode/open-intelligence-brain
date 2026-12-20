@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy.orm import Session
 
-from ..access import ReadScope, WorkspaceAccess, require_scope
+from ..access import WorkspaceAccess, require_scope
 from ..models import new_id
 from ..schemas import SourceCreate
 from ..services import create_source_with_proposals
@@ -52,7 +52,7 @@ def render(spec: ToolSpec, args: dict) -> RenderedRequest:
         message = {
             "required": "is required",
             "additionalProperties": "contains an unsupported property",
-            "type": f"must be {error.validator}",
+            "type": f"must be {error.validator_value}",
             "minLength": "is shorter than allowed",
             "maxLength": "is longer than allowed",
             "pattern": "does not match the required pattern",
@@ -330,7 +330,3 @@ def granted_scopes(connection: PluginConnection, spec: ToolSpec, manifest) -> bo
 def record_tool_call(db: Session, row: ToolCall) -> None:
     db.add(row)
     db.flush()
-
-
-def read_scope(access: WorkspaceAccess) -> ReadScope:
-    return ReadScope.of(access)
