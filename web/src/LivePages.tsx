@@ -2,8 +2,9 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
+import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
 import { GardeningPanel } from "./Gardening";
@@ -2093,6 +2094,21 @@ export function AuditView({ overview, integrity }: { overview: Overview; integri
   );
 }
 
+const OAUTH_RESULTS: Record<string, string> = {
+  connected: "Account connected. Its token is encrypted on the server and is never shown here.",
+  denied: "Consent was declined. Nothing was saved.",
+  state_expired: "The sign-in link expired. Start the connection again.",
+  invalid_state: "That sign-in link was already used or is not yours. Start the connection again.",
+  plugin_not_enabled: "Switch on at least one service before connecting.",
+};
+
+const SYNC_LABELS: Record<string, string> = {
+  idle: "Scheduled",
+  running: "Running",
+  paused: "Paused",
+  error: "Failed, will retry",
+};
+
 export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -2103,14 +2119,17 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [alias, setAlias] = useState("default");
   const [token, setToken] = useState("");
   const [oneTimeToken, setOneTimeToken] = useState("");
+  const [jobs, setJobs] = useState<SyncJob[]>([]);
+  const [syncService, setSyncService] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const rows = (await client.plugins()).filter((plugin) => plugin.can_ingest);
+      const rows = (await client.plugins()).filter((plugin) => plugin.can_ingest || plugin.can_sync);
       const on = rows.filter(isSwitchedOn);
       const lists = await Promise.all(on.map((plugin) => client.pluginConnections(plugin.id)));
+      setJobs(on.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       setPlugins(rows);
       setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
       setFailed(false);
@@ -2123,10 +2142,22 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     queueMicrotask(() => void load());
   }, [load]);
 
+  useEffect(() => {
+    const [hash, query = ""] = window.location.hash.split("?");
+    const result = new URLSearchParams(query).get("oauth");
+    if (!result) return;
+    window.history.replaceState(null, "", `${window.location.pathname}${hash}`);
+    const message = OAUTH_RESULTS[result] ?? "The provider did not connect. Nothing was saved.";
+    queueMicrotask(() => (result === "connected" ? onNotice(message) : onError(message)));
+  }, [onNotice, onError]);
+
   const ready = plugins.filter(isSwitchedOn);
   const current = ready.find((plugin) => plugin.id === provider) ?? ready[0];
   const saved = current ? connections[current.id] ?? [] : [];
   const selected = saved.find((row) => row.id === connectionId) ?? saved[0];
+  const syncable = current?.can_sync ? current.services.filter((service) => service.enabled) : [];
+  const chosenService = syncable.find((service) => service.id === syncService) ?? syncable[0];
+  const currentJobs = current ? jobs.filter((job) => job.plugin_id === current.id) : [];
 
   async function run(work: () => Promise<void>, fallback: string) {
     setBusy(true);
@@ -2165,6 +2196,40 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
       onNotice(`Revoked ${row.alias}. Its token was deleted.`);
       await load();
     }, "The connection could not be revoked.");
+  }
+
+  function connectOAuth() {
+    if (!current) return;
+    return run(async () => {
+      const { authorize_url } = await client.startPluginOAuth(current.id, alias);
+      oauthNavigation.go(authorize_url);
+    }, "The connection could not be started.");
+  }
+
+  function startSync(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected || !chosenService) return;
+    return run(async () => {
+      await client.createSyncJob({ connection_id: selected.id, service: chosenService.id });
+      onNotice(`${current?.name} ${chosenService.name} will sync into the review queue. Nothing becomes canonical until you approve it.`);
+      await load();
+    }, "Sync could not be started.");
+  }
+
+  function syncNow(job: SyncJob) {
+    return run(async () => {
+      await client.runSyncJob(job.id);
+      onNotice("Queued. The worker syncs it on its next check.");
+      await load();
+    }, "Sync could not be queued.");
+  }
+
+  function stopSync(job: SyncJob) {
+    return run(async () => {
+      await client.deleteSyncJob(job.id);
+      onNotice("Sync stopped. Sources it already brought in stay.");
+      await load();
+    }, "Sync could not be stopped.");
   }
 
   function ingest(event: FormEvent<HTMLFormElement>) {
@@ -2228,20 +2293,64 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                 ))}
               </ul>
             ) : null}
-            <form onSubmit={saveConnection} className="ingest-form">
-              <div className="form-field">
-                <label htmlFor="connection-alias">Connection name</label>
-                <input id="connection-alias" value={alias} onChange={(e) => setAlias(e.target.value)} required pattern="[a-z0-9][a-z0-9_\-]{0,62}" />
-              </div>
-              <div className="form-field">
-                <label htmlFor="connection-token">Provider access token</label>
-                <input id="connection-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required placeholder="Read-only token, stored encrypted" />
-              </div>
-              <button className="primary-button" disabled={busy}>Save connection</button>
-            </form>
+            {current.auth_type === "oauth2" ? (
+              current.oauth_ready ? (
+                <div className="ingest-form">
+                  <p>{`${current.name} asks you to approve read-only access for the services switched on above.`}</p>
+                  <button className="primary-button" disabled={busy} onClick={() => void connectOAuth()}>{`Connect ${current.name}`}</button>
+                </div>
+              ) : (
+                <p>{`${current.name} needs an OAuth client configured on the server before you can connect.`}</p>
+              )
+            ) : (
+              <form onSubmit={saveConnection} className="ingest-form">
+                <div className="form-field">
+                  <label htmlFor="connection-alias">Connection name</label>
+                  <input id="connection-alias" value={alias} onChange={(e) => setAlias(e.target.value)} required pattern="[a-z0-9][a-z0-9_\-]{0,62}" />
+                </div>
+                <div className="form-field">
+                  <label htmlFor="connection-token">Provider access token</label>
+                  <input id="connection-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required placeholder="Read-only token, stored encrypted" />
+                </div>
+                <button className="primary-button" disabled={busy}>Save connection</button>
+              </form>
+            )}
           </>
         )}
       </div>
+
+      {current?.can_sync ? (
+        <div className="panel-card">
+          <h2>Scheduled sync</h2>
+          <p>The worker checks each synced service about every hour. New and changed items go to the review queue as sources with proposals; nothing becomes canonical until you approve it.</p>
+          {currentJobs.length > 0 ? (
+            <ul className="connection-list">
+              {currentJobs.map((job) => (
+                <li key={job.id} className="connection-row">
+                  <span className="connection-alias">{current.services.find((service) => service.id === job.service)?.name ?? job.service}</span>
+                  <span className="connection-meta">{`${job.items_synced} synced${job.last_run_at ? `, last ${shortDate(job.last_run_at)}` : ""}${job.last_error ? ` (${job.last_error})` : ""}`}</span>
+                  <span className={`status-pill status-${job.status}`}>{SYNC_LABELS[job.status] ?? job.status}</span>
+                  <button className="text-button" disabled={busy || job.status === "running"} onClick={() => void syncNow(job)}>Sync now</button>
+                  <button className="text-button" disabled={busy} onClick={() => void stopSync(job)}>Stop</button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {selected && chosenService ? (
+            <form onSubmit={startSync} className="ingest-form">
+              <div className="form-field">
+                <label htmlFor="sync-service">Service</label>
+                <select id="sync-service" value={chosenService.id} onChange={(e) => setSyncService(e.target.value)}>
+                  {syncable.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}
+                </select>
+              </div>
+              <button className="primary-button" disabled={busy}>Start syncing</button>
+            </form>
+          ) : (
+            <p>{`Connect ${current.name} to start syncing.`}</p>
+          )}
+        </div>
+      ) : null}
 
       <div className="panel-card">
         <h2>Ingest from a provider</h2>
@@ -2264,7 +2373,8 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
             <label htmlFor="connector-doc">Document ID</label>
             <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / owner/repo/issues/1" />
           </div>
-          <button className="primary-button" disabled={busy || !current || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
+          {current && !current.can_ingest ? <p>{`${current.name} syncs on a schedule instead of one document at a time.`}</p> : null}
+          <button className="primary-button" disabled={busy || !current || !current.can_ingest || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
         </form>
       </div>
     </div>

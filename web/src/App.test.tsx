@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { oauthNavigation } from "./oauthNavigation";
 import { clearToken, mcpServerUrl, SESSION_KEY, TOKEN_KEY } from "./api";
 import type { AgentToken } from "./api";
 
@@ -437,6 +438,51 @@ describe("App", () => {
     const body = JSON.parse(String(init?.body));
     expect(body).toEqual({ document_id: "file_1", access_token: "one-time-secret" });
     expect(screen.getByLabelText("One-time access token")).toHaveValue("");
+  });
+  it("connects Google through consent and starts syncing a switched-on service", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Sync Google.", auth_type: "oauth2", enabled: true,
+      can_ingest: false, can_sync: true, oauth_ready: true,
+      services: [
+        { id: "gmail", name: "Gmail", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], enabled: false },
+        { id: "calendar", name: "Calendar", scopes: ["https://www.googleapis.com/auth/calendar.readonly"], enabled: true },
+      ],
+      tools: [],
+    };
+    let connected: unknown[] = [];
+    const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/plugins/google/oauth/start")) return mockJson({ authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?state=s" });
+      if (url.endsWith("/plugins/google/connections")) return mockJson(connected);
+      if (url.endsWith("/api/v1/sync-jobs") && init?.method === "POST") return mockJson({});
+      if (url.endsWith("/api/v1/sync-jobs")) return mockJson([]);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    const { unmount } = render(<App />);
+    expect(screen.queryByLabelText("Provider access token")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Connect Google" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?state=s"));
+    const [, startInit] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/oauth/start"))!;
+    expect(JSON.parse(String(startInit?.body))).toEqual({ alias: "default" });
+    unmount();
+
+    connected = [{ id: "con_g", plugin_id: "google", alias: "default", status: "active", scopes: [], account_label: "", credential_state: "stored", expires_at: null, created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z" }];
+    window.history.replaceState(null, "", "#/console/connectors?oauth=connected");
+    render(<App />);
+    expect(await screen.findByText(/Account connected/)).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/console/connectors");
+    expect(await screen.findByRole("option", { name: "Calendar" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Gmail" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start syncing" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith("/api/v1/sync-jobs") && init?.method === "POST")).toBe(true));
+    const [, syncInit] = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/api/v1/sync-jobs") && init?.method === "POST")!;
+    expect(JSON.parse(String(syncInit?.body))).toEqual({ connection_id: "con_g", service: "calendar" });
+    go.mockRestore();
   });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();

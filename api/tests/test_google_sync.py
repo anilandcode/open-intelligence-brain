@@ -1,0 +1,637 @@
+"""Google plugin: OAuth with PKCE, per-service read-only pullers and the sync runner."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from sqlalchemy import func, select
+
+from brain.access import grant_workspace
+from brain.config import get_settings
+from brain.database import SessionLocal
+from brain.migrate import add_sync_job_columns
+from brain.models import (
+    DEFAULT_WORKSPACE_ID,
+    AuditEvent,
+    Knowledge,
+    Proposal,
+    Source,
+    SourceVersion,
+    Workspace,
+)
+from brain.plugins import google, oauth, sync, vault
+from brain.plugins.models import OAuthState, PluginConnection, SyncedItem, SyncJob
+from brain.plugins.registry import load_manifests
+
+OWNER = {"X-Brain-Token": "test-token"}
+MEMBER = {"X-Brain-Token": "member-token"}
+ACCESS = "ya29.google-access-token-value"
+REFRESH = "1//google-refresh-token-value"
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+RUN_AT = NOW
+BODY = "The quarterly planning review moves to Thursday at ten with the whole platform team."
+
+
+@pytest.fixture
+def google_ready(client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "vault_key", base64.urlsafe_b64encode(os.urandom(32)).decode())
+    monkeypatch.setattr(
+        settings,
+        "plugin_oauth_clients",
+        json.dumps(
+            {"google": {"client_id": "cid.apps.googleusercontent.com", "client_secret": "s"}}
+        ),
+    )
+    monkeypatch.setattr(settings, "public_base_url", "https://brain.example")
+    with SessionLocal() as db:
+        grant_workspace(db, db.get(Workspace, DEFAULT_WORKSPACE_ID), "member-token", role="member")
+        db.commit()
+
+
+class TokenEndpoint:
+    def __init__(self, body=None, status=200):
+        self.calls: list[dict] = []
+        self.body = (
+            body
+            if body is not None
+            else {
+                "access_token": ACCESS,
+                "refresh_token": REFRESH,
+                "expires_in": 3600,
+                "scope": "https://www.googleapis.com/auth/gmail.readonly",
+            }
+        )
+        self.status = status
+
+    def __call__(self, url, data=None, timeout=None):
+        self.calls.append({"url": url, **(data or {})})
+        endpoint = self
+
+        class Response:
+            status_code = endpoint.status
+
+            def json(self):
+                return endpoint.body
+
+        return Response()
+
+
+def _enable(client, services, headers=OWNER):
+    response = client.patch(
+        "/api/v1/plugins/google", headers=headers, json={"enabled": True, "services": services}
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
+def _start(client, headers=OWNER, alias="default"):
+    response = client.post(
+        "/api/v1/plugins/google/oauth/start", headers=headers, json={"alias": alias}
+    )
+    assert response.status_code == 200, response.text
+    return parse_qs(urlparse(response.json()["authorize_url"]).query)
+
+
+def _callback(client, state, code="auth-code", **extra):
+    return client.get(
+        "/api/v1/plugins/google/oauth/callback",
+        params={"state": state, "code": code, **extra},
+        follow_redirects=False,
+    )
+
+
+def _connect(client, monkeypatch, services=("gmail",), headers=OWNER, body=None):
+    _enable(client, list(services), headers=OWNER)
+    endpoint = TokenEndpoint(body)
+    monkeypatch.setattr(oauth.httpx, "post", endpoint)
+    params = _start(client, headers)
+    response = _callback(client, params["state"][0])
+    assert response.headers["location"].endswith("oauth=connected"), response.headers
+    connection = client.get("/api/v1/plugins/google/connections", headers=headers).json()[0]
+    return connection, endpoint
+
+
+class TestManifest:
+    def test_every_google_service_is_its_own_read_only_switch(self, client):
+        manifest = load_manifests()["google"]
+        services = {s.id: s.scopes for s in manifest.services}
+        assert set(services) == {
+            "gmail",
+            "drive",
+            "calendar",
+            "docs",
+            "sheets",
+            "slides",
+            "contacts",
+            "tasks",
+        }
+        for scopes in services.values():
+            assert scopes and all(s.endswith(".readonly") for s in scopes)
+        assert all(t.risk == "read" and t.handler == "sync.pull" for t in manifest.tools)
+        assert {t.service for t in manifest.tools} == set(services)
+        plugin = next(
+            p for p in client.get("/api/v1/plugins", headers=OWNER).json() if p["id"] == "google"
+        )
+        assert plugin["enabled"] is False and plugin["can_sync"] is True
+        assert plugin["oauth_ready"] is False
+
+
+class TestOAuth:
+    def test_start_is_refused_until_configured_and_switched_on(self, client, monkeypatch):
+        url = "/api/v1/plugins/google/oauth/start"
+        assert client.post(url, headers=OWNER, json={}).status_code == 503
+        monkeypatch.setattr(
+            get_settings(), "plugin_oauth_clients", json.dumps({"google": {"client_id": "c"}})
+        )
+        assert client.post(url, headers=OWNER, json={}).json()["detail"] == "vault_not_configured"
+        monkeypatch.setattr(
+            get_settings(), "vault_key", base64.urlsafe_b64encode(os.urandom(32)).decode()
+        )
+        refused = client.post(url, headers=OWNER, json={})
+        assert refused.status_code == 409 and refused.json()["detail"] == "plugin_not_enabled"
+
+    def test_consent_asks_only_for_switched_on_scopes_with_pkce(self, client, google_ready):
+        _enable(client, ["gmail", "calendar"])
+        params = _start(client)
+        assert params["scope"][0].split() == [
+            "https://www.googleapis.com/auth/calendar.readonly",
+            "https://www.googleapis.com/auth/gmail.readonly",
+        ]
+        assert params["code_challenge_method"] == ["S256"]
+        assert params["redirect_uri"] == [
+            "https://brain.example/api/v1/plugins/google/oauth/callback"
+        ]
+        assert params["access_type"] == ["offline"]
+        state = params["state"][0]
+        with SessionLocal() as db:
+            row = db.scalars(select(OAuthState)).one()
+            assert row.state_hash == hashlib.sha256(state.encode()).hexdigest()
+            assert state not in (row.state_hash, row.code_verifier)
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(row.code_verifier.encode()).digest())
+                .decode()
+                .rstrip("=")
+            )
+        assert params["code_challenge"] == [challenge]
+
+    def test_callback_saves_a_vaulted_connection_for_whoever_started(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, endpoint = _connect(client, monkeypatch, headers=MEMBER)
+        sent = endpoint.calls[0]
+        assert sent["grant_type"] == "authorization_code" and sent["code"] == "auth-code"
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            verifier_ok = len(sent["code_verifier"]) >= 43
+            assert verifier_ok and row.alias == "default"
+            assert vault.access_token(db, row) == ACCESS
+            assert vault.stored_refresh_token(db, row) == REFRESH
+            details = " ".join(e.detail for e in db.scalars(select(AuditEvent)))
+        assert client.get("/api/v1/plugins/google/connections", headers=OWNER).json() == []
+        listed = json.dumps(client.get("/api/v1/plugins/google/connections", headers=MEMBER).json())
+        for secret in (ACCESS, REFRESH, "auth-code"):
+            assert secret not in listed and secret not in details
+
+    def test_state_is_single_use(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = _start(client)["state"][0]
+        assert _callback(client, state).headers["location"].endswith("oauth=connected")
+        assert _callback(client, state).headers["location"].endswith("oauth=invalid_state")
+        assert len(endpoint.calls) == 1
+
+    def test_expired_wrong_plugin_and_denied_states_never_reach_google(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        expired = _start(client)["state"][0]
+        with SessionLocal() as db:
+            for row in db.scalars(select(OAuthState)):
+                row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+        assert _callback(client, expired).headers["location"].endswith("oauth=state_expired")
+        other = _start(client)["state"][0]
+        wrong = client.get(
+            "/api/v1/plugins/notion/oauth/callback",
+            params={"state": other, "code": "c"},
+            follow_redirects=False,
+        )
+        assert wrong.headers["location"].endswith("oauth=invalid_state")
+        denied = _callback(client, other, code="", error="access_denied")
+        assert denied.headers["location"].endswith("oauth=denied")
+        assert _callback(client, other).headers["location"].endswith("oauth=invalid_state")
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_rejected_exchange_saves_nothing(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        monkeypatch.setattr(oauth.httpx, "post", TokenEndpoint({"error": "bad"}, status=400))
+        state = _start(client)["state"][0]
+        location = _callback(client, state).headers["location"]
+        assert location.endswith("oauth=token_exchange_rejected")
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_reconnecting_keeps_the_refresh_token_google_does_not_resend(
+        self, client, google_ready, monkeypatch
+    ):
+        first, _ = _connect(client, monkeypatch)
+        again = TokenEndpoint({"access_token": "ya29.second", "expires_in": 3600})
+        monkeypatch.setattr(oauth.httpx, "post", again)
+        _callback(client, _start(client)["state"][0])
+        with SessionLocal() as db:
+            rows = db.scalars(select(PluginConnection)).all()
+            assert [r.id for r in rows] == [first["id"]]
+            assert vault.access_token(db, rows[0]) == "ya29.second"
+            assert vault.stored_refresh_token(db, rows[0]) == REFRESH
+
+
+def _fake_google(monkeypatch, pages, seen=None):
+    """Route google._get by URL prefix to canned JSON or text."""
+
+    def fake(url, token, params=None, *, as_text=False):
+        if seen is not None:
+            seen.append((url, token, params))
+        for prefix, value in pages.items():
+            if url.startswith(prefix):
+                return value(params) if callable(value) else value
+        raise AssertionError(f"unexpected {url}")
+
+    monkeypatch.setattr(google, "_get", fake)
+
+
+def _calendar_page(summary="Planning review", updated="2026-12-19T10:00:00.000Z", desc=BODY):
+    return {
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events": {
+            "items": [
+                {
+                    "id": "evt1",
+                    "summary": summary,
+                    "updated": updated,
+                    "description": desc,
+                    "start": {"dateTime": "2026-12-24T10:00:00Z"},
+                    "attendees": [{"email": "a@example.com"}],
+                }
+            ]
+        }
+    }
+
+
+def _job(client, connection, service="calendar", headers=OWNER):
+    return client.post(
+        "/api/v1/sync-jobs",
+        headers=headers,
+        json={"connection_id": connection["id"], "service": service},
+    )
+
+
+def _run(now=RUN_AT):
+    with SessionLocal() as db:
+        return sync.run_due(db, "worker-test", now)
+
+
+class TestSyncRunner:
+    @pytest.fixture
+    def calendar_job(self, client, google_ready, monkeypatch):
+        body = {
+            "access_token": ACCESS,
+            "refresh_token": REFRESH,
+            "expires_in": 3600,
+            "scope": "https://www.googleapis.com/auth/calendar.readonly",
+        }
+        connection, _ = _connect(client, monkeypatch, services=("calendar",), body=body)
+        created = _job(client, connection)
+        assert created.status_code == 201, created.text
+        with SessionLocal() as db:
+            # Pin the schedule so the runner's clock is independent of wall time.
+            db.get(SyncJob, created.json()["id"]).next_run_at = RUN_AT - timedelta(minutes=1)
+            db.commit()
+        return created.json()
+
+    def test_job_needs_a_switched_on_service_and_a_granted_scope(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, _ = _connect(client, monkeypatch, services=("gmail",))
+        assert _job(client, connection, "calendar").json()["detail"] == "plugin_not_enabled"
+        _enable(client, ["gmail", "tasks"])
+        assert _job(client, connection, "tasks").json()["detail"] == "scope_not_granted"
+        assert _job(client, connection, "gmail").status_code == 201
+        assert _job(client, connection, "gmail").json()["detail"] == "already_syncing"
+        assert _job(client, connection, "gmail", headers=MEMBER).status_code == 404
+
+    def test_new_items_land_as_proposals_and_never_as_knowledge(
+        self, client, calendar_job, monkeypatch
+    ):
+        seen: list = []
+        _fake_google(monkeypatch, _calendar_page(), seen)
+        assert _run() == 1
+        assert seen[0][1] == ACCESS
+        with SessionLocal() as db:
+            source = db.scalars(select(Source)).one()
+            assert source.title == "Planning review" and source.sensitivity == "private"
+            assert "Attendees: a@example.com" in source.content
+            assert db.scalar(select(func.count()).select_from(Knowledge)) == 0
+            assert all(p.status == "proposed" for p in db.scalars(select(Proposal)))
+            job = db.get(SyncJob, calendar_job["id"])
+            assert job.status == "idle" and job.cursor == "2026-12-19T10:00:00.000Z"
+            assert job.next_run_at.replace(tzinfo=UTC) == RUN_AT + timedelta(minutes=60)
+            assert job.items_synced == 1
+        listed = client.get("/api/v1/sync-jobs", headers=OWNER).json()
+        assert "cursor" not in listed[0] and ACCESS not in json.dumps(listed)
+
+    def test_unchanged_items_are_skipped_and_changed_ones_add_a_version(
+        self, client, calendar_job, monkeypatch
+    ):
+        _fake_google(monkeypatch, _calendar_page())
+        _run()
+        later = RUN_AT + timedelta(hours=2)
+        assert _run(later) == 0
+        _fake_google(
+            monkeypatch,
+            _calendar_page(updated="2026-12-20T09:00:00.000Z", desc=BODY + " Bring the roadmap."),
+        )
+        assert _run(later + timedelta(hours=2)) == 1
+        with SessionLocal() as db:
+            sources = db.scalars(select(Source)).all()
+            assert len(sources) == 1
+            versions = db.scalars(
+                select(SourceVersion).where(SourceVersion.source_id == sources[0].id)
+            ).all()
+            assert len(versions) == 2
+            assert len({v.content_hash for v in versions}) == 2
+            assert db.scalar(select(func.count()).select_from(Knowledge)) == 0
+
+    def test_a_deleted_source_is_not_brought_back(self, client, calendar_job, monkeypatch):
+        _fake_google(monkeypatch, _calendar_page())
+        _run()
+        with SessionLocal() as db:
+            source_id = db.scalars(select(Source.id)).one()
+        assert client.delete(f"/api/v1/sources/{source_id}", headers=OWNER).status_code == 200
+        _fake_google(monkeypatch, _calendar_page(updated="2026-12-20T09:00:00.000Z"))
+        assert _run(RUN_AT + timedelta(hours=2)) == 0
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(Source)) == 0
+            assert db.scalar(select(func.count()).select_from(SyncedItem)) == 1
+
+    def test_switching_the_service_off_pauses_without_calling_google(
+        self, client, calendar_job, monkeypatch
+    ):
+        seen: list = []
+        _fake_google(monkeypatch, _calendar_page(), seen)
+        client.patch("/api/v1/plugins/google", headers=OWNER, json={"services": []})
+        assert _run() == 0
+        assert seen == []
+        with SessionLocal() as db:
+            job = db.get(SyncJob, calendar_job["id"])
+            assert job.status == "paused" and job.last_error == "plugin_not_enabled"
+
+    def test_revoking_the_connection_pauses_its_jobs(self, client, calendar_job, monkeypatch):
+        seen: list = []
+        _fake_google(monkeypatch, _calendar_page(), seen)
+        connection_id = calendar_job["connection_id"]
+        deleted = client.delete(
+            f"/api/v1/plugins/google/connections/{connection_id}", headers=OWNER
+        )
+        assert deleted.status_code == 204
+        assert _run() == 0 and seen == []
+        job = client.get("/api/v1/sync-jobs", headers=OWNER).json()[0]
+        assert job["status"] == "paused" and job["last_error"] == "connection_revoked"
+
+    def test_provider_failure_backs_off_without_leaking_the_token(
+        self, client, calendar_job, monkeypatch
+    ):
+        def fail(url, token, params=None, *, as_text=False):
+            raise google.ConnectorError("Provider returned 500")
+
+        monkeypatch.setattr(google, "_get", fail)
+        assert _run() == 0
+        with SessionLocal() as db:
+            job = db.get(SyncJob, calendar_job["id"])
+            assert job.status == "error" and ACCESS not in job.last_error
+            assert job.next_run_at.replace(tzinfo=UTC) == RUN_AT + sync.ERROR_BACKOFF
+        _fake_google(monkeypatch, _calendar_page())
+        assert _run(RUN_AT + timedelta(minutes=5)) == 0
+        rerun = client.post(f"/api/v1/sync-jobs/{calendar_job['id']}/run", headers=OWNER)
+        assert rerun.json()["status"] == "idle"
+
+    def test_two_workers_cannot_claim_the_same_job(self, client, calendar_job):
+        with SessionLocal() as one, SessionLocal() as two:
+            first = sync.claim_due(one, "worker-a", RUN_AT)
+            second = sync.claim_due(two, "worker-b", RUN_AT)
+        assert first == [calendar_job["id"]] and second == []
+        stale = RUN_AT + sync.LEASE + timedelta(seconds=1)
+        with SessionLocal() as db:
+            assert sync.claim_due(db, "worker-b", stale) == [calendar_job["id"]]
+
+    def test_deleting_a_job_keeps_its_sources(self, client, calendar_job, monkeypatch):
+        _fake_google(monkeypatch, _calendar_page())
+        _run()
+        assert (
+            client.delete(f"/api/v1/sync-jobs/{calendar_job['id']}", headers=OWNER).status_code
+            == 204
+        )
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(Source)) == 1
+            assert db.scalar(select(func.count()).select_from(SyncJob)) == 0
+
+    def test_sync_job_columns_migration_is_idempotent(self, client):
+        assert add_sync_job_columns() == []
+
+
+def _b64(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+class TestPullers:
+    def test_gmail_reads_plain_text_oldest_first_and_moves_the_cursor(self, monkeypatch):
+        seen: list = []
+        message = {
+            "internalDate": "1797770000000",
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [
+                    {"name": "Subject", "value": "Launch plan"},
+                    {"name": "From", "value": "lead@example.com"},
+                ],
+                "parts": [
+                    {"mimeType": "text/html", "body": {"data": _b64("<p>html</p>")}},
+                    {"mimeType": "text/plain", "body": {"data": _b64(BODY)}},
+                ],
+            },
+        }
+        _fake_google(
+            monkeypatch,
+            {
+                f"{google.GMAIL}/": message,
+                google.GMAIL: {"messages": [{"id": "m2"}, {"id": "m1"}]},
+            },
+            seen,
+        )
+        result = google.pull("gmail", ACCESS, "", NOW)
+        assert [d.external_id for d in result.docs] == ["gmail:m1", "gmail:m2"]
+        assert result.docs[0].title == "Launch plan"
+        assert "From: lead@example.com" in result.docs[0].content
+        assert BODY in result.docs[0].content and "html" not in result.docs[0].content
+        assert result.cursor == "1797770000"
+        assert seen[0][2]["q"] == "newer_than:30d"
+        google.pull("gmail", ACCESS, result.cursor, NOW)
+        assert seen[3][2]["q"] == "after:1797770000"
+
+    def test_drive_reads_text_files_and_leaves_native_files_to_their_switches(self, monkeypatch):
+        seen: list = []
+        files = {
+            "files": [
+                {
+                    "id": "f1",
+                    "name": "notes.md",
+                    "mimeType": "text/markdown",
+                    "modifiedTime": "2026-12-19T08:00:00.000Z",
+                },
+                {
+                    "id": "f2",
+                    "name": "scan.pdf",
+                    "mimeType": "application/pdf",
+                    "modifiedTime": "2026-12-19T09:00:00.000Z",
+                },
+            ]
+        }
+        _fake_google(monkeypatch, {f"{google.DRIVE}/f1": BODY, google.DRIVE: files}, seen)
+        result = google.pull("drive", ACCESS, "", NOW)
+        assert [(d.external_id, d.content) for d in result.docs] == [("drive:f1", BODY)]
+        assert result.cursor == "2026-12-19T09:00:00.000Z"
+        query = seen[0][2]["q"]
+        assert "modifiedTime >= '2026-11-20T12:00:00Z'" in query
+        assert all(f"mimeType != '{m}'" in query for m in google.NATIVE)
+
+    def test_docs_sheets_and_slides_read_through_their_own_apis(self, monkeypatch):
+        listing = {"files": [{"id": "x1", "name": "Plan", "modifiedTime": "2026-12-19T08:00:00Z"}]}
+        _fake_google(
+            monkeypatch,
+            {
+                "https://docs.googleapis.com/v1/documents/x1": {
+                    "title": "Plan doc",
+                    "body": {
+                        "content": [
+                            {"paragraph": {"elements": [{"textRun": {"content": "Intro line\n"}}]}},
+                            {
+                                "table": {
+                                    "tableRows": [
+                                        {
+                                            "tableCells": [
+                                                {
+                                                    "content": [
+                                                        {
+                                                            "paragraph": {
+                                                                "elements": [
+                                                                    {
+                                                                        "textRun": {
+                                                                            "content": "Cell A\n"
+                                                                        }
+                                                                    }
+                                                                ]
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            },
+                        ]
+                    },
+                },
+                "https://sheets.googleapis.com/v4/spreadsheets/x1/values/": {
+                    "values": [["Owner", "Due"], ["Ana", "Friday"]]
+                },
+                "https://sheets.googleapis.com/v4/spreadsheets/x1": {
+                    "sheets": [{"properties": {"title": "Q1 'plan'"}}]
+                },
+                "https://slides.googleapis.com/v1/presentations/x1": {
+                    "title": "Deck",
+                    "slides": [
+                        {
+                            "pageElements": [
+                                {
+                                    "shape": {
+                                        "text": {
+                                            "textElements": [{"textRun": {"content": "Roadmap"}}]
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    ],
+                },
+                google.DRIVE: listing,
+            },
+        )
+        doc = google.pull("docs", ACCESS, "", NOW).docs[0]
+        assert doc.title == "Plan doc" and doc.content == "Intro line\nCell A\n"
+        sheet = google.pull("sheets", ACCESS, "", NOW).docs[0]
+        assert sheet.content == "## Q1 'plan'\nOwner\tDue\nAna\tFriday"
+        assert google.repr_range("Q1 'plan'") == "'Q1 ''plan'''"
+        deck = google.pull("slides", ACCESS, "", NOW)
+        assert deck.docs[0].content == "Slide 1\nRoadmap"
+        assert deck.cursor == "2026-12-19T08:00:00Z"
+
+    def test_calendar_first_sync_looks_back_two_weeks(self, monkeypatch):
+        seen: list = []
+        _fake_google(monkeypatch, _calendar_page(), seen)
+        result = google.pull("calendar", ACCESS, "", NOW)
+        assert seen[0][2]["updatedMin"] == "2026-12-06T12:00:00Z"
+        assert result.docs[0].content.startswith("Event: Planning review")
+
+    def test_contacts_and_tasks(self, monkeypatch):
+        _fake_google(
+            monkeypatch,
+            {
+                "https://people.googleapis.com/v1/people/me/connections": {
+                    "connections": [
+                        {
+                            "resourceName": "people/c1",
+                            "names": [{"displayName": "Ana Lima"}],
+                            "emailAddresses": [{"value": "ana@example.com"}],
+                            "organizations": [{"name": "Acme", "title": "CTO"}],
+                            "metadata": {"sources": [{"updateTime": "2026-12-18T00:00:00Z"}]},
+                        }
+                    ]
+                },
+                "https://tasks.googleapis.com/tasks/v1/users/@me/lists": {
+                    "items": [{"id": "L1", "title": "Work"}]
+                },
+                "https://tasks.googleapis.com/tasks/v1/lists/L1/tasks": {
+                    "items": [
+                        {"id": "t2", "title": "Ship", "updated": "2026-12-19T00:00:00Z"},
+                        {
+                            "id": "t1",
+                            "title": "Draft",
+                            "updated": "2026-12-18T00:00:00Z",
+                            "status": "needsAction",
+                            "notes": "First draft of the memo.",
+                        },
+                    ]
+                },
+            },
+        )
+        person = google.pull("contacts", ACCESS, "", NOW).docs[0]
+        assert person.external_id == "contacts:people/c1"
+        assert "Organization: Acme" in person.content and person.modified.startswith("2026-12-18")
+        tasks = google.pull("tasks", ACCESS, "", NOW)
+        assert [d.external_id for d in tasks.docs] == ["tasks:t1", "tasks:t2"]
+        assert "List: Work" in tasks.docs[0].content and tasks.cursor == "2026-12-19T00:00:00Z"
+
+    def test_unknown_service_is_refused(self):
+        with pytest.raises(google.ConnectorError):
+            google.pull("photos", ACCESS, "", NOW)

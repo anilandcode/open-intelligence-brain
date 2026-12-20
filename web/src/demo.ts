@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import type { ChannelPolicy, OperationsData, RunDetail } from "./api";
+import type { ChannelPolicy, OperationsData, RunDetail, SyncJob } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -215,6 +215,17 @@ export function createDemoClient(): BrainClient {
     pluginConnections: async (pluginId: string) => (pluginId === "google-drive" ? [demoConnection] : []),
     savePluginConnection: async (pluginId: string, payload: { alias: string }) => ({ ...demoConnection, plugin_id: pluginId, alias: payload.alias }),
     revokePluginConnection: async () => undefined,
+    startPluginOAuth: async (): Promise<{ authorize_url: string }> => {
+      throw new Error("Sample data cannot connect a real account.");
+    },
+    syncJobs: async (): Promise<SyncJob[]> => [],
+    createSyncJob: async (): Promise<SyncJob> => {
+      throw new Error("Sample data cannot sync a real account.");
+    },
+    runSyncJob: async (): Promise<SyncJob> => {
+      throw new Error("Sample data cannot sync a real account.");
+    },
+    deleteSyncJob: async () => undefined,
     stagedActions: async () => [
       {
         id: "sample-action-1",

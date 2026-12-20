@@ -29,6 +29,10 @@ class PluginRead(BaseModel):
     auth_type: str
     enabled: bool
     can_ingest: bool
+    # Has services that sync on a schedule through a saved connection.
+    can_sync: bool = False
+    # An OAuth plugin whose client id and secret are configured on the server.
+    oauth_ready: bool = False
     services: list[PluginServiceRead]
     tools: list[PluginToolRead]
 
@@ -69,7 +73,27 @@ class SyncJobRead(BaseModel):
     plugin_id: str
     service: str
     status: str
+    sensitivity: str = "private"
+    interval_minutes: int = 60
+    items_synced: int = 0
     last_run_at: datetime | None = None
     next_run_at: datetime | None = None
     last_error: str = ""
     created_at: datetime
+
+
+class OAuthStart(BaseModel):
+    alias: str = Field(
+        default="default", min_length=1, max_length=63, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$"
+    )
+
+
+class OAuthStarted(BaseModel):
+    authorize_url: str
+
+
+class SyncJobCreate(BaseModel):
+    connection_id: str = Field(min_length=1, max_length=32)
+    service: str = Field(min_length=1, max_length=40)
+    sensitivity: str = Field(default="private", pattern="^(private|internal|public)$")
+    interval_minutes: int = Field(default=60, ge=15, le=1440)

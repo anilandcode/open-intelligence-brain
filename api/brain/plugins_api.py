@@ -6,7 +6,12 @@ Routes:
     GET    /api/v1/plugins/{plugin_id}/connections          the caller's connections
     POST   /api/v1/plugins/{plugin_id}/connections          save a connection's token in the vault
     DELETE /api/v1/plugins/{plugin_id}/connections/{id}     revoke a connection and forget its token
+    POST   /api/v1/plugins/{plugin_id}/oauth/start          begin OAuth consent for the caller
+    GET    /api/v1/plugins/{plugin_id}/oauth/callback       the provider's redirect back
     GET    /api/v1/sync-jobs                                the caller's sync jobs
+    POST   /api/v1/sync-jobs                                sync one service through a connection
+    POST   /api/v1/sync-jobs/{id}/run                       queue a job to run on the next sweep
+    DELETE /api/v1/sync-jobs/{id}                           stop syncing (sources stay)
 
 No route returns a token. A connection belongs to one user in one workspace.
 """
@@ -16,25 +21,30 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi.responses import RedirectResponse
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .access import WorkspaceAccess, actor_ref, require_scope, resolve_request_access
+from .config import get_settings
 from .database import get_db
 from .models import new_id
-from .plugins import vault
+from .plugins import oauth, vault
 from .plugins.manifest import PluginManifest
-from .plugins.models import Plugin, PluginConnection, SyncJob
+from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob
 from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
-from .plugins.runtime import connection_owner
+from .plugins.runtime import connection_owner, oauth_client, owned_connection
 from .plugins_schemas import (
     ConnectionSave,
+    OAuthStart,
+    OAuthStarted,
     PluginConnectionRead,
     PluginRead,
     PluginServiceRead,
     PluginToolRead,
     PluginUpdate,
+    SyncJobCreate,
     SyncJobRead,
 )
 from .services import audit
@@ -68,6 +78,8 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
         auth_type=manifest.auth.type,
         enabled=bool(row and row.enabled),
         can_ingest=manifest.ingest_tool is not None,
+        can_sync=any(t.handler == "sync.pull" for t in manifest.tools),
+        oauth_ready=manifest.auth.type == "oauth2" and oauth_client(manifest.id) is not None,
         services=[
             PluginServiceRead(id=s.id, name=s.name, scopes=list(s.scopes), enabled=s.id in on)
             for s in manifest.services
@@ -232,6 +244,10 @@ def revoke_plugin_connection(
     if row is None:
         raise HTTPException(404, "Connection not found")
     vault.forget(db, row)
+    for job in db.scalars(select(SyncJob).where(SyncJob.connection_id == row.id)):
+        job.status = "paused"
+        job.last_error = "connection_revoked"
+        job.next_run_at = None
     row.status = "revoked"
     row.updated_at = datetime.now(UTC)
     audit(
@@ -247,6 +263,69 @@ def revoke_plugin_connection(
     return Response(status_code=204)
 
 
+@router.post("/plugins/{plugin_id}/oauth/start", response_model=OAuthStarted)
+def start_plugin_oauth(
+    plugin_id: str,
+    body: OAuthStart,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> OAuthStarted:
+    require_scope(access, "connectors:manage")
+    manifest = _manifest_or_404(plugin_id)
+    try:
+        url = oauth.start(db, access, manifest, body.alias)
+    except oauth.OAuthError as exc:
+        status = 503 if exc.code.endswith("not_configured") else 409
+        raise HTTPException(status, exc.code) from exc
+    return OAuthStarted(authorize_url=url)
+
+
+def _console(result: str) -> RedirectResponse:
+    base = get_settings().public_base_url.rstrip("/")
+    return RedirectResponse(f"{base}/#/console/connectors?oauth={result}", status_code=303)
+
+
+@router.get("/plugins/{plugin_id}/oauth/callback", include_in_schema=False)
+def plugin_oauth_callback(
+    plugin_id: str,
+    state: str = Query("", max_length=200),
+    code: str = Query("", max_length=4000),
+    error: str = Query("", max_length=200),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    """The provider's redirect. Carries no Brain credential; only the state row decides
+    whose connection this is, and the response never echoes a code or token."""
+    if error:
+        # Consume the state so a denied consent cannot be completed later.
+        try:
+            oauth.complete(db, plugin_id, state, "")
+        except oauth.OAuthError:
+            pass
+        return _console("denied")
+    try:
+        oauth.complete(db, plugin_id, state, code)
+    except oauth.OAuthError as exc:
+        return _console(exc.code)
+    return _console("connected")
+
+
+def _job_read(row: SyncJob) -> SyncJobRead:
+    return SyncJobRead.model_validate(row, from_attributes=True)
+
+
+def _owned_job(db: Session, access: WorkspaceAccess, job_id: str) -> SyncJob:
+    row = db.scalar(
+        select(SyncJob).where(
+            SyncJob.id == job_id,
+            SyncJob.workspace_id == access.workspace_id,
+            SyncJob.user_id == connection_owner(access),
+        )
+    )
+    if row is None:
+        raise HTTPException(404, "Sync job not found")
+    return row
+
+
 @router.get("/sync-jobs", response_model=list[SyncJobRead])
 def list_sync_jobs(
     access: WorkspaceAccess = Depends(_resolve_access), db: Session = Depends(get_db)
@@ -260,4 +339,110 @@ def list_sync_jobs(
         )
         .order_by(SyncJob.created_at.desc())
     ).all()
-    return [SyncJobRead.model_validate(row, from_attributes=True) for row in rows]
+    return [_job_read(row) for row in rows]
+
+
+@router.post("/sync-jobs", response_model=SyncJobRead, status_code=201)
+def create_sync_job(
+    body: SyncJobCreate,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> SyncJobRead:
+    require_scope(access, "connectors:manage")
+    connection = db.scalar(
+        select(PluginConnection).where(
+            PluginConnection.id == body.connection_id,
+            PluginConnection.workspace_id == access.workspace_id,
+            PluginConnection.user_id == connection_owner(access),
+        )
+    )
+    if (
+        connection is None
+        or owned_connection(db, access, connection.plugin_id, connection.id) is None
+    ):
+        raise HTTPException(404, "Connection not found")
+    if connection.status != "active":
+        raise HTTPException(409, "connection_not_active")
+    manifest = _manifest_or_404(connection.plugin_id)
+    service = manifest.service(body.service)
+    if service is None or manifest.sync_tool(body.service) is None:
+        raise HTTPException(422, "This service does not sync")
+    if body.service not in enabled_services(plugin_row(db, access.workspace_id, manifest.id)):
+        raise HTTPException(409, "plugin_not_enabled")
+    granted = set(json.loads(connection.scopes or "[]"))
+    if not set(service.scopes) <= granted:
+        raise HTTPException(409, "scope_not_granted")
+    existing = db.scalar(
+        select(SyncJob).where(
+            SyncJob.connection_id == connection.id, SyncJob.service == body.service
+        )
+    )
+    if existing is not None:
+        raise HTTPException(409, "already_syncing")
+    now = datetime.now(UTC)
+    row = SyncJob(
+        id=new_id("syn"),
+        workspace_id=access.workspace_id,
+        user_id=connection.user_id,
+        connection_id=connection.id,
+        plugin_id=manifest.id,
+        service=body.service,
+        status="idle",
+        sensitivity=body.sensitivity,
+        interval_minutes=body.interval_minutes,
+        next_run_at=now,
+        created_at=now,
+    )
+    db.add(row)
+    audit(
+        db,
+        access.workspace_id,
+        "sync.created",
+        "sync_job",
+        row.id,
+        f"{manifest.name} {service.name} through {connection.alias}",
+        actor=access,
+    )
+    db.commit()
+    db.refresh(row)
+    return _job_read(row)
+
+
+@router.post("/sync-jobs/{job_id}/run", response_model=SyncJobRead)
+def run_sync_job(
+    job_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> SyncJobRead:
+    require_scope(access, "connectors:manage")
+    row = _owned_job(db, access, job_id)
+    if row.status != "running":
+        row.status = "idle"
+        row.last_error = ""
+        row.next_run_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(row)
+    return _job_read(row)
+
+
+@router.delete("/sync-jobs/{job_id}", status_code=204)
+def delete_sync_job(
+    job_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> Response:
+    require_scope(access, "connectors:manage")
+    row = _owned_job(db, access, job_id)
+    db.execute(delete(SyncedItem).where(SyncedItem.sync_job_id == row.id))
+    db.delete(row)
+    audit(
+        db,
+        access.workspace_id,
+        "sync.deleted",
+        "sync_job",
+        job_id,
+        f"{row.plugin_id} {row.service}; synced sources stay",
+        actor=access,
+    )
+    db.commit()
+    return Response(status_code=204)
