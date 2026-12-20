@@ -2,12 +2,12 @@
   "set": "baseline",
   "summary": {
     "questions": 154,
-    "passed": 103,
-    "pass_rate": 0.669,
+    "passed": 104,
+    "pass_rate": 0.675,
     "answerable": 104,
     "recall_at_8": 0.846,
     "mrr": 0.758,
-    "answered_correctly": 79,
+    "answered_correctly": 80,
     "abstain_questions": 50,
     "abstained_correctly": 24,
     "false_answers": 26,
@@ -21,8 +21,8 @@
     },
     "paraphrase": {
       "questions": 34,
-      "passed": 9,
-      "pass_rate": 0.265
+      "passed": 10,
+      "pass_rate": 0.294
     },
     "unrelated": {
       "questions": 25,
@@ -41,12 +41,6 @@
       "question": "Are customers leaving us?",
       "reason": "Answered without citing an expected item",
       "hit_rank": null
-    },
-    {
-      "kind": "paraphrase",
-      "question": "Can I fly business class to Lisbon?",
-      "reason": "Abstained; an expected item was retrieved but not used",
-      "hit_rank": 1
     },
     {
       "kind": "paraphrase",

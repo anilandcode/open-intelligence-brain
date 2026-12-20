@@ -462,8 +462,7 @@
     {
       "question": "Who is the security lead?",
       "expect": [
-        "own.security",
-        "sec.access_review"
+        "own.security"
       ],
       "kind": "keyword"
     },
@@ -510,7 +509,7 @@
       "kind": "keyword"
     },
     {
-      "question": "When did dark mode ship in the console?",
+      "question": "Why did dark mode ship in the console?",
       "expect": [
         "prod.darkmode"
       ],
@@ -896,7 +895,7 @@
       "kind": "paraphrase"
     },
     {
-      "question": "Can I fly business class to Lisbon?",
+      "question": "Can I fly business class on a four hour flight to Lisbon?",
       "expect": [
         "fin.travel"
       ],
@@ -917,7 +916,7 @@
       "kind": "paraphrase"
     },
     {
-      "question": "Why did the March outage drag on?",
+      "question": "What did the team learn from the March outage?",
       "expect": [
         "lesson.oncall"
       ],

@@ -2,24 +2,26 @@
 
 A set is a small fictional knowledge base (documents whose sentences are the
 facts) and questions about it, stored in `eval_sets/<name>.json`. Loading a
-set captures each document through the normal ingest path and approves the
-proposal for every fact, then records the questions as `eval_questions` so
-`answer_eval.run_eval` scores them exactly as it scores a real workspace.
+set captures each document through the sources API and approves the proposal
+for every fact through the approval endpoint, then records the questions as
+`eval_questions` so `answer_eval.run_eval` scores them exactly as it scores a
+real workspace.
 
 Every question has a kind: `keyword` reuses the fact's wording,
 `paraphrase` does not, and `unrelated` and `near_miss` must abstain.
 
     python -m brain.question_set [name] [--json PATH] [--markdown PATH]
 
-The command runs against a throwaway SQLite database with no hosted model and
-no embedding provider, so the numbers measure the default keyword path and
-never touch a real Brain.
+The command runs against a throwaway SQLite database in strict local mode, with
+no memory engine, hosted model or embedding provider, so the numbers measure
+the default keyword path and never touch a real Brain or a hosted service.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import sys
 import tempfile
 from collections import Counter
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
+    from fastapi.testclient import TestClient
 
     from .answer_eval import QuestionResult
 
@@ -63,61 +65,62 @@ def check_set(data: dict[str, Any]) -> list[str]:
     return problems
 
 
-def load_set(db: Session, workspace_id: str, data: dict[str, Any]) -> dict[str, str]:
-    """Capture and approve a set's facts, then add its questions.
+def load_set(client: TestClient, headers: dict[str, str], data: dict[str, Any]) -> dict[str, str]:
+    """Capture and approve a set's facts, then add its questions, all over the API.
 
+    Sources go through `POST /api/v1/sources`, every fact is approved through
+    the approval endpoint and questions through `POST /api/v1/eval/questions`,
+    so the set reaches canonical knowledge the only way a real Brain allows.
     Returns the question id -> kind map. Raises if a fact does not come out of
     extraction as its own proposal, since the set would then test nothing.
     """
-    from sqlalchemy import select
-
-    from .models import EvalQuestion, Proposal
-    from .schemas import SourceCreate
-    from .services import approve_proposal, create_source_with_proposals, new_id
-
     problems = check_set(data)
     if problems:
         raise ValueError("; ".join(problems))
+
+    def call(method: str, path: str, **kwargs: Any) -> Any:
+        response = client.request(method, path, headers=headers, **kwargs)
+        if response.status_code >= 400:
+            raise RuntimeError(f"{method} {path} failed: {response.status_code} {response.text}")
+        return response.json()
+
     knowledge_ids: dict[str, str] = {}
     for doc in data["documents"]:
         facts: dict[str, str] = doc["facts"]
-        source = create_source_with_proposals(
-            db,
-            SourceCreate(
-                title=doc["title"],
-                kind=doc.get("kind", "note"),
-                sensitivity=doc.get("sensitivity", "internal"),
-                content=" ".join(facts.values()),
-            ),
-            workspace_id,
-            allow_auto_approval=False,
+        source = call(
+            "POST",
+            "/api/v1/sources",
+            json={
+                "title": doc["title"],
+                "kind": doc.get("kind", "note"),
+                "sensitivity": doc.get("sensitivity", "internal"),
+                "content": " ".join(facts.values()),
+            },
         )
         proposals = {
-            proposal.statement: proposal
-            for proposal in db.scalars(
-                select(Proposal).where(
-                    Proposal.source_id == source.id, Proposal.status == "proposed"
-                )
-            )
+            proposal["statement"]: proposal["id"]
+            for proposal in call("GET", "/api/v1/proposals", params={"status": "proposed"})
+            if proposal["source_id"] == source["id"]
         }
         for key, statement in facts.items():
-            proposal = proposals.get(statement)
-            if proposal is None:
+            proposal_id = proposals.get(statement)
+            if proposal_id is None:
                 raise ValueError(f"Fact {key} did not become a proposal")
-            knowledge_ids[key] = approve_proposal(db, proposal, None, None).id
+            approved = call("POST", f"/api/v1/proposals/{proposal_id}/approve", json={})
+            knowledge_ids[key] = approved["id"]
     kinds: dict[str, str] = {}
     for item in data["questions"]:
-        row = EvalQuestion(
-            id=new_id("evq"),
-            workspace_id=workspace_id,
-            question=item["question"],
-            expected_ids=json.dumps([knowledge_ids[k] for k in item.get("expect", [])]),
-            expect_abstain=bool(item.get("abstain")),
-            note=item["kind"],
+        row = call(
+            "POST",
+            "/api/v1/eval/questions",
+            json={
+                "question": item["question"],
+                "expected_ids": [knowledge_ids[k] for k in item.get("expect", [])],
+                "expect_abstain": bool(item.get("abstain")),
+                "note": item["kind"],
+            },
         )
-        db.add(row)
-        kinds[row.id] = item["kind"]
-    db.commit()
+        kinds[row["id"]] = item["kind"]
     return kinds
 
 
@@ -180,19 +183,33 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_set(db: Session, workspace_id: str, name: str = "baseline") -> dict[str, Any]:
-    """Load a set into an empty workspace and score it with the hosted paths off."""
+def run_set(
+    client: TestClient, headers: dict[str, str], workspace_id: str, name: str = "baseline"
+) -> dict[str, Any]:
+    """Load a set into an empty workspace and score it with every hosted path off.
+
+    Strict local mode is forced for the run, so capture uses the deterministic
+    extractor and no configured memory engine, chat model or embedder is ever
+    called, whatever the settings say.
+    """
     from .access import ReadScope
     from .answer_eval import run_eval
+    from .config import get_settings
+    from .database import SessionLocal
     from .embeddings import reset_embedder, set_embedder
     from .llm import reset_chat_model, set_chat_model
 
+    settings = get_settings()
+    strict = settings.strict_local
+    settings.strict_local = True
     set_chat_model(None)
     set_embedder(None)
     try:
-        kinds = load_set(db, workspace_id, read_set(name))
-        summary, results = run_eval(db, ReadScope(workspace_id, "owner"))
+        kinds = load_set(client, headers, read_set(name))
+        with SessionLocal() as db:
+            summary, results = run_eval(db, ReadScope(workspace_id, "owner"))
     finally:
+        settings.strict_local = strict
         reset_chat_model()
         reset_embedder()
     return build_report(name, summary, results, kinds)
@@ -211,17 +228,22 @@ def main(argv: list[str] | None = None) -> int:
     temp_dir = tempfile.mkdtemp(prefix="open_brain_eval_")
     os.environ["BRAIN_DATABASE_URL"] = f"sqlite:///{temp_dir}/eval.db"
     os.environ["BRAIN_SEED_DEMO"] = "false"
+    os.environ["BRAIN_STRICT_LOCAL"] = "true"
+    os.environ["BRAIN_RATE_LIMIT_ENABLED"] = "false"
+    token = secrets.token_urlsafe(32)
+    os.environ["BRAIN_OWNER_TOKEN"] = token
+
+    from fastapi.testclient import TestClient
 
     from .access import ensure_default_workspace
-    from .database import Base, SessionLocal, engine
-    from .retrieval import ensure_fts
+    from .database import SessionLocal
+    from .main import app
 
-    Base.metadata.create_all(engine)
-    with SessionLocal() as db:
-        workspace = ensure_default_workspace(db)
-        ensure_fts(db)
-        db.commit()
-        report = run_set(db, workspace.id, name)
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            workspace_id = ensure_default_workspace(db).id
+            db.commit()
+        report = run_set(client, {"X-Brain-Token": token}, workspace_id, name)
     if "--json" in outputs:
         Path(outputs["--json"]).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if "--markdown" in outputs:
