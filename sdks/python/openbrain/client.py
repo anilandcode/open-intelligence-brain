@@ -13,18 +13,31 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Optional, Self
 
 
 class BrainError(Exception):
     """Base exception for Open Intelligence Brain SDK errors."""
 
     def __init__(
-        self, message: str, status_code: int | None = None, detail: Any = None
+        self,
+        message: str,
+        status_code: int | None = None,
+        detail: Any = None,
+        headers: Optional[dict[str, str]] = None,  # noqa: UP045
     ):
         super().__init__(message)
         self.status_code = status_code
         self.detail = detail
+        self.headers = headers or {}
+        self.retry_after = next(
+            (
+                value
+                for key, value in self.headers.items()
+                if key.lower() == "retry-after"
+            ),
+            None,
+        )
 
 
 class Brain:
@@ -95,7 +108,10 @@ class Brain:
                 detail = raw_err
                 msg = raw_err
             raise BrainError(
-                f"HTTP {exc.code}: {msg}", status_code=exc.code, detail=detail
+                f"HTTP {exc.code}: {msg}",
+                status_code=exc.code,
+                detail=detail,
+                headers=dict(exc.headers.items()) if exc.headers else {},
             ) from exc
         except urllib.error.URLError as exc:
             raise BrainError(
@@ -165,7 +181,10 @@ class Brain:
                 detail = raw_err
                 msg = raw_err
             raise BrainError(
-                f"HTTP {exc.code}: {msg}", status_code=exc.code, detail=detail
+                f"HTTP {exc.code}: {msg}",
+                status_code=exc.code,
+                detail=detail,
+                headers=dict(exc.headers.items()) if exc.headers else {},
             ) from exc
         except urllib.error.URLError as exc:
             raise BrainError(
@@ -447,6 +466,299 @@ class Brain:
         return self._request(
             "POST", "/api/v1/restore", data=backup_data, headers=headers
         )
+
+    def plugins(self) -> list[dict[str, Any]]:
+        """List plugins available in the selected workspace."""
+        return self._request("GET", "/api/v1/plugins")
+
+    def set_plugin(
+        self,
+        plugin_id: str,
+        enabled: Optional[bool] = None,  # noqa: UP045
+        services: Optional[list[str]] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Enable or disable a plugin and optionally set its enabled services."""
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = enabled
+        if services is not None:
+            payload["services"] = services
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request("PATCH", f"/api/v1/plugins/{plugin}", data=payload)
+
+    def connections(self, plugin_id: str) -> list[dict[str, Any]]:
+        """List this caller's saved connections for a plugin."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request("GET", f"/api/v1/plugins/{plugin}/connections")
+
+    def connect_token(self, plugin_id: str, alias: str, token: str) -> dict[str, Any]:
+        """Save a provider token in the server-side vault."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/plugins/{plugin}/connections",
+            data={"alias": alias, "access_token": token},
+        )
+
+    def start_oauth(self, plugin_id: str, alias: str) -> dict[str, Any]:
+        """Start a provider OAuth flow and return its authorization URL."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/plugins/{plugin}/oauth/start",
+            data={"alias": alias},
+        )
+
+    def revoke_connection(self, plugin_id: str, connection_id: str) -> None:
+        """Revoke a saved provider connection."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        connection = urllib.parse.quote(connection_id, safe="")
+        self._request("DELETE", f"/api/v1/plugins/{plugin}/connections/{connection}")
+
+    def sync_jobs(self) -> list[dict[str, Any]]:
+        """List this caller's provider sync jobs."""
+        return self._request("GET", "/api/v1/sync-jobs")
+
+    def create_sync_job(
+        self,
+        connection_id: str,
+        service: str,
+        sensitivity: str = "private",
+        interval_minutes: int = 60,
+    ) -> dict[str, Any]:
+        """Create a sync job for a saved connection and service."""
+        return self._request(
+            "POST",
+            "/api/v1/sync-jobs",
+            data={
+                "connection_id": connection_id,
+                "service": service,
+                "sensitivity": sensitivity,
+                "interval_minutes": interval_minutes,
+            },
+        )
+
+    def run_sync_job(self, job_id: str) -> dict[str, Any]:
+        """Queue a sync job for its next worker sweep."""
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request("POST", f"/api/v1/sync-jobs/{job}/run")
+
+    def delete_sync_job(self, job_id: str) -> None:
+        """Stop a sync job while keeping its previously captured sources."""
+        job = urllib.parse.quote(job_id, safe="")
+        self._request("DELETE", f"/api/v1/sync-jobs/{job}")
+
+    def start_push(self, job_id: str) -> dict[str, Any]:
+        """Enable provider push notifications for a sync job."""
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request("POST", f"/api/v1/sync-jobs/{job}/push")
+
+    def stop_push(self, job_id: str) -> None:
+        """Stop provider push notifications for a sync job."""
+        job = urllib.parse.quote(job_id, safe="")
+        self._request("DELETE", f"/api/v1/sync-jobs/{job}/push")
+
+    def triggers(self) -> list[dict[str, Any]]:
+        """List provider watch channels for the selected workspace."""
+        return self._request("GET", "/api/v1/triggers")
+
+    def find_tools(self, query: str = "", plugin: str = "") -> list[dict[str, Any]]:
+        """Find runnable provider tools available to this caller."""
+        return self._request(
+            "GET",
+            "/api/v1/tools",
+            params={"query": query, "plugin": plugin},
+        )
+
+    def tool_schema(self, name: str) -> dict[str, Any]:
+        """Get a tool's input schema and approval metadata."""
+        tool = urllib.parse.quote(name, safe="")
+        return self._request("GET", f"/api/v1/tools/{tool}")
+
+    def run_tool(
+        self, name: str, connection_id: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Run a read tool or stage a write for owner approval."""
+        detail = self.tool_schema(name)
+        if detail.get("risk") == "read":
+            tool = urllib.parse.quote(name, safe="")
+            return self._request(
+                "POST",
+                f"/api/v1/tools/{tool}/run",
+                data={"connection_id": connection_id, "arguments": arguments},
+            )
+        return self._request(
+            "POST",
+            "/api/v1/staged-actions",
+            data={
+                "tool_name": name,
+                "connection_id": connection_id,
+                "payload": arguments,
+            },
+        )
+
+    def tool_calls(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List recent tool calls, capped locally to the requested count."""
+        rows = self._request("GET", "/api/v1/tool-calls")
+        return rows[: max(0, limit)]
+
+    def staged_actions(
+        self,
+        status: Optional[str] = None,  # noqa: UP045
+    ) -> list[dict[str, Any]]:
+        """List staged actions, optionally filtering by status locally."""
+        rows = self._request("GET", "/api/v1/staged-actions")
+        if status is None:
+            return rows
+        expected = status.upper()
+        return [row for row in rows if str(row.get("status", "")).upper() == expected]
+
+    def approve_action(
+        self,
+        action_id: str,
+        payload_sha256: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Approve a staged action, optionally pinning its payload digest."""
+        action = urllib.parse.quote(action_id, safe="")
+        data = (
+            {"payload_sha256": payload_sha256} if payload_sha256 is not None else None
+        )
+        return self._request(
+            "POST", f"/api/v1/staged-actions/{action}/approve", data=data
+        )
+
+    def reject_action(self, action_id: str) -> dict[str, Any]:
+        """Reject a pending staged action."""
+        action = urllib.parse.quote(action_id, safe="")
+        return self._request("POST", f"/api/v1/staged-actions/{action}/reject")
+
+    def tool_grants(self) -> list[dict[str, Any]]:
+        """List grants for provider tools on this caller's connections."""
+        return self._request("GET", "/api/v1/tool-grants")
+
+    def grant_tools(
+        self, credential_id: str, connection_id: str, tool_names: list[str]
+    ) -> list[dict[str, Any]]:
+        """Grant an API credential access to selected provider tools."""
+        return self._request(
+            "POST",
+            "/api/v1/tool-grants",
+            data={
+                "credential_id": credential_id,
+                "connection_id": connection_id,
+                "tools": tool_names,
+            },
+        )
+
+    def revoke_grant(self, grant_id: str) -> None:
+        """Revoke a provider tool grant."""
+        grant = urllib.parse.quote(grant_id, safe="")
+        self._request("DELETE", f"/api/v1/tool-grants/{grant}")
+
+    def webhooks(self) -> list[dict[str, Any]]:
+        """List webhook triggers for this caller."""
+        return self._request("GET", "/api/v1/webhooks")
+
+    def create_webhook(
+        self, name: str, channel: str, format: str = "brain"
+    ) -> dict[str, Any]:
+        """Create a signed webhook; its secret is returned only once."""
+        return self._request(
+            "POST",
+            "/api/v1/webhooks",
+            data={"name": name, "channel": channel, "format": format},
+        )
+
+    def delete_webhook(self, webhook_id: str) -> None:
+        """Disable a webhook trigger."""
+        webhook = urllib.parse.quote(webhook_id, safe="")
+        self._request("DELETE", f"/api/v1/webhooks/{webhook}")
+
+    def mcp_servers(self) -> list[dict[str, Any]]:
+        """List imported MCP servers in this workspace."""
+        return self._request("GET", "/api/v1/mcp-servers")
+
+    def add_mcp_server(
+        self, name: str, slug: str, url: str, auth_type: str
+    ) -> dict[str, Any]:
+        """Import a remote MCP server for administrator review."""
+        return self._request(
+            "POST",
+            "/api/v1/mcp-servers",
+            data={
+                "name": name,
+                "slug": slug,
+                "url": url,
+                "auth_type": auth_type,
+            },
+        )
+
+    def refresh_mcp_server(self, server_id: str) -> dict[str, Any]:
+        """Refresh a server's remote tool definitions."""
+        server = urllib.parse.quote(server_id, safe="")
+        return self._request("POST", f"/api/v1/mcp-servers/{server}/refresh")
+
+    def set_mcp_tool(
+        self,
+        server_id: str,
+        tool_id: str,
+        status: Optional[str] = None,  # noqa: UP045
+        risk: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Review an MCP tool's status or risk classification."""
+        server = urllib.parse.quote(server_id, safe="")
+        tool = urllib.parse.quote(tool_id, safe="")
+        data: dict[str, Any] = {}
+        if status is not None:
+            data["status"] = status
+        if risk is not None:
+            data["risk"] = risk
+        return self._request(
+            "PATCH",
+            f"/api/v1/mcp-servers/{server}/tools/{tool}",
+            data=data,
+        )
+
+    def delete_mcp_server(self, server_id: str) -> None:
+        """Disable a remote MCP server and revoke its connections."""
+        server = urllib.parse.quote(server_id, safe="")
+        self._request("DELETE", f"/api/v1/mcp-servers/{server}")
+
+    def tool_policies(self) -> list[dict[str, Any]]:
+        """List workspace provider-tool policy rules."""
+        return self._request("GET", "/api/v1/tool-policies")
+
+    def create_tool_policy(
+        self,
+        tool_pattern: str,
+        effect: str,
+        recipient_domains: Optional[list[str]] = None,  # noqa: UP045
+        applies_to: str = "all",
+        enabled: bool = True,
+        name: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Create a provider-tool rule; defaults its display name to the pattern."""
+        return self._request(
+            "POST",
+            "/api/v1/tool-policies",
+            data={
+                "name": name or tool_pattern,
+                "tool_pattern": tool_pattern,
+                "effect": effect,
+                "recipient_domains": recipient_domains,
+                "applies_to": applies_to,
+                "enabled": enabled,
+            },
+        )
+
+    def delete_tool_policy(self, policy_id: str) -> None:
+        """Delete a provider-tool policy rule."""
+        policy = urllib.parse.quote(policy_id, safe="")
+        self._request("DELETE", f"/api/v1/tool-policies/{policy}")
+
+    def vault_status(self) -> dict[str, Any]:
+        """Return key identifiers and encrypted-entry counts, never key material."""
+        return self._request("GET", "/api/v1/admin/vault/status")
 
     def __enter__(self) -> Self:
         return self

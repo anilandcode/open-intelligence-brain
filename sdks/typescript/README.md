@@ -54,6 +54,37 @@ if (pending.length > 0) {
 }
 ```
 
+## Connected tools
+
+The SDK wraps the existing plugin and tool routes. Provider credentials stay in
+the server-side vault. Read results are untrusted provider content; write calls
+return a staged action for owner approval.
+
+```typescript
+const plugins = await brain.plugins();
+await brain.setPlugin("google", { enabled: true, services: ["gmail"] });
+const connections = await brain.connections("google");
+const tools = await brain.findTools("gmail", "google");
+
+const result = await brain.runTool(
+  "GOOGLE_GMAIL_SEARCH",
+  connections[0].id,
+  { query: "from:alice@example.com" },
+);
+
+if ("untrusted" in result && result.untrusted) {
+  console.log("Untrusted provider result:", result.data);
+} else if ("payload_sha256" in result) {
+  console.log("Waiting for owner approval:", result.id);
+}
+```
+
+Other methods cover OAuth and token connections, sync jobs and push triggers,
+tool grants, staged-action decisions, webhooks, reviewed MCP servers, tool
+policies, and vault status. `approveAction(id, payloadSha256)` pins the staged
+payload digest; callers should obtain the digest from `stagedActions()` and
+present the rendered request to a human before approving.
+
 ## License
 
 Apache-2.0
