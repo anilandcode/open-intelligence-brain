@@ -14,9 +14,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
+from .config import get_settings
 from .models import (
     DEFAULT_WORKSPACE_ID,
     AuditEvent,
@@ -241,6 +242,15 @@ def ensure_default_workspace(db: Session) -> Workspace:
     return workspace
 
 
+def set_workspace_context(db: Session, workspace_id: str) -> None:
+    if get_settings().db_rls and db.get_bind().dialect.name == "postgresql":
+        db.info["brain.workspace_id"] = workspace_id
+        db.execute(
+            text("SELECT set_config('brain.workspace_id', :workspace_id, false)"),
+            {"workspace_id": workspace_id},
+        )
+
+
 def resolve_request_access(
     db: Session,
     x_brain_token: str,
@@ -267,13 +277,16 @@ def resolve_request_access(
         from .sessions import resolve_session_access
 
         try:
-            return resolve_session_access(db, x_brain_session, x_brain_workspace)
+            access = resolve_session_access(db, x_brain_session, x_brain_workspace)
         except AccessDenied as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    try:
-        return resolve_workspace(db, x_brain_token, x_brain_workspace)
-    except AccessDenied as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    else:
+        try:
+            access = resolve_workspace(db, x_brain_token, x_brain_workspace)
+        except AccessDenied as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    set_workspace_context(db, access.workspace_id)
+    return access
 
 
 def resolve_workspace(

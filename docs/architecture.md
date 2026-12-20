@@ -140,6 +140,27 @@ action moves PENDING to EXECUTING by atomic conditional update, so a
 double-clicked Approve is a 409, never a duplicate post. The integration is
 optional and offline by default (`BRAIN_MAB_BRIDGE_URL` empty means 503).
 
+## Tool platform hardening
+
+- New provider credentials use envelope encryption: random DEKs seal tokens,
+  and the active key from `BRAIN_VAULT_KEYS` (or optional OCI KMS) wraps each
+  DEK. `BRAIN_VAULT_KEY` remains a backward-compatible single-key setting,
+  including format-1 reads; new writes still use format 2 with its derived key
+  id. Existing rows need no migration before they can be read.
+- Workspace `tool_policies` are checked during discovery, execution, staging
+  and approval. Approval re-checks the staged arguments against current rules.
+- Provider text is screened for hidden controls and known injection patterns.
+  Tool results keep advisory flag codes; flagged provider events are not
+  investigated automatically.
+- Read and stage budgets count `tool_calls` per workspace and credential or
+  user, so limits work across API and worker processes.
+- PostgreSQL RLS is optional (`BRAIN_DB_RLS=on`) and applies to the listed
+  operational tables only. Request access resolution sets session-level
+  `brain.workspace_id`; pool checkin clears it. The setting is off by default.
+
+See [key rotation and RLS operations](security-hardening-ops.md) for deployment
+and recovery procedures.
+
 ## Invariants
 
 1. Raw sources, proposals, and canonical knowledge use different tables.

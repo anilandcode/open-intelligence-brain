@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -100,7 +101,10 @@ class Settings(BaseSettings):
 
     # Token vault for plugin connections: 32 random bytes, URL-safe base64.
     # Empty keeps stored connections unavailable; one-time tokens still work.
-    vault_key: str = ""
+    vault_key: str = Field(default="", repr=False)
+    vault_keys: str = Field(default="", repr=False)
+    vault_oci_key_ocid: str = ""
+    vault_oci_crypto_endpoint: str = ""
     # JSON map of plugin id -> {"client_id", "client_secret"} used only for
     # server-side OAuth refresh. Supplied by the operator, never by a request.
     plugin_oauth_clients: str = ""
@@ -108,6 +112,9 @@ class Settings(BaseSettings):
     # Deployment environment: "development", "test", or "production"
     env: str = "development"
     rate_limit_enabled: bool = True
+    tool_reads_per_minute: int = Field(default=60, ge=1)
+    tool_stages_per_hour: int = Field(default=30, ge=1)
+    db_rls: bool = False
 
     # First-owner bootstrap allowlist: comma-separated emails allowed to claim
     # the default workspace while it has no members. On a public deployment an
@@ -145,6 +152,48 @@ class Settings(BaseSettings):
     scratchpad_max_notes: int = 200
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="BRAIN_", extra="ignore")
+
+    @model_validator(mode="after")
+    def validate_vault_configuration(self):
+        import base64
+        import binascii
+        import importlib.util
+        import re
+
+        def validate_key(raw: str, *, urlsafe: bool = False) -> None:
+            if urlsafe and not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", raw):
+                raise ValueError("vault key must be URL-safe base64")
+            try:
+                decoded = base64.urlsafe_b64decode(raw.strip() + "=" * (-len(raw.strip()) % 4))
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("vault key is not valid base64") from exc
+            if len(decoded) != 32:
+                raise ValueError("vault key must decode to 32 bytes")
+
+        if self.vault_key:
+            validate_key(self.vault_key)
+        if self.vault_keys:
+            seen: set[str] = set()
+            entries = self.vault_keys.split(",")
+            for raw_entry in entries:
+                entry = raw_entry.strip()
+                if entry.count(":") != 1:
+                    raise ValueError("BRAIN_VAULT_KEYS entries must be kid:base64url32")
+                kid, encoded = (part.strip() for part in entry.split(":", 1))
+                if not re.fullmatch(r"[a-z0-9-]{1,16}", kid):
+                    raise ValueError("BRAIN_VAULT_KEYS kid must match [a-z0-9-]{1,16}")
+                if kid in seen:
+                    raise ValueError(f"duplicate BRAIN_VAULT_KEYS kid: {kid}")
+                seen.add(kid)
+                validate_key(encoded, urlsafe=True)
+        if bool(self.vault_oci_key_ocid) != bool(self.vault_oci_crypto_endpoint):
+            raise ValueError(
+                "BRAIN_VAULT_OCI_KEY_OCID and BRAIN_VAULT_OCI_CRYPTO_ENDPOINT "
+                "must be configured together"
+            )
+        if self.vault_oci_key_ocid and importlib.util.find_spec("oci") is None:
+            raise ValueError("OCI vault configured but the optional oci package is not installed")
+        return self
 
     @property
     def is_public_deployment(self) -> bool:

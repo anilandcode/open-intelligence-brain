@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PluginServiceRead(BaseModel):
@@ -153,6 +154,7 @@ class McpServerToolRead(BaseModel):
     remote_name: str
     name: str
     description: str
+    screening_flags: list[str] = Field(default_factory=list)
     risk: str
     risk_source: str
     status: str
@@ -200,6 +202,7 @@ class ToolRunResult(BaseModel):
     untrusted: bool
     data: dict
     truncated: bool
+    screening: dict = Field(default_factory=lambda: {"flags": []})
     source_id: str | None = None
 
 
@@ -231,6 +234,7 @@ class ToolCatalogRead(BaseModel):
     risk: str
     needs_approval: bool
     connections: list[ToolConnectionRead]
+    policy_notes: list[str] = Field(default_factory=list)
 
 
 class ToolDetailRead(ToolCatalogRead):
@@ -241,6 +245,68 @@ class ToolGrantCreate(BaseModel):
     credential_id: str = Field(min_length=1, max_length=32)
     connection_id: str = Field(min_length=1, max_length=64)
     tools: list[str] = Field(min_length=1, max_length=50)
+
+
+_RECIPIENT_HOSTNAME = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def _validate_recipient_domains(domains: list[str] | None) -> list[str] | None:
+    if domains is None:
+        return None
+    if any(not _RECIPIENT_HOSTNAME.fullmatch(domain) for domain in domains):
+        raise ValueError("recipient domains must be lowercase hostnames")
+    return list(dict.fromkeys(domains))
+
+
+class ToolPolicyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    tool_pattern: str = Field(min_length=1, max_length=100)
+    effect: Literal["deny", "owner_admin_approval"]
+    recipient_domains: list[str] | None = Field(default=None, max_length=50)
+    applies_to: Literal["all", "agent_keys"] = "all"
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, name: str) -> str:
+        name = name.strip()
+        if not name:
+            raise ValueError("name must not be empty")
+        return name
+
+    @field_validator("recipient_domains")
+    @classmethod
+    def validate_recipient_domains(cls, domains: list[str] | None) -> list[str] | None:
+        return _validate_recipient_domains(domains)
+
+
+class ToolPolicyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    tool_pattern: str | None = Field(default=None, min_length=1, max_length=100)
+    effect: Literal["deny", "owner_admin_approval"] | None = None
+    recipient_domains: list[str] | None = Field(default=None, max_length=50)
+    applies_to: Literal["all", "agent_keys"] | None = None
+    enabled: bool | None = None
+
+    @field_validator("recipient_domains")
+    @classmethod
+    def validate_recipient_domains(cls, domains: list[str] | None) -> list[str] | None:
+        return _validate_recipient_domains(domains)
+
+
+class ToolPolicyRead(BaseModel):
+    id: str
+    name: str
+    tool_pattern: str
+    effect: str
+    recipient_domains: list[str] | None
+    applies_to: str
+    enabled: bool
+    created_by: str
+    created_at: datetime
 
 
 class ToolGrantRead(BaseModel):

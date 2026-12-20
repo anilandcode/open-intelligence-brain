@@ -235,6 +235,11 @@ def _parser() -> argparse.ArgumentParser:
 
     mcp_config = commands.add_parser("mcp-config", help="Print MCP client configuration")
     _add_data_dir(mcp_config)
+
+    vault = commands.add_parser("vault", help="Manage encrypted provider credentials")
+    vault_commands = vault.add_subparsers(dest="vault_command", required=True)
+    rotate = vault_commands.add_parser("rotate", help="Rewrap vault entries with the active key")
+    rotate.add_argument("--dry-run", action="store_true", help="Count entries without rewrapping")
     return parser
 
 
@@ -327,6 +332,21 @@ def _mcp_config(data_dir: Path | None) -> int:
     return 0
 
 
+def _vault_rotate(dry_run: bool) -> int:
+    from .database import SessionLocal
+    from .plugins.vault import rewrap_all
+
+    try:
+        _initialize_storage()
+        with SessionLocal() as db:
+            counts = rewrap_all(db, dry_run=dry_run)
+    except Exception as exc:
+        print(f"Vault rotation failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(counts, sort_keys=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     old_umask = os.umask(0o077) if not _is_windows() else None
@@ -337,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             return _serve(args)
         if args.command == "mcp":
             return _run_mcp(args)
+        if args.command == "vault":
+            return _vault_rotate(args.dry_run)
 
         try:
             _, token = _personal_data(args.data_dir)

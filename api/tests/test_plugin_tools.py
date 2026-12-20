@@ -22,7 +22,7 @@ from brain.plugins import egress, oauth
 from brain.plugins.builders import BUILDERS
 from brain.plugins.builders import ToolArgumentError as BuilderArgumentError
 from brain.plugins.manifest import PluginManifest
-from brain.plugins.models import PluginConnection, ToolCall
+from brain.plugins.models import PluginConnection, ToolCall, ToolPolicy
 from brain.plugins.registry import ResolvedTool, load_manifests
 from brain.plugins.tools import render, request_digest
 
@@ -304,6 +304,113 @@ def test_read_tool_logs_only_argument_names_and_never_token(
     assert ACCESS not in caplog.text
 
 
+def test_pattern_policy_blocks_run_and_hides_tool_discovery(client, google_ready, monkeypatch):
+    connection = _connect(client, monkeypatch, "gmail")
+    with SessionLocal() as db:
+        db.add(
+            ToolPolicy(
+                id="tpl_deny_mail",
+                workspace_id="ws_default",
+                name="Block Gmail search",
+                tool_pattern="GOOGLE_GMAIL_SEARCH",
+                effect="deny",
+                recipient_domains=None,
+                applies_to="all",
+                enabled=True,
+                created_by="owner",
+            )
+        )
+        db.commit()
+
+    discovery = client.get("/api/v1/tools?plugin=google", headers=OWNER)
+    assert discovery.status_code == 200, discovery.text
+    assert all(row["name"] != "GOOGLE_GMAIL_SEARCH" for row in discovery.json())
+    schema = client.get("/api/v1/tools/GOOGLE_GMAIL_SEARCH", headers=OWNER)
+    assert schema.status_code == 404
+
+    result = _run_tool(client, connection, {"query": "launch", "max_results": 5})
+    assert result.status_code == 403
+    assert result.json()["detail"] == "blocked_by_policy:tpl_deny_mail"
+    with SessionLocal() as db:
+        call = db.scalars(select(ToolCall)).one()
+        assert call.status == "blocked"
+        assert json.loads(call.arg_names) == ["max_results", "query"]
+
+
+def test_recipient_policy_blocks_write_stage_and_approval_rechecks_new_rules(
+    client, google_ready, monkeypatch
+):
+    connection = _connect(client, monkeypatch, "gmail-drafts")
+    with SessionLocal() as db:
+        db.add(
+            ToolPolicy(
+                id="tpl_recipient",
+                workspace_id="ws_default",
+                name="Restrict recipients",
+                tool_pattern="GOOGLE_GMAIL_CREATE_DRAFT",
+                effect="deny",
+                recipient_domains=json.dumps(["example.com"]),
+                applies_to="all",
+                enabled=True,
+                created_by="owner",
+            )
+        )
+        db.commit()
+    blocked = client.post(
+        "/api/v1/staged-actions",
+        headers=OWNER,
+        json={
+            "tool_name": "GOOGLE_GMAIL_CREATE_DRAFT",
+            "connection_id": connection["id"],
+            "account_alias": "default",
+            "payload": {
+                "to": ["person@outside.test"],
+                "subject": "Plan",
+                "body": "Ready.",
+            },
+        },
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"] == "blocked_by_policy:tpl_recipient"
+
+    with SessionLocal() as db:
+        db.query(ToolPolicy).delete()
+        db.commit()
+    action = _stage_write(
+        client,
+        connection,
+        payload={
+            "to": ["person@outside.test"],
+            "subject": "Plan",
+            "body": "Ready.",
+        },
+    )
+    with SessionLocal() as db:
+        db.add(
+            ToolPolicy(
+                id="tpl_added_later",
+                workspace_id="ws_default",
+                name="Restrict recipients added later",
+                tool_pattern="GOOGLE_GMAIL_CREATE_DRAFT",
+                effect="deny",
+                recipient_domains=json.dumps(["example.com"]),
+                applies_to="all",
+                enabled=True,
+                created_by="owner",
+            )
+        )
+        db.commit()
+    approval = client.post(
+        f"/api/v1/staged-actions/{action['id']}/approve",
+        headers=OWNER,
+    )
+    assert approval.status_code == 403
+    assert approval.json()["detail"] == "blocked_by_policy:tpl_added_later"
+    with SessionLocal() as db:
+        call = db.scalars(select(ToolCall).where(ToolCall.status == "blocked")).all()
+        assert len(call) == 2
+
+
 def test_capture_creates_review_source_without_knowledge(client, google_ready, monkeypatch):
     connection = _connect(client, monkeypatch, "gmail")
     monkeypatch.setattr(
@@ -446,10 +553,12 @@ def test_member_cannot_approve_external_send_and_owner_executes_once(
     assert len(seen) == 1 and seen[0][1] == ACCESS
     assert seen[0][0].url.endswith("/users/me/messages/send")
     with SessionLocal() as db:
-        call = db.scalars(select(ToolCall)).one()
+        call = db.scalars(select(ToolCall).where(ToolCall.status == "ok")).one()
         assert call.staged_action_id == action["id"]
         assert json.loads(call.arg_names) == ["body", "subject", "to"]
         assert "The plan is ready." not in call.arg_names
+        staged = db.scalars(select(ToolCall).where(ToolCall.status == "staged")).one()
+        assert staged.staged_action_id == action["id"]
     again = client.post(
         f"/api/v1/staged-actions/{action['id']}/approve",
         headers=OWNER,

@@ -7,24 +7,29 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from math import ceil
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import HTTPException
 from jsonschema import Draft202012Validator, FormatChecker
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..access import WorkspaceAccess, actor_ref, require_scope
+from ..config import get_settings
 from ..connections import StagedAction
 from ..credentials import api_credential_is_active
 from ..models import ApiCredential, new_id
 from ..schemas import SourceCreate
 from ..services import create_source_with_proposals
-from . import builders, egress, mcp_client, vault
+from . import builders, egress, mcp_client, screening, vault
 from .manifest import PluginManifest, ToolSpec
 from .models import PluginConnection, ToolCall, ToolGrant
+from .policies import check_policy
 from .registry import (
+    ResolvedTool,
     ToolUnavailable,
     enabled_services,
     manifest_catalog,
@@ -226,6 +231,43 @@ def _args_digest(args: dict) -> str:
     return hashlib.sha256(_canonical(args)).hexdigest()
 
 
+def enforce_tool_rate_limit(db: Session, access: WorkspaceAccess, action: str) -> None:
+    settings = get_settings()
+    if action == "read":
+        limit = settings.tool_reads_per_minute
+        window = timedelta(minutes=1)
+        conditions = [ToolCall.risk == "read"]
+    elif action == "stage":
+        limit = settings.tool_stages_per_hour
+        window = timedelta(hours=1)
+        conditions = [ToolCall.status == "staged", ToolCall.risk != "read"]
+    else:
+        raise ValueError(f"unknown tool rate-limit action: {action}")
+
+    now = datetime.now(UTC)
+    query_conditions = [
+        ToolCall.workspace_id == access.workspace_id,
+        ToolCall.user_id == connection_owner(access),
+        ToolCall.created_at >= now - window,
+        *conditions,
+    ]
+    count = db.scalar(select(func.count(ToolCall.id)).where(*query_conditions)) or 0
+    if count < limit:
+        return
+    oldest = db.scalar(select(func.min(ToolCall.created_at)).where(*query_conditions))
+    if oldest is None:
+        retry_after = ceil(window.total_seconds())
+    else:
+        if oldest.tzinfo is None:
+            oldest = oldest.replace(tzinfo=UTC)
+        retry_after = max(1, ceil((oldest + window - now).total_seconds()))
+    raise HTTPException(
+        status_code=429,
+        detail="tool_rate_limited",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 def _call_row(
     access: WorkspaceAccess,
     *,
@@ -239,6 +281,7 @@ def _call_row(
     staged_action_id: str = "",
     http_status: int | None = None,
     error: str = "",
+    screening_flags: list[str] | None = None,
 ) -> ToolCall:
     return ToolCall(
         id=new_id("tcl"),
@@ -253,6 +296,7 @@ def _call_row(
         staged_action_id=staged_action_id,
         args_sha256=_args_digest(args),
         arg_names=json.dumps(sorted(args)),
+        screening_flags=json.dumps(screening_flags) if screening_flags else None,
         status=status,
         http_status=http_status,
         error=error[:64],
@@ -391,6 +435,15 @@ def _tool_item(
         or spec.service not in enabled_services(plugin_row(db, access.workspace_id, manifest_id))
     ):
         return None
+    policy = check_policy(
+        db,
+        access,
+        ResolvedTool(manifest=manifest, spec=spec),
+        {},
+        "discover",
+    )
+    if policy.hidden:
+        return None
     connections = db.scalars(
         select(PluginConnection)
         .where(
@@ -415,6 +468,7 @@ def _tool_item(
         "risk": spec.risk,
         "needs_approval": spec.risk != "read",
         "connections": usable,
+        "policy_notes": policy.notes,
     }
     if include_schema:
         item["input_schema"] = spec.input_schema
@@ -568,6 +622,15 @@ def stage_http_action(
         stored_payload, rendered_digest = _stage_values(spec, manifest, payload)
     except ToolArgumentError as exc:
         raise HTTPException(422, str(exc)) from None
+    check_policy(
+        db,
+        access,
+        resolved,
+        payload,
+        "stage",
+        connection_id=connection.id,
+    )
+    enforce_tool_rate_limit(db, access, "stage")
     kind, actor = actor_ref(access)
     row = StagedAction(
         id=new_id("sta"),
@@ -585,6 +648,19 @@ def stage_http_action(
         created_by_id=actor,
     )
     db.add(row)
+    db.add(
+        _call_row(
+            access,
+            plugin_id=manifest.id,
+            tool_name=tool_name,
+            risk=spec.risk,
+            connection_id=connection.id,
+            staged_action_id=row.id,
+            args=payload,
+            status="staged",
+            duration_ms=0,
+        )
+    )
     db.commit()
     db.refresh(row)
     return row
@@ -618,6 +694,8 @@ def run_read(
             validate_arguments(spec, args)
     except ToolArgumentError as exc:
         raise HTTPException(422, str(exc)) from None
+    check_policy(db, access, resolved, args, "run", connection_id=connection.id)
+    enforce_tool_rate_limit(db, access, "read")
     if capture:
         require_scope(access, "sources:write")
     token = None
@@ -725,6 +803,12 @@ def run_read(
             http_status=http_status,
         )
         raise HTTPException(502, f"provider_error:{http_status}")
+    shaped = data
+    serialized = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(serialized.encode()) > 100_000:
+        shaped = {"preview": serialized[:100_000]}
+        truncated = True
+    shaped, screening_flags = screening.screen_value(shaped)
     db.add(
         _call_row(
             access,
@@ -737,13 +821,9 @@ def run_read(
             duration_ms=duration,
             http_status=http_status,
             error="provider_error" if provider_error else "",
+            screening_flags=screening_flags,
         )
     )
-    shaped = data
-    serialized = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)
-    if len(serialized.encode()) > 100_000:
-        shaped = {"preview": serialized[:100_000]}
-        truncated = True
     source_id = None
     if capture and not provider_error:
         content = json.dumps(shaped, ensure_ascii=False, sort_keys=True, indent=2)[:100_000]
@@ -769,6 +849,7 @@ def run_read(
         "untrusted": True,
         "data": shaped,
         "truncated": truncated,
+        "screening": {"flags": screening_flags},
         **({"source_id": source_id} if source_id else {}),
     }
 

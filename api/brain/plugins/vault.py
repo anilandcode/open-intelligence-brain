@@ -1,11 +1,4 @@
-"""Encrypted storage for provider tokens.
-
-Tokens are sealed with AES-GCM under `BRAIN_VAULT_KEY` (32 bytes, URL-safe
-base64). The associated data binds each ciphertext to its workspace, user and
-connection. Access tokens are refreshed here, server-side, and handed only to
-the handler that calls the provider; no function in this module returns a
-token to an API response, and nothing logs one.
-"""
+"""Encrypted storage for provider tokens and standalone webhook secrets."""
 
 from __future__ import annotations
 
@@ -14,17 +7,19 @@ import binascii
 import hashlib
 import json
 import os
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from .models import PluginConnection, VaultEntry
+from .models import PluginConnection, VaultEntry, WebhookTrigger
 
 REFRESH_MARGIN = timedelta(seconds=60)
 
@@ -35,6 +30,79 @@ class VaultUnavailable(RuntimeError):
 
 class CredentialUnavailable(RuntimeError):
     """The connection has no usable credential (missing, expired or unreadable)."""
+
+
+class KeyWrapper(Protocol):
+    kid: str
+
+    def wrap(self, dek: bytes, aad: bytes) -> bytes: ...
+
+    def unwrap(self, blob: bytes, aad: bytes) -> bytes: ...
+
+
+@dataclass(frozen=True, repr=False)
+class LocalKey:
+    kid: str
+    key: bytes = field(repr=False)
+
+    def __repr__(self) -> str:
+        return f"LocalKey(kid={self.kid!r})"
+
+    def wrap(self, dek: bytes, aad: bytes) -> bytes:
+        nonce = os.urandom(12)
+        return nonce + AESGCM(self.key).encrypt(nonce, dek, aad)
+
+    def unwrap(self, blob: bytes, aad: bytes) -> bytes:
+        if len(blob) < 28:
+            raise InvalidTag
+        return AESGCM(self.key).decrypt(blob[:12], blob[12:], aad)
+
+
+class OciKmsKey:
+    """OCI KMS DEK wrapper using an instance-principal signer."""
+
+    def __init__(self, key_ocid: str, crypto_endpoint: str, client=None, module=None):
+        self.kid = "oci-" + hashlib.sha256(key_ocid.encode()).hexdigest()[:12]
+        self._key_ocid = key_ocid
+        if module is None or client is None:
+            try:
+                import oci
+            except ImportError as exc:
+                raise VaultUnavailable(
+                    "OCI vault configured but the optional oci package is missing"
+                ) from exc
+            module = oci
+            signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
+            client = oci.key_management.KmsCryptoClient(
+                config={}, signer=signer, service_endpoint=crypto_endpoint
+            )
+        self._client = client
+        self._models = module.key_management.models
+
+    def __repr__(self) -> str:
+        return f"OciKmsKey(kid={self.kid!r})"
+
+    @staticmethod
+    def _context(aad: bytes) -> dict[str, str]:
+        return {"brain_aad": base64.b64encode(aad).decode("ascii")}
+
+    def wrap(self, dek: bytes, aad: bytes) -> bytes:
+        details = self._models.EncryptDataDetails(
+            key_id=self._key_ocid,
+            plaintext=base64.b64encode(dek).decode("ascii"),
+            encryption_context=self._context(aad),
+        )
+        result = self._client.encrypt(details)
+        return base64.b64decode(result.data.ciphertext)
+
+    def unwrap(self, blob: bytes, aad: bytes) -> bytes:
+        details = self._models.DecryptDataDetails(
+            key_id=self._key_ocid,
+            ciphertext=base64.b64encode(blob).decode("ascii"),
+            encryption_context=self._context(aad),
+        )
+        result = self._client.decrypt(details)
+        return base64.b64decode(result.data.plaintext)
 
 
 @dataclass(frozen=True)
@@ -60,17 +128,50 @@ def parse_key(raw: str) -> bytes:
     return key
 
 
-def _cipher() -> tuple[str, AESGCM]:
-    raw = get_settings().vault_key
-    if not raw:
+def _parse_local_keys() -> list[LocalKey]:
+    settings = get_settings()
+    if settings.vault_keys:
+        keys: list[LocalKey] = []
+        seen: set[str] = set()
+        for raw_entry in settings.vault_keys.split(","):
+            kid, raw = (part.strip() for part in raw_entry.split(":", 1))
+            if not re.fullmatch(r"[a-z0-9-]{1,16}", kid) or kid in seen:
+                raise VaultUnavailable("invalid_or_duplicate_vault_kid")
+            keys.append(LocalKey(kid, parse_key(raw)))
+            seen.add(kid)
+        return keys
+    if settings.vault_key:
+        key = parse_key(settings.vault_key)
+        return [LocalKey(hashlib.sha256(key).hexdigest()[:12], key)]
+    return []
+
+
+def _make_oci_key(key_ocid: str, endpoint: str) -> OciKmsKey:
+    return OciKmsKey(key_ocid, endpoint)
+
+
+def _keyring() -> tuple[KeyWrapper, dict[str, KeyWrapper], dict[str, LocalKey], list[str]]:
+    settings = get_settings()
+    local_keys = _parse_local_keys()
+    wrappers: dict[str, KeyWrapper] = {key.kid: key for key in local_keys}
+    legacy: dict[str, LocalKey] = {}
+    for key in local_keys:
+        legacy[key.kid] = key
+        legacy[hashlib.sha256(key.key).hexdigest()[:12]] = key
+    key_ids = [key.kid for key in local_keys]
+    if settings.vault_oci_key_ocid and settings.vault_oci_crypto_endpoint:
+        oci_key = _make_oci_key(settings.vault_oci_key_ocid, settings.vault_oci_crypto_endpoint)
+        wrappers[oci_key.kid] = oci_key
+        key_ids.append(oci_key.kid)
+        return oci_key, wrappers, legacy, key_ids
+    if not local_keys:
         raise VaultUnavailable("vault_not_configured")
-    key = parse_key(raw)
-    return hashlib.sha256(key).hexdigest()[:12], AESGCM(key)
+    return local_keys[0], wrappers, legacy, key_ids
 
 
 def is_configured() -> bool:
     try:
-        _cipher()
+        _keyring()
     except VaultUnavailable:
         return False
     return True
@@ -86,26 +187,53 @@ def _aware(value: datetime | None) -> datetime | None:
     return value
 
 
-def _seal(connection: PluginConnection, bundle: TokenBundle) -> tuple[str, str]:
-    key_id, cipher = _cipher()
+def _seal(connection: PluginConnection, bundle: TokenBundle) -> tuple[str, str, str]:
+    active, _, _, _ = _keyring()
+    dek = os.urandom(32)
     nonce = os.urandom(12)
     plain = json.dumps(
         {"access_token": bundle.access_token, "refresh_token": bundle.refresh_token}
     ).encode()
-    sealed = cipher.encrypt(nonce, plain, _aad(connection))
-    return key_id, base64.urlsafe_b64encode(nonce + sealed).decode()
+    sealed = AESGCM(dek).encrypt(nonce, plain, _aad(connection))
+    wrapped = active.wrap(dek, _aad(connection) + b"|dek")
+    return (
+        active.kid,
+        base64.urlsafe_b64encode(nonce + sealed).decode(),
+        base64.urlsafe_b64encode(wrapped).decode(),
+    )
 
 
 def _open(connection: PluginConnection, entry: VaultEntry) -> TokenBundle:
-    key_id, cipher = _cipher()
-    if entry.key_id != key_id:
-        raise CredentialUnavailable("credential_sealed_with_another_key")
-    blob = base64.urlsafe_b64decode(entry.ciphertext)
+    _, wrappers, legacy, _ = _keyring()
+    associated = _aad(connection)
     try:
-        plain = cipher.decrypt(blob[:12], blob[12:], _aad(connection))
-    except InvalidTag as exc:
+        blob = base64.urlsafe_b64decode(entry.ciphertext)
+        if (entry.format or 1) == 1:
+            key = legacy.get(entry.key_id)
+            if key is None:
+                raise CredentialUnavailable("credential_sealed_with_another_key")
+            plain = AESGCM(key.key).decrypt(blob[:12], blob[12:], associated)
+        elif entry.format == 2:
+            wrapper = wrappers.get(entry.kek_id or "")
+            if wrapper is None:
+                raise CredentialUnavailable("credential_sealed_with_another_key")
+            if not entry.wrapped_dek:
+                raise CredentialUnavailable("credential_unreadable")
+            try:
+                dek = wrapper.unwrap(
+                    base64.urlsafe_b64decode(entry.wrapped_dek),
+                    associated + b"|dek",
+                )
+            except Exception as exc:
+                raise CredentialUnavailable("credential_unreadable") from exc
+            plain = AESGCM(dek).decrypt(blob[:12], blob[12:], associated)
+        else:
+            raise CredentialUnavailable("credential_unreadable")
+        data = json.loads(plain)
+    except CredentialUnavailable:
+        raise
+    except (InvalidTag, ValueError, binascii.Error, json.JSONDecodeError) as exc:
         raise CredentialUnavailable("credential_unreadable") from exc
-    data = json.loads(plain)
     return TokenBundle(
         access_token=data["access_token"],
         refresh_token=data.get("refresh_token", ""),
@@ -113,36 +241,88 @@ def _open(connection: PluginConnection, entry: VaultEntry) -> TokenBundle:
     )
 
 
-def seal_secret(secret: str, *, record_id: str, workspace_id: str) -> tuple[str, str]:
-    """Encrypt a standalone secret with workspace-bound associated data."""
-    _, cipher = _cipher()
+def seal_secret(
+    secret: str, *, record_id: str, workspace_id: str
+) -> tuple[str, str, str, str, int]:
+    """Encrypt a standalone secret and return its envelope metadata."""
+    active, _, _, _ = _keyring()
+    dek = os.urandom(32)
     nonce = os.urandom(12)
     associated = f"{record_id}|{workspace_id}".encode()
-    ciphertext = cipher.encrypt(nonce, secret.encode(), associated)
+    ciphertext = AESGCM(dek).encrypt(nonce, secret.encode(), associated)
+    wrapped = active.wrap(dek, associated + b"|dek")
     return (
         base64.urlsafe_b64encode(ciphertext).decode(),
         base64.urlsafe_b64encode(nonce).decode(),
+        base64.urlsafe_b64encode(wrapped).decode(),
+        active.kid,
+        2,
     )
 
 
-def open_secret(ciphertext: str, nonce: str, *, record_id: str, workspace_id: str) -> str:
+def open_secret(
+    ciphertext: str,
+    nonce: str,
+    *,
+    record_id: str,
+    workspace_id: str,
+    wrapped_dek: str | None = None,
+    kek_id: str | None = None,
+    format: int = 1,
+) -> str:
     """Decrypt a standalone secret only in its original workspace and record."""
-    _, cipher = _cipher()
     associated = f"{record_id}|{workspace_id}".encode()
     try:
-        plain = cipher.decrypt(
-            base64.urlsafe_b64decode(nonce),
-            base64.urlsafe_b64decode(ciphertext),
-            associated,
-        )
-    except (InvalidTag, ValueError) as exc:
+        raw_nonce = base64.urlsafe_b64decode(nonce)
+        raw_ciphertext = base64.urlsafe_b64decode(ciphertext)
+        if format == 2:
+            _, wrappers, _, _ = _keyring()
+            wrapper = wrappers.get(kek_id or "")
+            if wrapper is None:
+                raise CredentialUnavailable("credential_sealed_with_another_key")
+            if not wrapped_dek:
+                raise CredentialUnavailable("secret_unreadable")
+            try:
+                dek = wrapper.unwrap(
+                    base64.urlsafe_b64decode(wrapped_dek),
+                    associated + b"|dek",
+                )
+            except Exception as exc:
+                raise CredentialUnavailable("secret_unreadable") from exc
+            plain = AESGCM(dek).decrypt(raw_nonce, raw_ciphertext, associated)
+        elif format == 1:
+            _, _, legacy, _ = _keyring()
+            if kek_id:
+                key = legacy.get(kek_id)
+                if key is None:
+                    raise CredentialUnavailable("credential_sealed_with_another_key")
+                candidates = [key]
+            else:
+                candidates = list(dict.fromkeys(legacy.values()))
+            if not candidates:
+                raise VaultUnavailable("vault_not_configured")
+            plain = None
+            for key in candidates:
+                try:
+                    plain = AESGCM(key.key).decrypt(raw_nonce, raw_ciphertext, associated)
+                    break
+                except InvalidTag:
+                    continue
+            if plain is None:
+                raise CredentialUnavailable("secret_unreadable")
+        else:
+            raise CredentialUnavailable("secret_unreadable")
+        result = plain.decode()
+    except CredentialUnavailable:
+        raise
+    except (InvalidTag, ValueError, binascii.Error, UnicodeDecodeError) as exc:
         raise CredentialUnavailable("secret_unreadable") from exc
-    return plain.decode()
+    return result
 
 
 def store(db: Session, connection: PluginConnection, bundle: TokenBundle) -> None:
     """Seal and save a connection's tokens, replacing any earlier ones."""
-    key_id, ciphertext = _seal(connection, bundle)
+    key_id, ciphertext, wrapped_dek = _seal(connection, bundle)
     entry = db.get(VaultEntry, connection.id)
     now = datetime.now(UTC)
     if entry is None:
@@ -153,6 +333,9 @@ def store(db: Session, connection: PluginConnection, bundle: TokenBundle) -> Non
                 user_id=connection.user_id,
                 ciphertext=ciphertext,
                 key_id=key_id,
+                wrapped_dek=wrapped_dek,
+                kek_id=key_id,
+                format=2,
                 expires_at=bundle.expires_at,
                 version=1,
                 updated_at=now,
@@ -161,9 +344,190 @@ def store(db: Session, connection: PluginConnection, bundle: TokenBundle) -> Non
     else:
         entry.ciphertext = ciphertext
         entry.key_id = key_id
+        entry.wrapped_dek = wrapped_dek
+        entry.kek_id = key_id
+        entry.format = 2
         entry.expires_at = bundle.expires_at
         entry.version = (entry.version or 0) + 1
         entry.updated_at = now
+
+
+def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[str, int | bool]:
+    """Rewrap legacy or non-active entries using optimistic row updates."""
+    if batch < 1:
+        raise ValueError("batch must be positive")
+    active, _, _, _ = _keyring()
+    counts: dict[str, int | bool] = {
+        "vault_entries": 0,
+        "webhook_secrets": 0,
+        "rotated": 0,
+        "conflicts": 0,
+        "unreadable": 0,
+        "dry_run": dry_run,
+    }
+    pending_vault = or_(
+        VaultEntry.format.is_(None),
+        VaultEntry.format != 2,
+        VaultEntry.kek_id.is_(None),
+        VaultEntry.kek_id != active.kid,
+    )
+    last_id = ""
+    while True:
+        rows = db.scalars(
+            select(VaultEntry)
+            .where(VaultEntry.connection_id > last_id, pending_vault)
+            .order_by(VaultEntry.connection_id)
+            .limit(batch)
+        ).all()
+        if not rows:
+            break
+        last_id = rows[-1].connection_id
+        counts["vault_entries"] = int(counts["vault_entries"]) + len(rows)
+        for entry in rows:
+            if dry_run:
+                continue
+            connection = db.get(PluginConnection, entry.connection_id)
+            if connection is None:
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            seen_version = entry.version
+            try:
+                bundle = _open(connection, entry)
+                key_id, ciphertext, wrapped_dek = _seal(connection, bundle)
+            except (CredentialUnavailable, VaultUnavailable):
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            result = db.execute(
+                update(VaultEntry)
+                .where(
+                    VaultEntry.connection_id == entry.connection_id,
+                    VaultEntry.version == seen_version,
+                )
+                .values(
+                    ciphertext=ciphertext,
+                    key_id=key_id,
+                    wrapped_dek=wrapped_dek,
+                    kek_id=key_id,
+                    format=2,
+                    version=seen_version + 1,
+                    updated_at=datetime.now(UTC),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                counts["rotated"] = int(counts["rotated"]) + 1
+            else:
+                counts["conflicts"] = int(counts["conflicts"]) + 1
+        db.commit()
+        db.expire_all()
+
+    pending_secrets = or_(
+        WebhookTrigger.secret_format.is_(None),
+        WebhookTrigger.secret_format != 2,
+        WebhookTrigger.secret_kek_id.is_(None),
+        WebhookTrigger.secret_kek_id != active.kid,
+    )
+    last_id = ""
+    while True:
+        rows = db.scalars(
+            select(WebhookTrigger)
+            .where(WebhookTrigger.id > last_id, pending_secrets)
+            .order_by(WebhookTrigger.id)
+            .limit(batch)
+        ).all()
+        if not rows:
+            break
+        last_id = rows[-1].id
+        counts["webhook_secrets"] = int(counts["webhook_secrets"]) + len(rows)
+        for row in rows:
+            if dry_run:
+                continue
+            try:
+                secret = open_secret(
+                    row.secret_ciphertext,
+                    row.secret_nonce,
+                    record_id=row.id,
+                    workspace_id=row.workspace_id,
+                    wrapped_dek=row.secret_wrapped_dek,
+                    kek_id=row.secret_kek_id,
+                    format=row.secret_format or 1,
+                )
+                ciphertext, nonce, wrapped_dek, key_id, secret_format = seal_secret(
+                    secret,
+                    record_id=row.id,
+                    workspace_id=row.workspace_id,
+                )
+            except (CredentialUnavailable, VaultUnavailable):
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            result = db.execute(
+                update(WebhookTrigger)
+                .where(
+                    WebhookTrigger.id == row.id,
+                    WebhookTrigger.secret_ciphertext == row.secret_ciphertext,
+                    WebhookTrigger.secret_nonce == row.secret_nonce,
+                    WebhookTrigger.secret_wrapped_dek == row.secret_wrapped_dek,
+                    WebhookTrigger.secret_kek_id == row.secret_kek_id,
+                    WebhookTrigger.secret_format == row.secret_format,
+                )
+                .values(
+                    secret_ciphertext=ciphertext,
+                    secret_nonce=nonce,
+                    secret_wrapped_dek=wrapped_dek,
+                    secret_kek_id=key_id,
+                    secret_format=secret_format,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                counts["rotated"] = int(counts["rotated"]) + 1
+            else:
+                counts["conflicts"] = int(counts["conflicts"]) + 1
+        db.commit()
+        db.expire_all()
+    return counts
+
+
+def key_status(db: Session) -> dict:
+    """Return key identifiers and counts, never key material."""
+    try:
+        active, _, _, key_ids = _keyring()
+        active_kid: str | None = active.kid
+    except VaultUnavailable:
+        key_ids = []
+        active_kid = None
+    entries_by_kid: dict[str, int] = {}
+    legacy_entries = 0
+    for entry_format, kek_id, key_id, count in db.execute(
+        select(
+            VaultEntry.format,
+            VaultEntry.kek_id,
+            VaultEntry.key_id,
+            func.count(),
+        ).group_by(VaultEntry.format, VaultEntry.kek_id, VaultEntry.key_id)
+    ):
+        if entry_format != 2:
+            legacy_entries += count
+        kid = kek_id if entry_format == 2 else key_id
+        label = kid or "legacy"
+        entries_by_kid[label] = entries_by_kid.get(label, 0) + count
+    for secret_format, kek_id, count in db.execute(
+        select(
+            WebhookTrigger.secret_format,
+            WebhookTrigger.secret_kek_id,
+            func.count(),
+        ).group_by(WebhookTrigger.secret_format, WebhookTrigger.secret_kek_id)
+    ):
+        if secret_format != 2:
+            legacy_entries += count
+        label = kek_id if secret_format == 2 else (kek_id or "legacy")
+        entries_by_kid[label] = entries_by_kid.get(label, 0) + count
+    return {
+        "active_kid": active_kid,
+        "keys": key_ids,
+        "entries_by_kid": entries_by_kid,
+        "legacy_entries": legacy_entries,
+    }
 
 
 def stored_refresh_token(db: Session, connection: PluginConnection) -> str:
@@ -221,13 +585,16 @@ def access_token(
     fresh = refresher(bundle)
     if not fresh.refresh_token:
         fresh = TokenBundle(fresh.access_token, bundle.refresh_token, fresh.expires_at)
-    key_id, ciphertext = _seal(connection, fresh)
+    key_id, ciphertext, wrapped_dek = _seal(connection, fresh)
     swapped = db.execute(
         update(VaultEntry)
         .where(VaultEntry.connection_id == connection.id, VaultEntry.version == seen_version)
         .values(
             ciphertext=ciphertext,
             key_id=key_id,
+            wrapped_dek=wrapped_dek,
+            kek_id=key_id,
+            format=2,
             expires_at=fresh.expires_at,
             version=seen_version + 1,
             updated_at=datetime.now(UTC),

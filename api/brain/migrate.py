@@ -12,6 +12,7 @@ Migrations are additive and idempotent: running one twice is a no-op.
 from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
+from .config import get_settings
 from .database import engine
 
 # Tables that gain a workspace_id, in dependency order. Child tables
@@ -85,6 +86,125 @@ def add_knowledge_embedding() -> list[str]:
                 connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
                 added.append(f"{table}.{column}")
     return added
+
+
+def add_vault_envelope_columns() -> list[str]:
+    """Add envelope metadata without rewriting existing encrypted values."""
+    columns = _existing_columns(engine)
+    wanted = {
+        "vault_entries": (
+            ("wrapped_dek", "TEXT"),
+            ("kek_id", "VARCHAR(16)"),
+            ("format", "INTEGER NOT NULL DEFAULT 1"),
+        ),
+        "webhook_triggers": (
+            ("secret_wrapped_dek", "TEXT"),
+            ("secret_kek_id", "VARCHAR(16)"),
+            ("secret_format", "INTEGER NOT NULL DEFAULT 1"),
+        ),
+    }
+    added: list[str] = []
+    with engine.begin() as connection:
+        for table, table_columns in wanted.items():
+            if table not in columns:
+                continue
+            for column, definition in table_columns:
+                if column in columns[table]:
+                    continue
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                added.append(f"{table}.{column}")
+    return added
+
+
+def add_content_screening_columns() -> list[str]:
+    """Store only content-screening flag codes for tool calls and MCP tools."""
+    columns = _existing_columns(engine)
+    wanted = {
+        "tool_calls": (("screening_flags", "TEXT"),),
+        "mcp_server_tools": (("screening_flags", "TEXT"),),
+    }
+    added: list[str] = []
+    with engine.begin() as connection:
+        for table, table_columns in wanted.items():
+            if table not in columns:
+                continue
+            for column, definition in table_columns:
+                if column in columns[table]:
+                    continue
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                added.append(f"{table}.{column}")
+    return added
+
+
+def add_tool_call_rate_index() -> list[str]:
+    """Index the workspace/actor time windows used by DB-backed tool limits."""
+    if "tool_calls" not in _existing_columns(engine):
+        return []
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_tool_calls_workspace_user_created "
+                "ON tool_calls (workspace_id, user_id, created_at)"
+            )
+        )
+    return ["tool_calls.ix_tool_calls_workspace_user_created"]
+
+
+def apply_workspace_rls() -> list[str]:
+    """Enable workspace RLS only on PostgreSQL when explicitly configured."""
+    if not get_settings().db_rls or engine.dialect.name != "postgresql":
+        return []
+    tables = (
+        "connections",
+        "vault_entries",
+        "tool_calls",
+        "tool_grants",
+        "staged_actions",
+        "sync_jobs",
+        "watch_channels",
+        "webhook_triggers",
+        "mcp_servers",
+        "mcp_server_tools",
+        "tool_policies",
+    )
+    applied: list[str] = []
+    with engine.begin() as connection:
+        columns = _existing_columns(connection)
+        for table in tables:
+            if table not in columns or "workspace_id" not in columns[table]:
+                raise RuntimeError(f"cannot enable workspace RLS: {table}.workspace_id is missing")
+            connection.execute(text(f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY'))
+            connection.execute(text(f'ALTER TABLE "{table}" FORCE ROW LEVEL SECURITY'))
+            connection.execute(
+                text(
+                    f"""
+                    DO $brain_rls$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_policies
+                            WHERE schemaname = current_schema()
+                              AND tablename = '{table}'
+                              AND policyname = 'brain_ws'
+                        ) THEN
+                            CREATE POLICY brain_ws ON "{table}"
+                            USING (
+                                current_setting('brain.workspace_id', true) IS NULL
+                                OR current_setting('brain.workspace_id', true) = ''
+                                OR workspace_id = current_setting('brain.workspace_id', true)
+                            )
+                            WITH CHECK (
+                                current_setting('brain.workspace_id', true) IS NULL
+                                OR current_setting('brain.workspace_id', true) = ''
+                                OR workspace_id = current_setting('brain.workspace_id', true)
+                            );
+                        END IF;
+                    END;
+                    $brain_rls$
+                    """
+                )
+            )
+            applied.append(table)
+    return applied
 
 
 def add_proposal_summary_tags() -> list[str]:

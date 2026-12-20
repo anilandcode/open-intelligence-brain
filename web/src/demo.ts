@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import type { ChannelPolicy, OperationsData, RunDetail, SyncJob, WebhookTrigger } from "./api";
+import type { ChannelPolicy, OperationsData, RunDetail, SyncJob, ToolPolicy, ToolPolicyChange, ToolPolicyCreate, WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -116,6 +116,7 @@ export function createDemoClient(): BrainClient {
   const dated = (dates?: { as_of?: string | null; review_by?: string | null; expires_at?: string | null }) => { const frame = { as_of: dates?.as_of ?? null, review_by: dates?.review_by ?? null, expires_at: dates?.expires_at ?? null }; return { ...frame, ...flags(frame as Knowledge) }; };
   const evalRuns: EvalRun[] = [];
   const unanswered: Unanswered[] = [];
+  const toolPolicies: ToolPolicy[] = [];
   const questionKey = (q: string) => q.toLowerCase().split(/\W+/).filter(t => t.length > 2 && !["the","and","what","who","how","our","for","does","with"].includes(t)).sort().join(" ");
   const notes: AgentNote[] = [{ id: "sample-note-1", author: "obk_agent…", topic: "renewal research", content: "Three customers asked about multi-year renewal pricing this week; check whether the discount cap applies to them.", sensitivity: "private", created_at: date(), expires_at: new Date(Date.now() + 6 * 86_400_000).toISOString(), promoted_source_id: null, promoted_at: null }];
 
@@ -285,6 +286,21 @@ export function createDemoClient(): BrainClient {
     },
     toolCalls: async () => [],
     toolGrants: async () => [],
+    toolPolicies: async () => copy(toolPolicies),
+    createToolPolicy: async (payload: ToolPolicyCreate) => {
+      const row: ToolPolicy = { ...payload, id: id("tpl"), created_by: "demo-user", created_at: date() };
+      toolPolicies.unshift(row);
+      return copy(row);
+    },
+    updateToolPolicy: async (key: string, change: ToolPolicyChange) => {
+      const row = find(toolPolicies, key);
+      Object.assign(row, change);
+      return copy(row);
+    },
+    deleteToolPolicy: async (key: string) => {
+      const index = toolPolicies.findIndex((row) => row.id === key);
+      if (index >= 0) toolPolicies.splice(index, 1);
+    },
     createToolGrant: async () => {
       throw new Error("Sample data cannot grant real tool access.");
     },

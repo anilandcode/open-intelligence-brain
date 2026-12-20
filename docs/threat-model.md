@@ -154,10 +154,20 @@ them.
 | MCP OAuth → provider connection | Token is exposed or sent to a different resource | Public PKCE client with S256; tokens stay in the workspace/user/connection-bound vault; authorization, token and refresh requests include the MCP server’s RFC 8707 resource | `api/tests/test_mcp_plugins.py::test_oauth_requests_use_pkce_resource_and_vault` |
 | Optional proxy → provider host | Arbitrary hosts, methods, or unapproved writes are reached | Only opted-in static manifests synthesize a separate off-by-default service; hosts/methods are allowlisted, requests are bounded, custom headers are unavailable, and writes are staged | `api/tests/test_mcp_plugins.py::test_proxy_is_off_by_default_and_enforces_hosts_methods` |
 
+## Boundaries hardening adds
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Vault key → stored credentials | A rotation strands existing provider and webhook secrets, or a copied envelope decrypts in another connection | Format-2 entries wrap random DEKs under a key id; legacy formats remain readable, rotation uses version compare-and-swap, and envelope AAD binds the owner | `api/tests/test_vault_hardening.py::test_rotation_rewraps_vault_and_webhook_secrets_then_old_key_can_be_removed`, `api/tests/test_vault_hardening.py::test_tampered_wrapped_dek_is_unreadable` |
+| Tool request → workspace policy | A tool call or staged action bypasses a deny or recipient rule | Policies are checked at discovery, run, stage and approval; approval re-evaluates current rules and arguments | `api/tests/test_tool_policies.py::test_agent_key_only_rules_and_owner_admin_approval_are_rechecked`, `api/tests/test_tool_policies.py::test_recipient_rules_allow_listed_domains_and_log_blocked_arguments_redacted` |
+| Provider content → agent or event triage | Hidden controls or prompt-injection text steer an agent or trigger an investigation | Provider text is sanitized and flagged; flags are advisory on tool results, while flagged provider events are forced to pass | `api/tests/test_screening.py::test_screen_flags_provider_instruction_patterns`, `api/tests/test_triggers.py::test_flagged_provider_event_is_sanitized_and_passes_under_proactive_policy` |
+| Tool caller → provider runtime | A credential consumes unbounded tool reads or write staging | Database-backed per-workspace actor budgets return `tool_rate_limited` with `Retry-After` | `api/tests/test_tool_rate_limits.py::test_tool_read_limits_are_db_backed_and_separate_per_credential`, `api/tests/test_tool_rate_limits.py::test_tool_stage_limit_counts_staged_rows` |
+| Request workspace → PostgreSQL rows | An application query omits a workspace predicate and reaches another workspace | Optional PostgreSQL RLS applies to tool, connection, and sync tables; authenticated requests set session context and pool checkin clears it | `api/tests/test_postgres_rls.py::test_workspace_rls_blocks_cross_workspace_grant_and_vault_reads_and_updates`, `api/tests/test_postgres_rls.py::test_unset_workspace_context_sees_both_workspaces`, `api/tests/test_postgres_rls.py::test_pooled_connection_resets_workspace_context_on_checkin` |
+
 ## Known gaps
 
-- Isolation is enforced in the application, not by PostgreSQL row-level security.
+- With `BRAIN_DB_RLS` off (the default), isolation is enforced in the application. Optional RLS covers the listed operational tables, not every workspace-owned table.
 - Source text and the database are not encrypted at rest; the host operator can read them.
-- The vault key lives in the server environment; anyone with host access and the key can decrypt stored provider tokens. Rotating the key makes existing connections unreadable until they are saved again.
-- Prompt injection is contained by span checks and the approval gate, not detected. No test yet feeds a source written to steer a model.
+- Local vault keys live in server configuration; anyone with host access and the key can decrypt stored provider tokens. OCI KMS is optional and has only been tested with a fake client, not a live OCI service.
+- Prompt-injection screening is heuristic and advisory for provider results; a clean result is not proof that its content is safe.
 - DNS rebinding can occur in the window between public-address validation and the HTTP client's connection lookup. Egress validates on every request and disables redirects, but a resolver/connector that pins the validated address is needed to close that residual window.

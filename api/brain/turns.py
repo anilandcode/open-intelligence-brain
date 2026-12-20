@@ -34,6 +34,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from .access import ReadScope, WorkspaceAccess, audit_access
 from .harness import BrainEvent, ProactivitySetting, Turn, TurnStep, WorkItem
 from .models import new_id
+from .plugins.screening import screen as screen_provider_content
 from .triage import (
     MODES,
     ProactivityPolicy,
@@ -319,6 +320,11 @@ def handle_event(
     it is only answerable if it was written down.
     """
     policy = policy_for(db, access, channel)
+    screening_flags: list[str] = []
+    if provider:
+        screened = screen_provider_content(text)
+        text = screened.clean_text
+        screening_flags = screened.flags
     kind = classify_event(
         text=text,
         channel=channel,
@@ -326,14 +332,24 @@ def handle_event(
         is_bot=is_bot,
         provider=provider,
     )
-    decision = decide_event(
-        kind=kind,
-        text=text,
-        policy=policy,
-        provider=provider,
-        raw_output=raw_output,
-        evidence_strength=evidence_strength,
-    )
+    if screening_flags:
+        decision = TriageDecision(
+            action="pass",
+            confidence=1.0,
+            reason=f"Provider content flagged: {', '.join(screening_flags)}",
+            source="content_screening",
+            kind=kind,
+            react="",
+        )
+    else:
+        decision = decide_event(
+            kind=kind,
+            text=text,
+            policy=policy,
+            provider=provider,
+            raw_output=raw_output,
+            evidence_strength=evidence_strength,
+        )
     event = BrainEvent(
         id=new_id("bev"),
         workspace_id=access.workspace_id,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -73,6 +74,7 @@ def _server_read(db: Session, row: McpServer) -> McpServerRead:
                 remote_name=tool.remote_name,
                 name=tool.name,
                 description=tool.description,
+                screening_flags=json.loads(tool.screening_flags or "[]"),
                 risk=tool.risk,
                 risk_source=tool.risk_source,
                 status=tool.status,
@@ -322,6 +324,7 @@ def update_mcp_server_tool(
         remote_name=tool.remote_name,
         name=tool.name,
         description=tool.description,
+        screening_flags=json.loads(tool.screening_flags or "[]"),
         risk=tool.risk,
         risk_source=tool.risk_source,
         status=tool.status,

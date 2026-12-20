@@ -47,6 +47,7 @@ from .database import get_db
 from .plugins import egress, vault
 from .plugins import tools as tool_runtime
 from .plugins.models import PluginConnection
+from .plugins.policies import check_policy
 from .plugins.registry import ResolvedTool, ToolUnavailable, resolve_tool
 from .plugins.runtime import connection_owner, oauth_refresher, payload_digest
 
@@ -300,6 +301,8 @@ def stage_action(
     payload = body.payload
     if not body.account_alias:
         raise HTTPException(422, "account_alias_required")
+    check_policy(db, access, resolved, body.payload, "stage")
+    tool_runtime.enforce_tool_rate_limit(db, access, "stage")
     kind, actor = actor_ref(access)
     row = StagedAction(
         id=f"sta_{uuid4().hex}",
@@ -317,6 +320,19 @@ def stage_action(
         created_by_id=actor,
     )
     db.add(row)
+    db.add(
+        tool_runtime._call_row(
+            access,
+            plugin_id=resolved.manifest.id,
+            tool_name=body.tool_name,
+            risk=resolved.spec.risk,
+            connection_id=connection_id,
+            staged_action_id=row.id,
+            args=payload,
+            status="staged",
+            duration_ms=0,
+        )
+    )
     db.commit()
     db.refresh(row)
     return _staged_read(row)
@@ -387,6 +403,15 @@ def approve_action(
                 else "tool_changed"
             )
             raise HTTPException(409, error)
+        check_policy(
+            db,
+            access,
+            resolved,
+            approval_args,
+            "approve",
+            connection_id=connection.id,
+            staged_action_id=row.id,
+        )
         token = None
         if resolved.manifest.mcp_auth_type != "none":
             try:
@@ -496,6 +521,14 @@ def approve_action(
         raise HTTPException(403, f"Only an owner or admin can approve {resolved.spec.risk} actions")
     if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
         raise HTTPException(409, "payload_changed")
+    check_policy(
+        db,
+        access,
+        resolved,
+        payload,
+        "approve",
+        staged_action_id=row.id,
+    )
     # Exactly-once: only one caller can move PENDING -> EXECUTING.
     claimed = db.execute(
         update(StagedAction)
