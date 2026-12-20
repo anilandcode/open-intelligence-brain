@@ -2,8 +2,8 @@
 
 Any registered tool whose risk class is write, destructive or external-send
 never fires directly from an agent session. Its call lands here as a PENDING
-row, with the risk class and plugin copied from the registry; only the approve endpoint executes them, and
-exactly once: the PENDING -> EXECUTING transition is an atomic conditional
+row, with the risk class and plugin copied from the registry; only the approve
+endpoint executes it, and exactly once: the PENDING -> EXECUTING transition is an atomic conditional
 update, so a double-clicked Approve turns into a 409, never a duplicate post.
 The provider's returned post URN is recorded on the row.
 """

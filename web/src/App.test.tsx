@@ -419,6 +419,25 @@ describe("App", () => {
     expect(screen.queryByLabelText("Provider access token")).toBeNull();
     expect(screen.getByRole("button", { name: "Fetch & ingest for review" })).toBeDisabled();
   });
+  it("ingests with a one-time token when no connection is saved", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const enabled = plugins.map((plugin) => plugin.id === "google-drive"
+      ? { ...plugin, enabled: true, services: plugin.services.map((service) => ({ ...service, enabled: true })) }
+      : plugin);
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith("/api/v1/plugins") ? mockJson(enabled) : original(input, init));
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    await user.type(await screen.findByLabelText("Document ID"), "file_1");
+    await user.type(screen.getByLabelText("One-time access token"), "one-time-secret");
+    await user.click(screen.getByRole("button", { name: "Fetch & ingest for review" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/connectors/google-drive/ingest"))).toBe(true));
+    const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("/connectors/google-drive/ingest"))!;
+    const body = JSON.parse(String(init?.body));
+    expect(body).toEqual({ document_id: "file_1", access_token: "one-time-secret" });
+    expect(screen.getByLabelText("One-time access token")).toHaveValue("");
+  });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();
     render(<App />);

@@ -2102,6 +2102,7 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [documentId, setDocumentId] = useState("");
   const [alias, setAlias] = useState("default");
   const [token, setToken] = useState("");
+  const [oneTimeToken, setOneTimeToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -2168,11 +2169,13 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
 
   function ingest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!current || !selected) return;
+    if (!current || (!selected && !oneTimeToken)) return;
+    const credential = selected ? { connection_id: selected.id } : { access_token: oneTimeToken };
     return run(async () => {
-      await client.connectorIngest(current.id, { document_id: documentId, connection_id: selected.id });
+      await client.connectorIngest(current.id, { document_id: documentId, ...credential });
       onNotice("Document ingested. Its proposals are in the Inbox for review. Not yet canonical.");
       setDocumentId("");
+      setOneTimeToken("");
       await onChanged();
     }, "Connector fetch failed.");
   }
@@ -2242,19 +2245,26 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
 
       <div className="panel-card">
         <h2>Ingest from a provider</h2>
-        <p>Fetch one document through a saved connection and bring it into the review queue.</p>
+        <p>Fetch one document through a saved connection, or with a one-time token that is used for this read only, and bring it into the review queue.</p>
         <form onSubmit={ingest} className="ingest-form">
-          <div className="form-field">
-            <label htmlFor="connector-connection">Connection</label>
-            <select id="connector-connection" value={selected?.id ?? ""} onChange={(e) => setConnectionId(e.target.value)} disabled={!saved.length}>
-              {saved.map((row) => <option key={row.id} value={row.id}>{`${current?.name}: ${row.alias}`}</option>)}
-            </select>
-          </div>
+          {saved.length > 0 ? (
+            <div className="form-field">
+              <label htmlFor="connector-connection">Connection</label>
+              <select id="connector-connection" value={selected?.id ?? ""} onChange={(e) => setConnectionId(e.target.value)}>
+                {saved.map((row) => <option key={row.id} value={row.id}>{`${current?.name}: ${row.alias}`}</option>)}
+              </select>
+            </div>
+          ) : (
+            <div className="form-field">
+              <label htmlFor="connector-token">One-time access token</label>
+              <input id="connector-token" type="password" autoComplete="off" value={oneTimeToken} onChange={(e) => setOneTimeToken(e.target.value)} required disabled={!current} placeholder="Used for this read only, not stored" />
+            </div>
+          )}
           <div className="form-field">
             <label htmlFor="connector-doc">Document ID</label>
             <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / owner/repo/issues/1" />
           </div>
-          <button className="primary-button" disabled={busy || !selected}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
+          <button className="primary-button" disabled={busy || !current || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
         </form>
       </div>
     </div>

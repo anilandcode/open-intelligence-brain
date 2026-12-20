@@ -160,8 +160,11 @@ def backfill_enablement(db: Session) -> list[str]:
         manifest = get_manifest(provider)
         if manifest is not None and manifest.ingest_tool is not None:
             used.add((workspace_id, manifest.id, manifest.ingest_tool.service))
+    services: dict[tuple[str, str], set[str]] = {}
+    for workspace_id, plugin_id, service in used:
+        services.setdefault((workspace_id, plugin_id), set()).add(service)
     enabled: list[str] = []
-    for workspace_id, plugin_id, service in sorted(used):
+    for (workspace_id, plugin_id), names in sorted(services.items()):
         if plugin_row(db, workspace_id, plugin_id) is not None:
             continue
         db.add(
@@ -170,9 +173,9 @@ def backfill_enablement(db: Session) -> list[str]:
                 workspace_id=workspace_id,
                 plugin_id=plugin_id,
                 enabled=True,
-                services=json.dumps([service]),
+                services=json.dumps(sorted(names)),
             )
         )
-        db.flush()
         enabled.append(f"{workspace_id}:{plugin_id}")
+    db.flush()
     return enabled

@@ -496,3 +496,85 @@ class TestStagedTools:
 def test_production_rejects_a_malformed_vault_key():
     settings = Settings(env="production", owner_token="x" * 40, vault_key="short")
     assert any("BRAIN_VAULT_KEY" in issue for issue in settings.validate_for_production())
+
+
+def _multi_manifest() -> PluginManifest:
+    return PluginManifest.model_validate(
+        {
+            "id": "multi",
+            "name": "Multi",
+            "version": "1.0.0",
+            "description": "Two services.",
+            "auth": {"type": "bridge"},
+            "services": [{"id": "alpha", "name": "Alpha"}, {"id": "beta", "name": "Beta"}],
+            "tools": [
+                {
+                    "name": "MULTI_ALPHA",
+                    "description": "Alpha write.",
+                    "risk": "write",
+                    "service": "alpha",
+                    "handler": "bridge.call_tool",
+                },
+                {
+                    "name": "MULTI_BETA",
+                    "description": "Beta write.",
+                    "risk": "write",
+                    "service": "beta",
+                    "handler": "bridge.call_tool",
+                },
+            ],
+        }
+    )
+
+
+def test_backfill_enables_every_service_already_in_use(client, monkeypatch):
+    import brain.plugins.registry as registry
+
+    monkeypatch.setattr(registry, "load_manifests", lambda: {"multi": _multi_manifest()})
+    with SessionLocal() as db:
+        for index, tool in enumerate(("MULTI_ALPHA", "MULTI_BETA")):
+            db.add(
+                StagedAction(
+                    id=f"sta_multi_{index}",
+                    workspace_id=DEFAULT_WORKSPACE_ID,
+                    tool_name=tool,
+                    account_alias="me",
+                    payload_json="{}",
+                    status="EXECUTED",
+                )
+            )
+        db.commit()
+        assert backfill_enablement(db) == [f"{DEFAULT_WORKSPACE_ID}:multi"]
+        db.commit()
+        row = db.scalar(select(Plugin).where(Plugin.plugin_id == "multi"))
+        assert json.loads(row.services) == ["alpha", "beta"]
+
+
+def test_refresh_answer_that_is_not_json_is_a_rejection(monkeypatch):
+    import brain.plugins.runtime as runtime
+
+    manifest = PluginManifest.model_validate(
+        {
+            "id": "oauthy",
+            "name": "OAuthy",
+            "version": "1.0.0",
+            "description": "OAuth plugin.",
+            "auth": {"type": "oauth2", "token_url": "https://example.test/token"},
+            "services": [{"id": "files", "name": "Files"}],
+        }
+    )
+    monkeypatch.setattr(
+        get_settings(), "plugin_oauth_clients", json.dumps({"oauthy": {"client_id": "cid"}})
+    )
+
+    class NotJson:
+        status_code = 200
+
+        def json(self):
+            raise ValueError("not json")
+
+    monkeypatch.setattr(runtime.httpx, "post", lambda *args, **kwargs: NotJson())
+    refresher = runtime.oauth_refresher(manifest)
+    assert refresher is not None
+    with pytest.raises(vault.CredentialUnavailable, match="refresh_rejected"):
+        refresher(vault.TokenBundle(TOKEN, "1//refresh"))

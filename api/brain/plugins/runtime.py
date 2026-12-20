@@ -92,8 +92,11 @@ def oauth_refresher(manifest: PluginManifest) -> Refresher | None:
             raise CredentialUnavailable("refresh_failed") from exc
         if response.status_code >= 400:
             raise CredentialUnavailable("refresh_rejected")
-        data = response.json()
-        if not data.get("access_token"):
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise CredentialUnavailable("refresh_rejected") from exc
+        if not isinstance(data, dict) or not data.get("access_token"):
             raise CredentialUnavailable("refresh_rejected")
         expires_in = data.get("expires_in")
         return TokenBundle(

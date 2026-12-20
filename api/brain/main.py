@@ -318,10 +318,11 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added temporal and conflict radar columns: %s", ", ".join(temporal)
         )
-    # Ensure workspace auto-approval policies table exists
+    # Records each staged action's plugin, risk class and payload digest.
     staged = add_staged_action_plugin_columns()
     if staged:
         logging.getLogger(__name__).info("Added staged action columns: %s", ", ".join(staged))
+    # Ensure workspace auto-approval policies table exists
     policies = ensure_workspace_policies_table()
     if policies:
         logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
