@@ -13,7 +13,9 @@ For connected provider tools from a terminal, see the
 [Python SDK and CLI connected-tools guide](../sdks/python/README.md#connected-tools).
 It covers plugin connections, untrusted read results, staged writes, and
 per-key tool grants, plus workspace OAuth app setup using stdin-only client
-secrets.
+secrets. Person-only connector administration uses the console's human session
+(`BRAIN_SESSION`), not an agent API token; the SDK guide describes obtaining it
+from the console sign-in session storage.
 
 ## Safety contract
 
@@ -102,7 +104,19 @@ already-installed server. The catalog uses its fixed HTTPS endpoints and the
 provider's OAuth dynamic client registration with PKCE/S256. If a provider
 refuses registration, the console says to add it as a custom server with a
 token. A successful OAuth callback best-effort refreshes tools, which remain
-pending review until enabled.
+pending review until enabled. Only an owner or admin's callback can refresh
+shared tool definitions; member callbacks create only that member's connection.
+Each member can view and disconnect their own connection aliases and save or
+replace a token for token-authenticated servers. Server import, deletion, and
+tool review remain owner/admin operations. Catalog token-auth installs are
+shown as custom servers rather than offered through the OAuth-only catalog
+connect route.
+
+Reconnect actions target one eligible alias at a time; revoked aliases are
+never offered for reconnect. A provider's transient refresh error does not
+disable a connection. Only definitive OAuth rejection marks it for reconnect,
+and a successful reconnect resumes sync jobs paused for that reason without
+restarting jobs stopped or paused for other reasons.
 
 Workspace OAuth apps for eligible built-in plugins are configured in
 Connectors by an owner or admin. The encrypted, workspace-scoped client secret
@@ -145,8 +159,11 @@ Definition changes require a new review, and a staged write is bound to the
 definition hash it was staged against. Reads run immediately and are labelled
 untrusted; writes only run after the connection owner approves them. Results
 are trimmed before they are shown to an agent. Bulk enable is limited to
-pending-review, unflagged tools; changed or screened tools stay disabled for
-individual review.
+pending-review, unflagged tools. Each enable compares the current status,
+definition hash, screening flags, and (for read-only scope) risk with the
+reviewed snapshot; rows changed during the operation stay disabled and are
+reported as skipped. Changed or screened tools stay disabled for individual
+review.
 
 The optional Google API proxy is a separate service that is off by default. It
 uses the scopes already granted to the Google connection, is limited to Google

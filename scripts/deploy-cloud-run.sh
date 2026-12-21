@@ -147,6 +147,7 @@ say "6/6 deploying to Cloud Run"
 # key — never a plain service env var (those are readable in the console and in
 # `gcloud run services describe`).
 DB_SECRET="${DB_SECRET:-brain-database-url}"
+VAULT_KEY_SECRET="${VAULT_KEY_SECRET:-brain-vault-key}"
 NEON_URL_FILE="${NEON_URL_FILE:-$HOME/.digital-brain/neon-database-url}"
 if [ -z "${BRAIN_DATABASE_URL:-}" ] && [ -f "$NEON_URL_FILE" ]; then
   BRAIN_DATABASE_URL="$(tr -d '\r\n' < "$NEON_URL_FILE")"
@@ -169,6 +170,30 @@ if [ -n "${BRAIN_DATABASE_URL:-}" ]; then
       || die "Could not grant ${RUNTIME_SA} roles/secretmanager.secretAccessor on $DB_SECRET"
   fi
   SECRET_BINDS="${SECRET_BINDS},BRAIN_DATABASE_URL=${DB_SECRET}:latest"
+
+  if ! gcloud secrets describe "$VAULT_KEY_SECRET" --project "$PROJECT" >/dev/null 2>&1; then
+    gcloud secrets create "$VAULT_KEY_SECRET" --project "$PROJECT" --replication-policy=automatic \
+      --labels=app=digital-brain
+    VAULT_KEY="${BRAIN_VAULT_KEY:-$(python3 -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="))')}"
+    printf '%s' "$VAULT_KEY" | gcloud secrets versions add "$VAULT_KEY_SECRET" \
+      --project "$PROJECT" --data-file=- >/dev/null
+    unset VAULT_KEY
+    echo "  stable vault key initialized in $VAULT_KEY_SECRET (value not printed)"
+  elif [ -n "${BRAIN_VAULT_KEY:-}" ]; then
+    CURRENT_VAULT_KEY="$(gcloud secrets versions access latest --secret "$VAULT_KEY_SECRET" --project "$PROJECT")"
+    if [ "$CURRENT_VAULT_KEY" != "$BRAIN_VAULT_KEY" ]; then
+      die "BRAIN_VAULT_KEY differs from $VAULT_KEY_SECRET; update the secret only as part of a planned vault rotation."
+    fi
+    unset CURRENT_VAULT_KEY
+  fi
+  if [ -n "${RUNTIME_SA:-}" ]; then
+    gcloud secrets add-iam-policy-binding "$VAULT_KEY_SECRET" \
+      --project "$PROJECT" --member="serviceAccount:${RUNTIME_SA}" \
+      --role=roles/secretmanager.secretAccessor --quiet >/dev/null \
+      && echo "  ${RUNTIME_SA} may read $VAULT_KEY_SECRET" \
+      || die "Could not grant ${RUNTIME_SA} roles/secretmanager.secretAccessor on $VAULT_KEY_SECRET"
+  fi
+  SECRET_BINDS="${SECRET_BINDS},BRAIN_VAULT_KEY=${VAULT_KEY_SECRET}:latest"
 else
   echo "  WARNING: no BRAIN_DATABASE_URL — deploying with ephemeral /tmp SQLite."
   echo "  Data will not survive a cold start. Create Neon and write the URL to"

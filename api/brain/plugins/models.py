@@ -136,6 +136,7 @@ class SyncJob(Base):
     sensitivity: Mapped[str] = mapped_column(String(40), default="private")
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pause_reason: Mapped[str] = mapped_column(String(32), default="")
     last_error: Mapped[str] = mapped_column(Text, default="")
     interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
     items_synced: Mapped[int] = mapped_column(Integer, default=0)

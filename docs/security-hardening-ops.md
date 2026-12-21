@@ -22,6 +22,22 @@ makes saved connections unreadable. `BRAIN_VAULT_KEY` explicitly configured in
 the environment still takes precedence over the file. Set
 `BRAIN_VAULT_KEY_FILE=` to disable the fallback.
 
+Every API and worker process sharing a database must use the same key material
+or keyring. For Docker Compose, the API uses `/app/data/vault.key` on the
+persistent `brain_data` volume. Before recreating a container from an existing
+file-backed install, copy its active key into that path while the old container
+is still available:
+
+```bash
+docker compose exec api sh -c 'install -m 600 "${BRAIN_VAULT_KEY_FILE:-$HOME/.brain-vault-key}" /app/data/vault.key'
+```
+
+Do not replace this key with a newly generated one when the database already
+contains encrypted entries. On Cloud Run with a persistent database, the deploy
+script keeps the vault key in Secret Manager because the container filesystem
+does not persist across revisions or cold starts. Existing deployments must
+preserve their current key before changing revisions.
+
 Generate a new 32-byte key and store it directly in the deployment secret
 manager. Do not put production key material in source control, command history,
 or logs. The keyring entry is `<new-kid>:<new-base64url32>`.

@@ -42,6 +42,29 @@ describe("@openbrain/sdk BrainClient", () => {
     assert.equal(body.kind, "note");
   });
 
+  it("sends a human session instead of a token and rejects both", async () => {
+    let capturedOptions = {};
+    const client = new BrainClient({
+      session: "human-session",
+      fetch: async (_url, options) => {
+        capturedOptions = options;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "src_1" }),
+        };
+      },
+    });
+
+    await client.add({ content: "Session-authenticated request" });
+    assert.equal(capturedOptions.headers["X-Brain-Session"], "human-session");
+    assert.equal("X-Brain-Token" in capturedOptions.headers, false);
+    assert.throws(
+      () => new BrainClient({ apiKey: "agent-token", session: "human-session" }),
+      /mutually exclusive/,
+    );
+  });
+
   it("handles search queries with bi-temporal as_of parameters", async () => {
     let capturedUrl = "";
 

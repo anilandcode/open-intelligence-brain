@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import argparse
 import io
 import json
+import urllib.request
 
+import pytest
 from openbrain import cli
-from openbrain.client import Brain, BrainError
+from openbrain.client import Brain, BrainClient, BrainError
 
 
 def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
@@ -247,6 +250,46 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
         ("DELETE", "/api/v1/tool-policies/tpl_1", None, None),
         ("GET", "/api/v1/admin/vault/status", None, None),
     ]
+
+
+def test_client_session_auth_is_exclusive_and_used_for_requests(monkeypatch, tmp_path):
+    captured = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self):
+            return b"{}"
+
+    def urlopen(request, timeout):
+        captured.append({key.lower(): value for key, value in request.header_items()})
+        return Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    client = BrainClient(session="human-session")
+    client._request("GET", "/api/v1/plugins")
+    upload = tmp_path / "upload.txt"
+    upload.write_text("content")
+    client._multipart_request("/api/v1/upload", upload)
+
+    assert len(captured) == 2
+    assert all(headers["x-brain-session"] == "human-session" for headers in captured)
+    assert all("x-brain-token" not in headers for headers in captured)
+    assert Brain is BrainClient
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        BrainClient(api_key="agent-token", session="human-session")
+
+
+def test_cli_prefers_session_environment_variable(monkeypatch):
+    monkeypatch.setenv("BRAIN_SESSION", "human-session")
+    monkeypatch.setenv("OPENBRAIN_TOKEN", "agent-token")
+    client = cli.get_client(argparse.Namespace(url=None, token=None, workspace=None))
+    assert client.session == "human-session"
+    assert client.api_key is None
 
 
 def _parse_args(*argv: str):

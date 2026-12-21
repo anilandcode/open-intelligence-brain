@@ -566,7 +566,13 @@ def list_available_tools(
     return [item for _, item in matched[:25]]
 
 
-def available_tool_schema(db: Session, access: WorkspaceAccess, tool_name: str) -> dict:
+def available_tool_schema(
+    db: Session,
+    access: WorkspaceAccess,
+    tool_name: str,
+    *,
+    include_unconnected: bool = False,
+) -> dict:
     try:
         resolved = resolve_tool(db, access.workspace_id, tool_name)
     except ToolUnavailable:
@@ -577,6 +583,7 @@ def available_tool_schema(db: Session, access: WorkspaceAccess, tool_name: str) 
         resolved.manifest.id,
         resolved.spec,
         include_schema=True,
+        include_unconnected=include_unconnected,
     )
     if item is None:
         raise HTTPException(404, "tool_not_found")

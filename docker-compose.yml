@@ -20,6 +20,7 @@ services:
       BRAIN_OWNER_TOKEN: ${BRAIN_OWNER_TOKEN:-local-dev-token}
       BRAIN_SEED_DEMO: ${BRAIN_SEED_DEMO:-true}
       BRAIN_CORS_ORIGINS: http://localhost:5173
+      BRAIN_VAULT_KEY_FILE: /app/data/vault.key
     volumes:
       - brain_data:/app/data
     ports:
@@ -43,4 +44,3 @@ services:
 volumes:
   brain_postgres:
   brain_data:
-

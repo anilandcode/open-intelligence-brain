@@ -10,11 +10,11 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from brain.access import grant_workspace
 from brain.config import get_settings
-from brain.database import SessionLocal
+from brain.database import SessionLocal, engine
 from brain.migrate import add_sync_job_columns
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
@@ -305,13 +305,19 @@ class TestOAuth:
             assert vault.stored_refresh_token(db, rows[0]) == "1//new"
             assert db.scalar(select(func.count()).select_from(VaultEntry)) == 1
 
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            ("invalid_grant", 400),
+            ("invalid_client", 401),
+            ("unauthorized_client", 400),
+        ],
+    )
     def test_rejected_refresh_marks_connection_for_reconnect(
-        self, client, google_ready, monkeypatch
+        self, client, google_ready, monkeypatch, error, status
     ):
         connection, _ = _connect(client, monkeypatch)
-        monkeypatch.setattr(
-            oauth.httpx, "post", TokenEndpoint({"error": "invalid_grant"}, status=400)
-        )
+        monkeypatch.setattr(oauth.httpx, "post", TokenEndpoint({"error": error}, status=status))
         with SessionLocal() as db:
             row = db.get(PluginConnection, connection["id"])
             entry = db.get(VaultEntry, row.id)
@@ -324,6 +330,37 @@ class TestOAuth:
         listed = client.get("/api/v1/plugins/google/connections", headers=OWNER).json()
         assert listed[0]["status"] == "needs_reconnect"
         assert listed[0]["health"] == "needs_reconnect"
+
+    def test_transient_refresh_failure_keeps_connection_active_then_refreshes(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, _ = _connect(client, monkeypatch)
+        responses = [
+            TokenEndpoint({"error": "temporarily_unavailable"}, status=503),
+            TokenEndpoint({"access_token": "ya29.malformed", "expires_in": []}),
+            TokenEndpoint(
+                {"access_token": "ya29.recovered", "refresh_token": REFRESH, "expires_in": 3600}
+            ),
+        ]
+        monkeypatch.setattr(
+            oauth.httpx,
+            "post",
+            lambda *args, **kwargs: responses.pop(0)(*args, **kwargs),
+        )
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            entry = db.get(VaultEntry, row.id)
+            entry.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+            refresher = runtime.oauth_refresher(db, row.workspace_id, load_manifests()["google"])
+            with pytest.raises(vault.CredentialUnavailable, match="refresh_failed"):
+                vault.access_token(db, row, refresher=refresher)
+            assert row.status == "active"
+            with pytest.raises(vault.CredentialUnavailable, match="refresh_failed"):
+                vault.access_token(db, row, refresher=refresher)
+            assert row.status == "active"
+            assert vault.access_token(db, row, refresher=refresher) == "ya29.recovered"
+            assert row.status == "active"
 
     def test_rejected_refresh_does_not_overwrite_a_concurrent_successful_refresh(
         self, client, google_ready, monkeypatch
@@ -531,6 +568,68 @@ class TestSyncRunner:
         job = client.get("/api/v1/sync-jobs", headers=OWNER).json()[0]
         assert job["status"] == "paused" and job["last_error"] == "connection_revoked"
 
+    def test_oauth_reconnect_resumes_only_jobs_paused_for_reconnect(
+        self, client, calendar_job, monkeypatch
+    ):
+        with SessionLocal() as db:
+            job = db.get(SyncJob, calendar_job["id"])
+            connection = db.get(PluginConnection, job.connection_id)
+            connection.status = "needs_reconnect"
+            job.status = "running"
+            job.claimed_by = "worker-test"
+            job.claimed_at = RUN_AT
+            stopped = SyncJob(
+                id="sync_stopped",
+                workspace_id=job.workspace_id,
+                user_id=job.user_id,
+                connection_id=job.connection_id,
+                plugin_id=job.plugin_id,
+                service=job.service,
+                status="paused",
+                last_error="plugin_not_enabled",
+            )
+            revoked = SyncJob(
+                id="sync_revoked",
+                workspace_id=job.workspace_id,
+                user_id=job.user_id,
+                connection_id=job.connection_id,
+                plugin_id=job.plugin_id,
+                service=job.service,
+                status="paused",
+                last_error="connection_revoked",
+            )
+            db.add_all([stopped, revoked])
+            db.commit()
+            assert sync.run_job(db, job.id, "worker-test", now=RUN_AT) == 0
+            assert job.status == "paused"
+            assert job.pause_reason == "needs_reconnect"
+
+        monkeypatch.setattr(
+            oauth.httpx,
+            "post",
+            TokenEndpoint(
+                {
+                    "access_token": "ya29.reconnected",
+                    "refresh_token": REFRESH,
+                    "expires_in": 3600,
+                }
+            ),
+        )
+        state = _start(client, alias="default")["state"][0]
+        callback = _callback(client, state)
+        assert callback.headers["location"].endswith("oauth=connected")
+
+        with SessionLocal() as db:
+            resumed = db.get(SyncJob, calendar_job["id"])
+            assert resumed.status == "idle"
+            assert resumed.pause_reason == ""
+            assert resumed.last_error == ""
+            assert resumed.next_run_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+            assert db.get(SyncJob, "sync_stopped").status == "paused"
+            assert db.get(SyncJob, "sync_stopped").last_error == "plugin_not_enabled"
+            assert db.get(SyncJob, "sync_revoked").status == "paused"
+            assert db.get(SyncJob, "sync_revoked").last_error == "connection_revoked"
+
     def test_provider_failure_backs_off_without_leaking_the_token(
         self, client, calendar_job, monkeypatch
     ):
@@ -569,6 +668,9 @@ class TestSyncRunner:
             assert db.scalar(select(func.count()).select_from(SyncJob)) == 0
 
     def test_sync_job_columns_migration_is_idempotent(self, client):
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE sync_jobs DROP COLUMN pause_reason"))
+        assert add_sync_job_columns() == ["sync_jobs.pause_reason"]
         assert add_sync_job_columns() == []
 
 

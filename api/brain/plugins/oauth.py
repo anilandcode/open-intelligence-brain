@@ -102,11 +102,16 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
     return f"{manifest.auth.authorize_url}{separator}{urlencode(params)}"
 
 
-def pending_workspace_id(db: Session, plugin_id: str, state: str) -> str | None:
+def pending_identity(db: Session, plugin_id: str, state: str) -> tuple[str, str] | None:
     row = db.get(OAuthState, _digest(state)) if state else None
     if row is None or row.plugin_id != plugin_id:
         return None
-    return row.workspace_id
+    return row.workspace_id, row.user_id
+
+
+def pending_workspace_id(db: Session, plugin_id: str, state: str) -> str | None:
+    identity = pending_identity(db, plugin_id, state)
+    return identity[0] if identity is not None else None
 
 
 def _post_token(manifest: PluginManifest, data: dict[str, str]) -> dict:
@@ -241,6 +246,9 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
         connection.id,
         f"{manifest.name} connection {connection.alias} through OAuth",
     )
+    from .sync import resume_reconnect_jobs
+
+    resume_reconnect_jobs(db, connection.id, now=now)
     db.commit()
     db.refresh(connection)
     return connection

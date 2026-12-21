@@ -74,6 +74,11 @@ curl -s -H "X-Brain-Token: $TOKEN" "$URL/api/v1/overview" | head -c 200  # data
   projects. Restart proof against that project: capture → approve → new process
   → search + grounded chat still work. Local day-to-day stays SQLite or Compose
   Postgres.
+- **The vault key must survive revisions too.** When deploying with a persistent
+  database, the deploy script creates or reuses the `brain-vault-key` Secret
+  Manager secret and binds it as `BRAIN_VAULT_KEY`; Cloud Run's filesystem is
+  not persistent. Preserve the old file-backed key before upgrading an
+  existing deployment that already contains encrypted credentials.
 - **The token is not in the bundle.** The image is built tokenless, so the served
   JavaScript contains no credential: an unauthenticated visitor gets an access
   gate that requests nothing and discloses nothing. The token lives only in the

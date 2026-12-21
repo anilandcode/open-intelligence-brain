@@ -568,7 +568,7 @@ export type Plugin = {
   name: string;
   version: string;
   description: string;
-  auth_type: "none" | "token" | "oauth2" | "bridge";
+  auth_type: "none" | "token" | "oauth2" | "oauth" | "bridge";
   enabled: boolean;
   can_ingest: boolean;
   // Syncs on a schedule through a saved connection.
@@ -615,6 +615,9 @@ export type McpCatalogEntry = {
   description: string;
   docs_url: string;
   installed_server_id: string | null;
+  installed_server_name: string | null;
+  installed_server_url: string | null;
+  installed_server_auth_type: "none" | "token" | "oauth" | null;
   connection_health: "connected" | "needs_reconnect" | "expired" | "not_connected";
 };
 export type McpCatalog = { entries: McpCatalogEntry[] };
@@ -1014,7 +1017,13 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(change) },
     ),
   enableMcpServerTools: (serverId: string, scope: "read" | "all") =>
-    request<{ scope: "read" | "all"; enabled: number; skipped_screened: number; skipped_out_of_scope: number }>(
+    request<{
+      scope: "read" | "all";
+      enabled: number;
+      skipped_screened: number;
+      skipped_out_of_scope: number;
+      skipped_changed: number;
+    }>(
       `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/enable`,
       { method: "POST", body: JSON.stringify({ scope }) },
     ),

@@ -67,6 +67,8 @@ def test_oauth_app_api_is_person_admin_only_and_returns_setup_without_secret(cli
     _, member_headers = _human_session("member")
     _, owner_headers = _human_session()
 
+    assert "X-Brain-Session" in owner_headers
+    assert "X-Brain-Token" in OWNER
     assert client.get("/api/v1/plugins/google/oauth-app", headers=OWNER).status_code == 403
     assert client.get("/api/v1/plugins/google/oauth-app", headers=member_headers).status_code == 403
 

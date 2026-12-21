@@ -74,6 +74,9 @@ def _catalog_entry(
     return McpCatalogEntryRead(
         **entry.model_dump(),
         installed_server_id=server.id if server is not None else None,
+        installed_server_name=server.name if server is not None else None,
+        installed_server_url=server.url if server is not None else None,
+        installed_server_auth_type=server.auth_type if server is not None else None,
         connection_health=(
             _connection_health(db, access, plugin_id) if server is not None else "not_connected"
         ),

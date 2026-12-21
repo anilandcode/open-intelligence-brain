@@ -49,9 +49,13 @@ class Brain:
         api_key: str | None = None,
         workspace_id: str | None = None,
         timeout: float = 30.0,
+        session: str | None = None,
     ):
+        if api_key is not None and session is not None:
+            raise ValueError("api_key and session are mutually exclusive")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.session = session
         self.workspace_id = workspace_id
         self.timeout = timeout
 
@@ -76,12 +80,21 @@ class Brain:
             "Accept": "application/json",
             "User-Agent": "openbrain-python-sdk/2.10.0",
         }
-        if self.api_key:
+        if self.session:
+            req_headers["X-Brain-Session"] = self.session
+        elif self.api_key:
             req_headers["X-Brain-Token"] = self.api_key
         if self.workspace_id:
             req_headers["X-Brain-Workspace"] = self.workspace_id
         if headers:
             req_headers.update(headers)
+        auth_headers = {
+            key.lower()
+            for key, value in req_headers.items()
+            if key.lower() in {"x-brain-session", "x-brain-token"} and value
+        }
+        if len(auth_headers) > 1:
+            raise ValueError("X-Brain-Session and X-Brain-Token are mutually exclusive")
 
         body = json.dumps(data).encode("utf-8") if data is not None else None
         req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
@@ -151,7 +164,9 @@ class Brain:
             "Accept": "application/json",
             "User-Agent": "openbrain-python-sdk/2.10.0",
         }
-        if self.api_key:
+        if self.session:
+            headers["X-Brain-Session"] = self.session
+        elif self.api_key:
             headers["X-Brain-Token"] = self.api_key
         if self.workspace_id:
             headers["X-Brain-Workspace"] = self.workspace_id
@@ -811,3 +826,6 @@ class Brain:
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         pass
+
+
+BrainClient = Brain

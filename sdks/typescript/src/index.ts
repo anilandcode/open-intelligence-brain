@@ -8,6 +8,7 @@
 export interface BrainClientOptions {
   baseUrl?: string;
   apiKey?: string;
+  session?: string;
   workspaceId?: string;
   fetch?: typeof globalThis.fetch;
 }
@@ -123,7 +124,7 @@ export interface Plugin {
   name: string;
   version: string;
   description: string;
-  auth_type: "none" | "token" | "oauth2" | "bridge";
+  auth_type: "none" | "token" | "oauth2" | "oauth" | "bridge";
   enabled: boolean;
   can_ingest: boolean;
   can_sync: boolean;
@@ -304,6 +305,9 @@ export interface McpCatalogEntry {
   description: string;
   docs_url: string;
   installed_server_id: string | null;
+  installed_server_name: string | null;
+  installed_server_url: string | null;
+  installed_server_auth_type: "none" | "token" | "oauth" | null;
   connection_health: "connected" | "needs_reconnect" | "expired" | "not_connected";
 }
 
@@ -337,6 +341,7 @@ export interface McpServerToolsEnableResult {
   enabled: number;
   skipped_screened: number;
   skipped_out_of_scope: number;
+  skipped_changed: number;
 }
 
 export interface ToolPolicy {
@@ -372,12 +377,17 @@ export interface VaultStatus {
 export class BrainClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
+  private readonly session?: string;
   private readonly workspaceId?: string;
   private readonly fetchFn: typeof globalThis.fetch;
 
   constructor(options: BrainClientOptions = {}) {
+    if (options.apiKey !== undefined && options.session !== undefined) {
+      throw new Error("apiKey and session are mutually exclusive");
+    }
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    this.session = options.session;
     this.workspaceId = options.workspaceId;
     this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
@@ -397,7 +407,9 @@ export class BrainClient {
       "Accept": "application/json",
       "User-Agent": "@openbrain/sdk/2.0.0",
     };
-    if (this.apiKey) {
+    if (this.session) {
+      headers["X-Brain-Session"] = this.session;
+    } else if (this.apiKey) {
       headers["X-Brain-Token"] = this.apiKey;
     }
     if (this.workspaceId) {

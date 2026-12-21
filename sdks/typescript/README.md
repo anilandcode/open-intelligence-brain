@@ -54,6 +54,19 @@ if (pending.length > 0) {
 }
 ```
 
+For person-only connector administration, provide a human session instead of
+`apiKey`:
+
+```typescript
+const brain = new BrainClient({ baseUrl: "http://localhost:8000", session: humanSession });
+```
+
+After console sign-in, `POST /api/v1/auth/login` returns the session that the
+console stores in tab `sessionStorage` under `brain.session`. In Chrome or
+Chromium DevTools Console, copy it with
+`copy(sessionStorage.getItem("brain.session"))`. The client sends
+`X-Brain-Session`; `apiKey` and `session` are mutually exclusive.
+
 ## Connected tools
 
 The SDK wraps the existing plugin and tool routes. Provider credentials stay in

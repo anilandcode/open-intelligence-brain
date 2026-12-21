@@ -550,7 +550,7 @@ def test_backfill_enables_every_service_already_in_use(client, monkeypatch):
         assert json.loads(row.services) == ["alpha", "beta"]
 
 
-def test_refresh_answer_that_is_not_json_is_a_rejection(monkeypatch):
+def test_refresh_answer_that_is_not_json_is_transient(monkeypatch):
     import brain.plugins.runtime as runtime
 
     manifest = PluginManifest.model_validate(
@@ -578,5 +578,5 @@ def test_refresh_answer_that_is_not_json_is_a_rejection(monkeypatch):
         workspace = ensure_default_workspace(db)
         refresher = runtime.oauth_refresher(db, workspace.id, manifest)
         assert refresher is not None
-        with pytest.raises(vault.CredentialUnavailable, match="refresh_rejected"):
+        with pytest.raises(vault.CredentialUnavailable, match="refresh_failed"):
             refresher(vault.TokenBundle(TOKEN, "1//refresh"))

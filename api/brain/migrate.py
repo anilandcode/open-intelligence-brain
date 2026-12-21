@@ -712,6 +712,7 @@ def add_sync_job_columns() -> list[str]:
         ("items_synced", "INTEGER NOT NULL DEFAULT 0"),
         ("claimed_by", "VARCHAR(64) NOT NULL DEFAULT ''"),
         ("claimed_at", f"{stamp} NULL"),
+        ("pause_reason", "VARCHAR(32) NOT NULL DEFAULT ''"),
     ]
     with engine.begin() as connection:
         for column, definition in wanted:

@@ -51,16 +51,33 @@ The CLI automatically reads standard environment variables:
 
 - `OPENBRAIN_URL`: Server endpoint (default: `http://localhost:8000`)
 - `OPENBRAIN_TOKEN`: API access token (default: `local-dev-token`)
+- `BRAIN_SESSION`: human console session; when set, the CLI uses it instead of any API token
 - `OPENBRAIN_WORKSPACE`: Workspace slug or ID (default: `default`)
+
+Person-only connector administration requires a human session, not an API token.
+After signing in to the console, the browser stores the session returned by
+`POST /api/v1/auth/login` in tab `sessionStorage` under `brain.session`. In
+Chrome/Chromium DevTools Console, copy it with
+`copy(sessionStorage.getItem("brain.session"))`, then paste it into a hidden
+shell prompt:
+
+```bash
+read -rs BRAIN_SESSION
+export BRAIN_SESSION
+```
+
+The session remains in that shell's environment; avoid putting it in scripts,
+command history, or logs. The CLI prefers `BRAIN_SESSION` over
+`OPENBRAIN_TOKEN` and `--token`.
 
 ---
 
 ## 2. Python SDK
 
 ```python
-from openbrain import Brain
+from openbrain import BrainClient
 
-with Brain(base_url="http://localhost:8000", api_key="your-token") as brain:
+with BrainClient(base_url="http://localhost:8000", api_key="your-token") as brain:
     # 1. Ingest content with exact source span tracking
     source = brain.add(
         "All customer data must be encrypted with AES-256 at rest.",
@@ -86,6 +103,10 @@ with Brain(base_url="http://localhost:8000", api_key="your-token") as brain:
         if not p.get("conflict_with_id"):
             brain.approve(p["id"])
 ```
+
+`BrainClient(session="...")` sends `X-Brain-Session` for person-only routes.
+The existing `Brain` name remains an alias; provide either `api_key` or
+`session`, never both.
 
 ## Connected tools
 

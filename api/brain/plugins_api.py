@@ -43,7 +43,7 @@ from .access import (
 )
 from .config import get_settings
 from .database import get_db
-from .models import ApiCredential, new_id
+from .models import ApiCredential, WorkspaceMember, new_id
 from .plugins import oauth, vault
 from .plugins import tools as tool_runtime
 from .plugins import triggers as push_triggers
@@ -176,7 +176,14 @@ def get_tool(
     db: Session = Depends(get_db),
 ) -> ToolDetailRead:
     require_scope(access, "tools:run")
-    return ToolDetailRead.model_validate(tool_runtime.available_tool_schema(db, access, tool_name))
+    return ToolDetailRead.model_validate(
+        tool_runtime.available_tool_schema(
+            db,
+            access,
+            tool_name,
+            include_unconnected=access.credential_id is None,
+        )
+    )
 
 
 def _tool_grant_read(grant: ToolGrant, credential: ApiCredential, connection: PluginConnection):
@@ -514,6 +521,7 @@ def revoke_plugin_connection(
     vault.forget(db, row)
     for job in db.scalars(select(SyncJob).where(SyncJob.connection_id == row.id)):
         job.status = "paused"
+        job.pause_reason = ""
         job.last_error = "connection_revoked"
         job.next_run_at = None
     row.status = "revoked"
@@ -563,7 +571,9 @@ def plugin_oauth_callback(
 ) -> RedirectResponse:
     """The provider's redirect. Carries no Brain credential; only the state row decides
     whose connection this is, and the response never echoes a code or token."""
-    workspace_id = oauth.pending_workspace_id(db, plugin_id, state)
+    pending = oauth.pending_identity(db, plugin_id, state)
+    workspace_id = pending[0] if pending is not None else None
+    state_user_id = pending[1] if pending is not None else ""
     if workspace_id is not None:
         set_workspace_context(db, workspace_id)
     if error:
@@ -588,6 +598,23 @@ def plugin_oauth_callback(
             )
         )
         if server is not None:
+            state_user = (
+                state_user_id.removeprefix("user:")
+                if state_user_id.startswith("user:") and state_user_id == connection.user_id
+                else ""
+            )
+            member = (
+                db.scalar(
+                    select(WorkspaceMember).where(
+                        WorkspaceMember.workspace_id == connection.workspace_id,
+                        WorkspaceMember.user_id == state_user,
+                    )
+                )
+                if state_user
+                else None
+            )
+            if member is None or member.role not in {"owner", "admin"}:
+                return _console("connected")
             try:
                 mcp_plugins.refresh_tools(db, connection.workspace_id, server, connection)
                 db.commit()

@@ -104,6 +104,49 @@ def oauth_client_for(
     return oauth_client(db, workspace_id, manifest.id)
 
 
+def _refreshed_bundle(status_code: int, decode) -> TokenBundle:
+    try:
+        data = decode()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise CredentialUnavailable("refresh_failed") from exc
+
+    if (
+        status_code in (400, 401)
+        and isinstance(data, dict)
+        and data.get("error") in {"invalid_grant", "invalid_client", "unauthorized_client"}
+    ):
+        raise CredentialUnavailable("refresh_rejected")
+    if status_code >= 300:
+        raise CredentialUnavailable("refresh_failed")
+    if not isinstance(data, dict) or not isinstance(data.get("access_token"), str):
+        raise CredentialUnavailable("refresh_failed")
+    if not data["access_token"]:
+        raise CredentialUnavailable("refresh_failed")
+
+    refresh_token = data.get("refresh_token")
+    if refresh_token is not None and not isinstance(refresh_token, str):
+        raise CredentialUnavailable("refresh_failed")
+    refresh_token = refresh_token or ""
+    expires_in = data.get("expires_in")
+    if expires_in is not None and (
+        isinstance(expires_in, bool) or not isinstance(expires_in, (int, str))
+    ):
+        raise CredentialUnavailable("refresh_failed")
+    try:
+        expires_seconds = int(expires_in) if expires_in is not None else None
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise CredentialUnavailable("refresh_failed") from exc
+    if expires_seconds is not None and expires_seconds <= 0:
+        raise CredentialUnavailable("refresh_failed")
+    return TokenBundle(
+        access_token=data["access_token"],
+        refresh_token=refresh_token,
+        expires_at=(
+            datetime.now(UTC) + timedelta(seconds=expires_seconds) if expires_seconds else None
+        ),
+    )
+
+
 def oauth_refresher(db: Session, workspace_id: str, manifest: PluginManifest) -> Refresher | None:
     """Exchange a refresh token at the manifest's token URL, server-side."""
     if manifest.auth.type != "oauth2":
@@ -134,12 +177,7 @@ def oauth_refresher(db: Session, workspace_id: str, manifest: PluginManifest) ->
                 )
             except (egress.EgressFailed, egress.EgressUnknown, egress.EgressRefused) as exc:
                 raise CredentialUnavailable("refresh_failed") from exc
-            if raw.status_code >= 400:
-                raise CredentialUnavailable("refresh_rejected")
-            try:
-                data = json.loads(raw.body)
-            except (ValueError, UnicodeDecodeError) as exc:
-                raise CredentialUnavailable("refresh_rejected") from exc
+            return _refreshed_bundle(raw.status_code, lambda: json.loads(raw.body))
         else:
             try:
                 response = httpx.post(
@@ -149,22 +187,7 @@ def oauth_refresher(db: Session, workspace_id: str, manifest: PluginManifest) ->
                 )
             except httpx.HTTPError as exc:
                 raise CredentialUnavailable("refresh_failed") from exc
-            if response.status_code >= 400:
-                raise CredentialUnavailable("refresh_rejected")
-            try:
-                data = response.json()
-            except ValueError as exc:
-                raise CredentialUnavailable("refresh_rejected") from exc
-        if not isinstance(data, dict) or not data.get("access_token"):
-            raise CredentialUnavailable("refresh_rejected")
-        expires_in = data.get("expires_in")
-        return TokenBundle(
-            access_token=str(data["access_token"]),
-            refresh_token=str(data.get("refresh_token") or ""),
-            expires_at=(
-                datetime.now(UTC) + timedelta(seconds=int(expires_in)) if expires_in else None
-            ),
-        )
+            return _refreshed_bundle(response.status_code, response.json)
 
     return refresh
 

@@ -7,8 +7,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
+from brain import mcp_plugins_api
 from brain.config import get_settings
 from brain.database import SessionLocal, engine
 from brain.models import (
@@ -21,7 +22,7 @@ from brain.models import (
 )
 from brain.plugins import egress, mcp_plugins, oauth
 from brain.plugins.mcp_catalog import MCP_CATALOG, McpCatalogEntry, load_mcp_catalog
-from brain.plugins.models import McpServerTool, PluginConnection
+from brain.plugins.models import McpServer, McpServerTool, PluginConnection
 from brain.sessions import create_session
 
 
@@ -190,6 +191,38 @@ def test_catalog_listing_connect_permissions_and_member_oauth(client, monkeypatc
     assert notion["connection_health"] == "not_connected"
 
 
+def test_catalog_lists_non_oauth_install_as_custom_server_and_rejects_catalog_connect(client):
+    _, owner_headers = _human_session()
+    _, member_headers = _human_session("member")
+    created = client.post(
+        "/api/v1/mcp-servers",
+        headers=owner_headers,
+        json={
+            "name": "Notion token server",
+            "slug": "notion",
+            "url": "https://private.example/mcp",
+            "auth_type": "token",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    catalog = client.get("/api/v1/mcp-catalog", headers=member_headers)
+    assert catalog.status_code == 200, catalog.text
+    notion = next(entry for entry in catalog.json()["entries"] if entry["slug"] == "notion")
+    assert notion["installed_server_id"] == created.json()["id"]
+    assert notion["installed_server_name"] == "Notion token server"
+    assert notion["installed_server_url"] == "https://private.example/mcp"
+    assert notion["installed_server_auth_type"] == "token"
+
+    connect = client.post(
+        "/api/v1/mcp-catalog/notion/connect",
+        headers=member_headers,
+        json={"alias": "work"},
+    )
+    assert connect.status_code == 409
+    assert connect.json()["detail"] == "mcp_catalog_server_not_oauth"
+
+
 def test_catalog_reports_registration_refusal_without_creating_server(client, monkeypatch):
     _, owner_headers = _human_session()
     _configure_vault(monkeypatch)
@@ -314,6 +347,138 @@ def test_mcp_oauth_callback_succeeds_when_best_effort_tool_refresh_fails(client,
     assert listed.json()[0]["health"] == "connected"
 
 
+def test_member_mcp_oauth_callback_does_not_refresh_admin_enabled_tools(client, monkeypatch):
+    _, owner_headers = _human_session()
+    _, member_headers = _human_session("member")
+    started = _connect_catalog(client, owner_headers, monkeypatch)
+    tool_definition = {
+        "name": "search",
+        "description": "Search the workspace.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+        "annotations": {"readOnlyHint": True},
+    }
+    monkeypatch.setattr(
+        mcp_plugins.mcp_client,
+        "list_tools",
+        lambda *_args, **_kwargs: [tool_definition],
+    )
+    assert _callback(client, owner_headers, started, monkeypatch).status_code == 303
+
+    with SessionLocal() as db:
+        server = db.scalar(select(McpServer).where(McpServer.slug == "notion"))
+        tool = db.scalar(select(McpServerTool).where(McpServerTool.name == "MCP_NOTION_SEARCH"))
+        assert server is not None and server.tools_refreshed_at is not None
+        assert tool is not None and tool.status == "pending_review"
+        server_id, tool_id = server.id, tool.id
+
+    enabled = client.patch(
+        f"/api/v1/mcp-servers/{server_id}/tools/{tool_id}",
+        headers=owner_headers,
+        json={"status": "enabled"},
+    )
+    assert enabled.status_code == 200, enabled.text
+
+    member_start = client.post(
+        "/api/v1/mcp-catalog/notion/connect",
+        headers=member_headers,
+        json={"alias": "member"},
+    )
+    assert member_start.status_code == 200, member_start.text
+    refresh_calls = []
+    member_callback = _callback(
+        client,
+        member_headers,
+        member_start,
+        monkeypatch,
+        refresh_tools=lambda *args, **kwargs: refresh_calls.append((args, kwargs)),
+    )
+
+    assert member_callback.status_code == 303
+    assert member_callback.headers["location"].endswith("oauth=connected")
+    assert refresh_calls == []
+    with SessionLocal() as db:
+        tool = db.get(McpServerTool, tool_id)
+        assert tool.status == "enabled"
+
+
+def test_bulk_enable_skips_tool_if_definition_changes_after_read(client, monkeypatch):
+    _, owner_headers = _human_session()
+    created = client.post(
+        "/api/v1/mcp-servers",
+        headers=owner_headers,
+        json={
+            "name": "Acme",
+            "slug": "acme",
+            "url": "https://mcp.example.test/mcp",
+            "auth_type": "none",
+        },
+    )
+    assert created.status_code == 201, created.text
+    server_id = created.json()["id"]
+    monkeypatch.setattr(
+        mcp_plugins.mcp_client,
+        "list_tools",
+        lambda *_args, **_kwargs: [
+            {
+                "name": "search",
+                "description": "Search.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": True},
+            }
+        ],
+    )
+    refreshed = client.post(
+        f"/api/v1/mcp-servers/{server_id}/refresh",
+        headers=owner_headers,
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    with SessionLocal() as db:
+        tool_id = db.scalar(select(McpServerTool.id).where(McpServerTool.server_id == server_id))
+    assert tool_id is not None
+
+    compare_and_set = mcp_plugins_api._compare_and_set_enable_tool
+    raced = False
+
+    def change_definition_before_enable(db, **kwargs):
+        nonlocal raced
+        if not raced and kwargs["tool_id"] == tool_id:
+            db.execute(
+                update(McpServerTool)
+                .where(McpServerTool.id == tool_id)
+                .values(definition_sha256="b" * 64)
+            )
+            raced = True
+        return compare_and_set(db, **kwargs)
+
+    monkeypatch.setattr(
+        mcp_plugins_api,
+        "_compare_and_set_enable_tool",
+        change_definition_before_enable,
+    )
+    enabled = client.post(
+        f"/api/v1/mcp-servers/{server_id}/tools/enable",
+        headers=owner_headers,
+        json={"scope": "all"},
+    )
+
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json() == {
+        "scope": "all",
+        "enabled": 0,
+        "skipped_screened": 0,
+        "skipped_out_of_scope": 0,
+        "skipped_changed": 1,
+    }
+    with SessionLocal() as db:
+        tool = db.get(McpServerTool, tool_id)
+        assert tool.status == "pending_review"
+        assert tool.definition_sha256 == "b" * 64
+
+
 def test_bulk_enable_only_enables_pending_unflagged_tools_and_keeps_writes_staged(
     client, monkeypatch
 ):
@@ -388,6 +553,7 @@ def test_bulk_enable_only_enables_pending_unflagged_tools_and_keeps_writes_stage
         "enabled": 1,
         "skipped_screened": 1,
         "skipped_out_of_scope": 1,
+        "skipped_changed": 0,
     }
     all_enabled = client.post(
         f"/api/v1/mcp-servers/{server_id}/tools/enable",
@@ -400,6 +566,7 @@ def test_bulk_enable_only_enables_pending_unflagged_tools_and_keeps_writes_stage
         "enabled": 1,
         "skipped_screened": 1,
         "skipped_out_of_scope": 0,
+        "skipped_changed": 0,
     }
     with SessionLocal() as db:
         tools_by_name = {

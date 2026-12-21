@@ -257,6 +257,7 @@ export function createDemoClient(): BrainClient {
       enabled: 0,
       skipped_screened: 0,
       skipped_out_of_scope: 0,
+      skipped_changed: 0,
     }),
     updatePlugin: async (pluginId: string, change: { enabled?: boolean; services?: string[] }) => {
       const plugin = demoPlugins.find((row) => row.id === pluginId)!;

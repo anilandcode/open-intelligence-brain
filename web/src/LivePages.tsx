@@ -2110,6 +2110,12 @@ const SYNC_LABELS: Record<string, string> = {
 };
 
 type AppHealth = "connected" | "needs_reconnect" | "expired" | "not_connected";
+type McpPersonalTarget = {
+  id: string;
+  plugin_id: string;
+  name: string;
+  auth_type: McpServer["auth_type"];
+};
 type AppCatalogCard = {
   key: string;
   title: string;
@@ -2120,6 +2126,7 @@ type AppCatalogCard = {
   plugin?: Plugin;
   app?: McpCatalogEntry;
   server?: McpServer;
+  personalServer?: McpPersonalTarget;
   toolkit?: string;
 };
 
@@ -2161,9 +2168,9 @@ function AppCardSection({
               <p>{card.description}</p>
               <div className="app-catalog-card-actions">
                 <button
-                  className={card.health === "connected" ? "secondary-button" : "primary-button"}
+                  className={actionLabel(card) === "Connected" ? "secondary-button" : "primary-button"}
                   type="button"
-                  disabled={card.health === "connected"}
+                  disabled={actionLabel(card) === "Connected"}
                   onClick={() => onAction(card)}
                 >
                   {actionLabel(card)}
@@ -2219,6 +2226,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpAuthType, setMcpAuthType] = useState<McpServer["auth_type"]>("token");
   const [mcpTokens, setMcpTokens] = useState<Record<string, string>>({});
+  const [mcpAliases, setMcpAliases] = useState<Record<string, string>>({});
   const [policyName, setPolicyName] = useState("");
   const [policyPattern, setPolicyPattern] = useState("");
   const [policyEffect, setPolicyEffect] = useState<ToolPolicy["effect"]>("deny");
@@ -2423,11 +2431,14 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The connection could not be started.");
   }
 
-  function connectCatalogApp(app: McpCatalogEntry) {
+  function connectCatalogApp(app: McpCatalogEntry, connectionAlias = freshConnectionAlias(`mcp-${app.slug}`)) {
+    return startCatalogConnection(app, connectionAlias);
+  }
+
+  function startCatalogConnection(app: McpCatalogEntry, connectionAlias: string) {
     return run(async () => {
       try {
-        const existing = (connections[`mcp-${app.slug}`] ?? []).find((row) => connectionHealth(row) !== "connected");
-        const { authorization_url } = await client.connectMcpCatalog(app.slug, existing?.alias ?? alias);
+        const { authorization_url } = await client.connectMcpCatalog(app.slug, connectionAlias);
         oauthNavigation.go(authorization_url);
       } catch (requestError) {
         const message = requestError instanceof Error ? requestError.message : "";
@@ -2445,7 +2456,8 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       const result = await client.enableMcpServerTools(server.id, scope);
       onNotice(
         `Enabled ${result.enabled} ${scope === "read" ? "read" : "reviewed-safe"} tools. ` +
-          `${result.skipped_screened} flagged tools and ${result.skipped_out_of_scope} out-of-scope tools stayed disabled.`,
+          `${result.skipped_screened} flagged, ${result.skipped_out_of_scope} out-of-scope, and ` +
+          `${result.skipped_changed ?? 0} changed tools stayed disabled.`,
       );
       await load();
     }, "MCP tools could not be enabled.");
@@ -2509,12 +2521,12 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The MCP server could not be added.");
   }
 
-  function saveMcpToken(server: McpServer) {
+  function saveMcpToken(server: McpPersonalTarget, connectionAlias = "default") {
     const accessToken = mcpTokens[server.id] ?? "";
     if (!accessToken) return;
     return run(async () => {
       await client.savePluginConnection(server.plugin_id, {
-        alias: "default",
+        alias: connectionAlias,
         access_token: accessToken,
         account_label: server.name,
       });
@@ -2524,10 +2536,16 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The MCP server connection could not be saved.");
   }
 
-  function connectMcpOAuth(server: McpServer) {
+  function connectMcpOAuth(
+    server: McpPersonalTarget,
+    connectionAlias = freshConnectionAlias(server.plugin_id),
+  ) {
+    return startMcpOAuth(server, connectionAlias);
+  }
+
+  function startMcpOAuth(server: McpPersonalTarget, connectionAlias: string) {
     return run(async () => {
-      const existing = (connections[server.plugin_id] ?? []).find((row) => connectionHealth(row) !== "connected");
-      const { authorize_url } = await client.startPluginOAuth(server.plugin_id, existing?.alias ?? "default");
+      const { authorize_url } = await client.startPluginOAuth(server.plugin_id, connectionAlias);
       oauthNavigation.go(authorize_url);
     }, "The MCP server connection could not be started.");
   }
@@ -2659,8 +2677,34 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     return "expired";
   }
 
+  function reconnectableConnections(pluginId: string): PluginConnection[] {
+    return (connections[pluginId] ?? []).filter(
+      (row) => row.status !== "revoked" && connectionHealth(row) !== "connected",
+    );
+  }
+
+  function freshConnectionAlias(pluginId: string): string {
+    const existing = new Set((connections[pluginId] ?? []).map((row) => row.alias));
+    const base = alias.trim() || "default";
+    if (!existing.has(base)) return base;
+    for (let index = 2; index < 1000; index += 1) {
+      const suffix = `-${index}`;
+      const candidate = `${base.slice(0, 63 - suffix.length)}${suffix}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+    let index = 1000;
+    while (true) {
+      const suffix = `-${index}`;
+      const candidate = `${base.slice(0, 63 - suffix.length)}${suffix}`;
+      if (!existing.has(candidate)) return candidate;
+      index += 1;
+    }
+  }
+
   function pluginHealth(pluginId: string): AppHealth {
-    const health = (connections[pluginId] ?? []).map(connectionHealth);
+    const health = (connections[pluginId] ?? [])
+      .filter((row) => row.status !== "revoked")
+      .map(connectionHealth);
     if (health.includes("connected")) return "connected";
     if (health.includes("needs_reconnect")) return "needs_reconnect";
     return health.length ? "expired" : "not_connected";
@@ -2673,6 +2717,19 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     return "not_connected";
   }
 
+  const installedCatalogServer = (app: McpCatalogEntry): McpPersonalTarget | null => {
+    const server =
+      mcpServers.find((row) => row.slug === app.slug) ??
+      mcpServers.find((row) => row.id === app.installed_server_id);
+    if (server) return server;
+    if (!app.installed_server_id || !app.installed_server_auth_type) return null;
+    return {
+      id: app.installed_server_id,
+      plugin_id: `mcp-${app.slug}`,
+      name: app.installed_server_name ?? app.name,
+      auth_type: app.installed_server_auth_type,
+    };
+  };
   const catalogSlugs = new Set(catalog.map((app) => app.slug));
   const knownMcpPlugins = new Set([
     ...mcpServers.map((server) => server.plugin_id),
@@ -2697,16 +2754,46 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       kind: "bridge" as const,
       toolkit,
     })),
-    ...catalog.map((app) => ({
-      key: `catalog:${app.slug}`,
-      title: app.name,
-      description: app.description,
-      category: app.category,
-      health: app.connection_health,
-      kind: "catalog" as const,
-      app,
-      server: mcpServers.find((row) => row.id === app.installed_server_id),
-    })),
+    ...catalog
+      .filter((app) => {
+        const authType = installedCatalogServer(app)?.auth_type ?? app.installed_server_auth_type;
+        return !authType || authType === "oauth";
+      })
+      .map((app) => {
+        const personalServer = installedCatalogServer(app);
+        return {
+          key: `catalog:${app.slug}`,
+          title: app.name,
+          description: app.description,
+          category: app.category,
+          health: personalServer ? pluginHealth(personalServer.plugin_id) : app.connection_health,
+          kind: "catalog" as const,
+          app,
+          server: mcpServers.find((row) => row.slug === app.slug) ??
+            mcpServers.find((row) => row.id === app.installed_server_id),
+          personalServer: personalServer ?? undefined,
+        };
+      }),
+    ...catalog
+      .filter((app) => {
+        const authType = installedCatalogServer(app)?.auth_type ?? app.installed_server_auth_type;
+        return Boolean(authType && authType !== "oauth");
+      })
+      .map((app) => {
+        const personalServer = installedCatalogServer(app);
+        return {
+          key: `custom:${app.installed_server_id ?? app.slug}`,
+          title: personalServer?.name ?? app.name,
+          description: `Custom MCP server · ${app.installed_server_url ?? app.url}`,
+          category: "Custom MCP",
+          health: personalServer ? pluginHealth(personalServer.plugin_id) : app.connection_health,
+          kind: "custom" as const,
+          app,
+          server: mcpServers.find((row) => row.slug === app.slug) ??
+            mcpServers.find((row) => row.id === app.installed_server_id),
+          personalServer: personalServer ?? undefined,
+        };
+      }),
     ...plugins
       .filter((plugin) => plugin.id.startsWith("mcp-") && !knownMcpPlugins.has(plugin.id))
       .map((plugin) => ({
@@ -2728,6 +2815,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         health: pluginHealth(server.plugin_id),
         kind: "custom" as const,
         server,
+        personalServer: server,
       })),
     {
       key: "custom:add",
@@ -2749,11 +2837,35 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   );
 
   function cardButtonLabel(card: AppCatalogCard) {
-    if (card.health === "connected") return "Connected";
-    if (card.health === "needs_reconnect" || card.health === "expired") return "Reconnect";
     if (card.kind === "custom-add") return canManageMcp ? "Add custom server" : "Ask admin";
+    if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2" && !card.plugin.oauth_ready) {
+      return "Set up once";
+    }
+    let pluginId = "";
+    let supportsOAuthReconnect = false;
+    if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2") {
+      pluginId = card.plugin.id;
+      supportsOAuthReconnect = true;
+    } else if (card.kind === "catalog" && card.app) {
+      pluginId = `mcp-${card.app.slug}`;
+      supportsOAuthReconnect = true;
+    } else if (card.kind === "custom" && card.personalServer?.auth_type === "oauth") {
+      pluginId = card.personalServer.plugin_id;
+      supportsOAuthReconnect = true;
+    } else if (card.kind === "custom" && card.plugin?.auth_type === "oauth") {
+      pluginId = card.plugin.id;
+      supportsOAuthReconnect = true;
+    }
+    if (supportsOAuthReconnect) {
+      const eligible = reconnectableConnections(pluginId);
+      if (eligible.length === 1) return "Reconnect";
+      if (eligible.length > 1) return "Choose connection";
+    }
+    if (card.health === "connected") return "Connected";
     if (card.kind === "catalog" && card.app && !card.app.installed_server_id && !canManageMcp) return "Set up once";
-    if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2" && !card.plugin.oauth_ready) return "Set up once";
+    if (card.kind === "custom" && card.personalServer?.auth_type === "token") {
+      return "Update connection";
+    }
     if (card.kind === "bridge") return "Set up once";
     return "Connect";
   }
@@ -2762,8 +2874,15 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     if (card.kind === "plugin" && card.plugin) {
       setProvider(card.plugin.id);
       if (card.plugin.auth_type === "oauth2" && card.plugin.oauth_ready) {
-        const reconnect = (connections[card.plugin.id] ?? []).find((row) => connectionHealth(row) !== "connected");
-        return connectOAuth(card.plugin, reconnect?.alias ?? alias);
+        const reconnectable = reconnectableConnections(card.plugin.id);
+        if (reconnectable.length > 1) {
+          setExpandedApp(card.key);
+          return;
+        }
+        return connectOAuth(
+          card.plugin,
+          reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
+        );
       }
       setExpandedApp(card.key);
       return;
@@ -2780,7 +2899,20 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         onNotice("Ask a workspace admin to add this app once. You can connect it after installation.");
         return;
       }
-      return connectCatalogApp(card.app);
+      const pluginId = `mcp-${card.app.slug}`;
+      const reconnectable = reconnectableConnections(pluginId);
+      if (reconnectable.length > 1) {
+        setExpandedApp(card.key);
+        return;
+      }
+      return connectCatalogApp(
+        card.app,
+        reconnectable[0]?.alias ?? freshConnectionAlias(pluginId),
+      );
+    }
+    if (card.kind === "custom" && card.app) {
+      setExpandedApp(card.key);
+      return;
     }
     if (card.kind === "custom-add") {
       if (!canManageMcp) {
@@ -2794,7 +2926,17 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }
     if (card.kind === "custom") {
       if (card.server) {
-        if (card.server.auth_type === "oauth") return connectMcpOAuth(card.server);
+        if (card.server.auth_type === "oauth") {
+          const reconnectable = reconnectableConnections(card.server.plugin_id);
+          if (reconnectable.length > 1) {
+            setExpandedApp(card.key);
+            return;
+          }
+          return connectMcpOAuth(
+            card.server,
+            reconnectable[0]?.alias ?? freshConnectionAlias(card.server.plugin_id),
+          );
+        }
         setProvider(card.server.plugin_id);
         setExpandedApp(card.key);
         setAdvancedOpen(true);
@@ -2802,9 +2944,32 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       }
       if (card.plugin) {
         setProvider(card.plugin.id);
-        if (card.plugin.auth_type === "oauth2") {
-          const reconnect = (connections[card.plugin.id] ?? []).find((row) => connectionHealth(row) !== "connected");
-          return connectOAuth(card.plugin, reconnect?.alias ?? alias);
+        if (card.plugin.auth_type === "oauth2" && card.plugin.oauth_ready) {
+          const reconnectable = reconnectableConnections(card.plugin.id);
+          if (reconnectable.length > 1) {
+            setExpandedApp(card.key);
+            return;
+          }
+          return connectOAuth(
+            card.plugin,
+            reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
+          );
+        }
+        if (card.plugin.auth_type === "oauth") {
+          const reconnectable = reconnectableConnections(card.plugin.id);
+          if (reconnectable.length > 1) {
+            setExpandedApp(card.key);
+            return;
+          }
+          return connectMcpOAuth(
+            {
+              id: card.plugin.id,
+              plugin_id: card.plugin.id,
+              name: card.plugin.name,
+              auth_type: "oauth",
+            },
+            reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
+          );
         }
         setExpandedApp(card.key);
         setAdvancedOpen(true);
@@ -2817,6 +2982,80 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     if (health === "needs_reconnect") return "Needs reconnect";
     if (health === "expired") return "Expired";
     return "Available";
+  }
+
+  function renderMcpPersonalConnections(server: McpPersonalTarget): ReactNode {
+    const rows = connections[server.plugin_id] ?? [];
+    const connectionAlias = mcpAliases[server.id] ?? "default";
+    const existing = rows.find((row) => row.alias === connectionAlias);
+    return (
+      <section className="app-mcp-personal-connections">
+        <h5>My connections</h5>
+        {rows.length ? (
+          <ul className="connection-list">
+            {rows.map((row) => {
+              const health = connectionHealth(row);
+              return (
+                <li className="connection-row" key={row.id}>
+                  <span className="connection-alias">{row.alias}</span>
+                  <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
+                  {server.auth_type === "oauth" && reconnectableConnections(server.plugin_id).some((candidate) => candidate.id === row.id) ? (
+                    <button className="text-button" disabled={busy} onClick={() => void connectMcpOAuth(server, row.alias)}>
+                      Reconnect
+                    </button>
+                  ) : null}
+                  <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>
+                    Disconnect
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="connection-meta">No personal connections yet.</p>}
+        {server.auth_type === "token" ? (
+          <form
+            className="ingest-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveMcpToken(server, connectionAlias);
+            }}
+          >
+            <div className="form-field">
+              <label htmlFor={`mcp-alias-detail-${server.id}`}>Connection alias</label>
+              <input
+                id={`mcp-alias-detail-${server.id}`}
+                value={connectionAlias}
+                onChange={(event) =>
+                  setMcpAliases((previous) => ({ ...previous, [server.id]: event.target.value }))
+                }
+                required
+                maxLength={63}
+                pattern="[a-z0-9][a-z0-9_-]{0,62}"
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor={`mcp-token-detail-${server.id}`}>
+                {existing ? `Replace token for ${connectionAlias}` : "Bearer token"}
+              </label>
+              <input
+                id={`mcp-token-detail-${server.id}`}
+                type="password"
+                autoComplete="new-password"
+                value={mcpTokens[server.id] ?? ""}
+                onChange={(event) =>
+                  setMcpTokens((previous) => ({ ...previous, [server.id]: event.target.value }))
+                }
+                required
+                maxLength={8192}
+              />
+            </div>
+            <button className="primary-button" disabled={busy || !(mcpTokens[server.id] ?? "")}>
+              {existing ? "Replace token" : "Save connection"}
+            </button>
+          </form>
+        ) : null}
+      </section>
+    );
   }
 
   function renderAppCardDetails(card: AppCatalogCard): ReactNode {
@@ -2856,7 +3095,8 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                     <li className="connection-row" key={row.id}>
                       <span className="connection-alias">{row.alias}</span>
                       <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
-                      {health !== "connected" && plugin.auth_type === "oauth2" ? (
+                      {plugin.auth_type === "oauth2" &&
+                      reconnectableConnections(plugin.id).some((candidate) => candidate.id === row.id) ? (
                         <button className="text-button" disabled={busy} onClick={() => void connectOAuth(plugin, row.alias)}>
                           Reconnect
                         </button>
@@ -3012,40 +3252,52 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         <>
           <p>{card.app.url}</p>
           <a href={card.app.docs_url} target="_blank" rel="noreferrer">Provider setup documentation</a>
+          {card.personalServer ? renderMcpPersonalConnections(card.personalServer) : null}
           {server ? (
             <>
-              <div className="app-catalog-card-actions">
-                <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void refreshMcpServer(server)}>
-                  Refresh tools
-                </button>
-                {canManageMcp ? (
-                  <>
+              {canManageMcp ? (
+                <>
+                  <div className="app-catalog-card-actions">
+                    <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void refreshMcpServer(server)}>
+                      Refresh tools
+                    </button>
                     <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void enableMcpTools(server, "read")}>
                       Turn on read tools
                     </button>
                     <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void enableMcpTools(server, "all")}>
                       Turn on all reviewed-safe tools
                     </button>
-                  </>
-                ) : null}
-              </div>
-              <ul className="connection-list">
-                {server.tools.map((tool) => (
-                  <li className="connection-row" key={tool.id}>
-                    <span className="connection-alias">{tool.name}</span>
-                    <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
-                    <span>{tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}</span>
-                    {tool.screening_flags?.length ? <span>Flagged: {tool.screening_flags.join(", ")}</span> : null}
-                    <button
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => void updateMcpTool(server, tool, { status: tool.status === "enabled" ? "disabled" : "enabled" })}
-                    >
-                      {tool.status === "enabled" ? "Disable" : tool.status === "changed" ? "Enable reviewed tool" : "Enable"}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                  </div>
+                  <ul className="connection-list">
+                    {server.tools.map((tool) => (
+                      <li className="connection-row" key={tool.id}>
+                        <span className="connection-alias">{tool.name}</span>
+                        <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
+                        <span>{tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}</span>
+                        {tool.screening_flags?.length ? <span>Flagged: {tool.screening_flags.join(", ")}</span> : null}
+                        <button
+                          className="text-button"
+                          disabled={busy}
+                          onClick={() => void updateMcpTool(server, tool, { status: tool.status === "enabled" ? "disabled" : "enabled" })}
+                        >
+                          {tool.status === "enabled" ? "Disable" : tool.status === "changed" ? "Enable reviewed tool" : "Enable"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <ul className="connection-list">
+                  {server.tools.map((tool) => (
+                    <li className="connection-row" key={tool.id}>
+                      <span className="connection-alias">{tool.name}</span>
+                      <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
+                      <span>{tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}</span>
+                      {tool.screening_flags?.length ? <span>Flagged: {tool.screening_flags.join(", ")}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </>
           ) : (
             <p className="connection-meta">
@@ -3062,30 +3314,61 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       return (
         <>
           <p>{plugin.description}</p>
-          {(connections[plugin.id] ?? []).map((row) => {
-            const health = connectionHealth(row);
-            return (
-              <div className="connection-row" key={row.id}>
-                <span className="connection-alias">{row.alias}</span>
-                <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
-                {health !== "connected" && plugin.auth_type === "oauth2" ? (
-                  <button className="text-button" disabled={busy} onClick={() => void connectOAuth(plugin, row.alias)}>
-                    Reconnect
+          {["none", "token", "oauth"].includes(plugin.auth_type) ? (
+            renderMcpPersonalConnections({
+              id: plugin.id,
+              plugin_id: plugin.id,
+              name: plugin.name,
+              auth_type: plugin.auth_type as McpServer["auth_type"],
+            })
+          ) : (
+            (connections[plugin.id] ?? []).map((row) => {
+              const health = connectionHealth(row);
+              return (
+                <div className="connection-row" key={row.id}>
+                  <span className="connection-alias">{row.alias}</span>
+                  <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
+                  <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>
+                    Disconnect
                   </button>
-                ) : null}
-              </div>
-            );
-          })}
-          <button
-            className="text-button"
-            onClick={() => {
-              setProvider(plugin.id);
-              setAdvancedOpen(true);
-              document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
-            }}
-          >
-            Open custom server controls
-          </button>
+                </div>
+              );
+            })
+          )}
+          {canManageMcp ? (
+            <button
+              className="text-button"
+              onClick={() => {
+                setProvider(plugin.id);
+                setAdvancedOpen(true);
+                document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              Open custom server controls
+            </button>
+          ) : null}
+        </>
+      );
+    }
+    if (card.kind === "custom" && card.app) {
+      const server = card.server;
+      const personalServer = card.personalServer;
+      return (
+        <>
+          <p>{server?.url ?? card.app.installed_server_url ?? card.app.url}</p>
+          {personalServer ? renderMcpPersonalConnections(personalServer) : null}
+          {canManageMcp && server ? (
+            <button
+              className="text-button"
+              onClick={() => {
+                setProvider(server.plugin_id);
+                setAdvancedOpen(true);
+                document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              Open custom server controls
+            </button>
+          ) : null}
         </>
       );
     }
@@ -3094,16 +3377,19 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         <>
           <p>{card.server.url}</p>
           <p>{card.server.tools.length} discovered tools. Review definitions before enabling them.</p>
-          <button
-            className="text-button"
-            onClick={() => {
-              setProvider(card.server!.plugin_id);
-              setAdvancedOpen(true);
-              document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
-            }}
-          >
-            Open custom server controls
-          </button>
+          {renderMcpPersonalConnections(card.personalServer ?? card.server)}
+          {canManageMcp ? (
+            <button
+              className="text-button"
+              onClick={() => {
+                setProvider(card.server!.plugin_id);
+                setAdvancedOpen(true);
+                document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              Open custom server controls
+            </button>
+          ) : null}
         </>
       );
     }

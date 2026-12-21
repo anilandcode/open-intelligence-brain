@@ -74,8 +74,17 @@ def claim_due(db: Session, worker_id: str, now: datetime | None = None) -> list[
     return claimed
 
 
-def _finish(db: Session, job: SyncJob, status: str, now: datetime, error: str = "") -> None:
+def _finish(
+    db: Session,
+    job: SyncJob,
+    status: str,
+    now: datetime,
+    error: str = "",
+    *,
+    pause_reason: str = "",
+) -> None:
     job.status = status
+    job.pause_reason = pause_reason
     job.last_error = error[:500]
     job.last_run_at = now
     if status == "idle":
@@ -87,6 +96,28 @@ def _finish(db: Session, job: SyncJob, status: str, now: datetime, error: str = 
     job.claimed_by = ""
     job.claimed_at = None
     db.commit()
+
+
+def resume_reconnect_jobs(db: Session, connection_id: str, now: datetime | None = None) -> int:
+    now = now or datetime.now(UTC)
+    result = db.execute(
+        update(SyncJob)
+        .where(
+            SyncJob.connection_id == connection_id,
+            SyncJob.status == "paused",
+            SyncJob.pause_reason == "needs_reconnect",
+        )
+        .values(
+            status="idle",
+            pause_reason="",
+            last_error="",
+            next_run_at=now,
+            claimed_by="",
+            claimed_at=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
 
 
 def _land(db: Session, job: SyncJob, doc: google.SyncedDoc, now: datetime) -> LandedItem | None:
@@ -211,10 +242,22 @@ def run_job(db: Session, job_id: str, worker_id: str, now: datetime | None = Non
     connection = db.get(PluginConnection, job.connection_id)
     if (
         connection is None
-        or connection.status != "active"
         or connection.workspace_id != job.workspace_id
         or connection.user_id != job.user_id
     ):
+        _finish(db, job, "paused", now, "connection_unavailable")
+        return 0
+    if connection.status == "needs_reconnect":
+        _finish(
+            db,
+            job,
+            "paused",
+            now,
+            "connection_needs_reconnect",
+            pause_reason="needs_reconnect",
+        )
+        return 0
+    if connection.status != "active":
         _finish(db, job, "paused", now, "connection_unavailable")
         return 0
     manifest = get_manifest(job.plugin_id)
@@ -234,7 +277,19 @@ def run_job(db: Session, job_id: str, worker_id: str, now: datetime | None = Non
         result = puller(job.service, token, job.cursor, now)
     except (CredentialUnavailable, VaultUnavailable) as exc:
         db.rollback()
-        _finish(db, db.get(SyncJob, job_id), "error", now, f"credential_unavailable: {exc}")
+        job = db.get(SyncJob, job_id)
+        connection = db.get(PluginConnection, job.connection_id) if job is not None else None
+        if connection is not None and connection.status == "needs_reconnect":
+            _finish(
+                db,
+                job,
+                "paused",
+                now,
+                "connection_needs_reconnect",
+                pause_reason="needs_reconnect",
+            )
+        elif job is not None:
+            _finish(db, job, "error", now, f"credential_unavailable: {exc}")
         return 0
     except ConnectorError as exc:
         _finish(db, db.get(SyncJob, job_id), "error", now, str(exc))

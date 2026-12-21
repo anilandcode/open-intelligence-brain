@@ -665,6 +665,112 @@ describe("App", () => {
     expect(JSON.parse(String(request?.body))).toEqual({ alias: "default" });
     go.mockRestore();
   });
+  it("shows personal token controls for a catalog slug installed as a custom token server", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let connections = [{
+      id: "con_notion_work",
+      plugin_id: "mcp-notion",
+      alias: "work",
+      status: "active",
+      health: "connected",
+      scopes: [],
+      account_label: "Notion",
+      credential_state: "stored",
+      expires_at: null,
+      created_at: "2026-12-20T00:00:00Z",
+      updated_at: "2026-12-20T00:00:00Z",
+    }];
+    const mcpPlugin = {
+      id: "mcp-notion",
+      name: "Notion workspace",
+      version: "1.0.0",
+      description: "Notion workspace tools.",
+      auth_type: "token",
+      enabled: true,
+      can_ingest: false,
+      can_sync: false,
+      services: [],
+      tools: [],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([mcpPlugin]);
+      if (url.endsWith("/api/v1/mcp-catalog")) {
+        return mockJson({
+          entries: [{
+            slug: "notion",
+            name: "Notion",
+            url: "https://mcp.notion.com/mcp",
+            category: "Productivity",
+            description: "Knowledge workspace.",
+            docs_url: "https://developers.notion.com",
+            installed_server_id: "mcs_notion",
+            installed_server_name: "Notion workspace",
+            installed_server_url: "https://private.example/mcp",
+            installed_server_auth_type: "token",
+            connection_health: "connected",
+          }],
+        });
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ detail: "admin_required" }),
+        } as Response);
+      }
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections") && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body));
+        connections = [{
+          ...connections[0],
+          alias: payload.alias,
+          account_label: payload.account_label,
+        }];
+        return mockJson(connections[0]);
+      }
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections/con_notion_work") && init?.method === "DELETE") {
+        connections = [];
+        return mockJson({ ok: true });
+      }
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) return mockJson(connections);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const card = await screen.findByRole("heading", { name: "Notion workspace" }).then((heading) => heading.closest("article")!);
+    expect(within(card).queryByRole("button", { name: "Connect" })).toBeNull();
+    await user.click(within(card).getByRole("button", { name: "Details" }));
+    expect(await within(card).findByText("work")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+
+    const alias = within(card).getByLabelText("Connection alias");
+    await user.clear(alias);
+    await user.type(alias, "work");
+    const secret = "replacement-token";
+    await user.type(within(card).getByLabelText("Replace token for work"), secret);
+    await user.click(within(card).getByRole("button", { name: "Replace token" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/api/v1/plugins/mcp-notion/connections") && init?.method === "POST",
+    )).toBe(true));
+    const [, saveRequest] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/plugins/mcp-notion/connections") && init?.method === "POST",
+    )!;
+    expect(JSON.parse(String(saveRequest?.body))).toEqual({
+      alias: "work",
+      access_token: secret,
+      account_label: "Notion workspace",
+    });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) =>
+      String(url).endsWith("/api/v1/mcp-catalog/notion/connect"),
+    )).toBe(false);
+
+    await user.click(within(card).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/api/v1/plugins/mcp-notion/connections/con_notion_work") && init?.method === "DELETE",
+    )).toBe(true));
+  });
   it("saves the Google OAuth app secret once and never echoes it", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -770,6 +876,85 @@ describe("App", () => {
     expect(JSON.parse(String(request?.body))).toEqual({ alias: "work-mail" });
     go.mockRestore();
   });
+  it("offers reconnect only for eligible aliases and never reuses a revoked alias", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
+    const googlePlugin = {
+      id: "google",
+      name: "Google",
+      version: "1.0.0",
+      description: "Google services.",
+      auth_type: "oauth2",
+      enabled: true,
+      can_ingest: false,
+      can_sync: true,
+      oauth_ready: true,
+      services: [{ id: "gmail", name: "Gmail", scopes: [], enabled: true }],
+      tools: [],
+    };
+    const rows = [
+      {
+        id: "con_google_archive",
+        plugin_id: "google",
+        alias: "archive",
+        status: "revoked",
+        health: "expired",
+        scopes: [],
+        account_label: "",
+        credential_state: "expired",
+        expires_at: null,
+        created_at: "2026-12-20T00:00:00Z",
+        updated_at: "2026-12-20T00:00:00Z",
+      },
+      {
+        id: "con_google_work",
+        plugin_id: "google",
+        alias: "work",
+        status: "needs_reconnect",
+        health: "needs_reconnect",
+        scopes: [],
+        account_label: "",
+        credential_state: "expired",
+        expires_at: null,
+        created_at: "2026-12-20T00:00:00Z",
+        updated_at: "2026-12-20T00:00:00Z",
+      },
+    ];
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/api/v1/plugins/google/connections")) return mockJson(rows);
+      if (url.endsWith("/api/v1/plugins/google/oauth/start")) {
+        return mockJson({ authorize_url: "https://accounts.google.com/authorize?state=work" });
+      }
+      if (url.endsWith("/api/v1/sync-jobs")) return mockJson([]);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const card = (await screen.findByRole("heading", { name: "Google" })).closest("article")!;
+    await user.click(within(card).getByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("https://accounts.google.com/authorize?state=work"));
+    let [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/plugins/google/oauth/start"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ alias: "work" });
+
+    await user.click(within(card).getByRole("button", { name: "Details" }));
+    const archiveRow = within(card).getByText("archive").closest("li")!;
+    const workRow = within(card).getByText("work").closest("li")!;
+    expect(within(archiveRow).queryByRole("button", { name: "Reconnect" })).toBeNull();
+    await user.click(within(workRow).getByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(2));
+    const startRequests = vi.mocked(fetch).mock.calls.filter(([url]) =>
+      String(url).endsWith("/api/v1/plugins/google/oauth/start"),
+    );
+    [, request] = startRequests[startRequests.length - 1]!;
+    expect(JSON.parse(String(request?.body))).toEqual({ alias: "work" });
+    go.mockRestore();
+  });
   it("uses the bulk MCP tool enable endpoint from the server controls", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -789,7 +974,13 @@ describe("App", () => {
     vi.mocked(fetch).mockImplementation((input, init) => {
       const url = String(input);
       if (url.endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST") {
-        return mockJson({ scope: "read", enabled: 2, skipped_screened: 1, skipped_out_of_scope: 1 });
+        return mockJson({
+          scope: "read",
+          enabled: 2,
+          skipped_screened: 1,
+          skipped_out_of_scope: 1,
+          skipped_changed: 0,
+        });
       }
       if (url.endsWith("/api/v1/mcp-servers")) return mockJson(currentMcpServers);
       return original(input, init);

@@ -215,6 +215,7 @@ class McpServerToolsEnableRead(BaseModel):
     enabled: int
     skipped_screened: int
     skipped_out_of_scope: int
+    skipped_changed: int
 
 
 class McpCatalogEntryRead(BaseModel):
@@ -225,6 +226,9 @@ class McpCatalogEntryRead(BaseModel):
     description: str
     docs_url: str
     installed_server_id: str | None = None
+    installed_server_name: str | None = None
+    installed_server_url: str | None = None
+    installed_server_auth_type: Literal["none", "token", "oauth"] | None = None
     connection_health: Literal["connected", "needs_reconnect", "expired", "not_connected"] = (
         "not_connected"
     )

@@ -57,6 +57,10 @@ def magenta(text: str) -> str:
 
 def get_client(args: argparse.Namespace) -> Brain:
     base_url = args.url or os.environ.get("OPENBRAIN_URL", "http://localhost:8000")
+    session = os.environ.get("BRAIN_SESSION")
+    if session:
+        workspace = args.workspace or os.environ.get("OPENBRAIN_WORKSPACE")
+        return Brain(base_url=base_url, session=session, workspace_id=workspace)
     api_key = args.token or os.environ.get("OPENBRAIN_TOKEN", "local-dev-token")
     workspace = args.workspace or os.environ.get("OPENBRAIN_WORKSPACE")
     return Brain(base_url=base_url, api_key=api_key, workspace_id=workspace)
@@ -1343,7 +1347,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--token",
         default=argparse.SUPPRESS,
-        help="Access token (default: OPENBRAIN_TOKEN or local-dev-token)",
+        help="Access token (default: OPENBRAIN_TOKEN or local-dev-token; BRAIN_SESSION takes precedence)",
     )
     common.add_argument(
         "--workspace",
