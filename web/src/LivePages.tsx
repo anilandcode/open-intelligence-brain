@@ -2559,7 +2559,6 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   }
 
   function connectMcpOAuthFromAdvanced(server: McpPersonalTarget) {
-    const rows = connections[server.plugin_id] ?? [];
     const reconnectable = reconnectableConnections(server.plugin_id);
     if (reconnectable.length === 1) {
       return connectMcpOAuth(server, reconnectable[0].alias);
@@ -2570,7 +2569,6 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       setAdvancedOpen(false);
       return;
     }
-    if (rows.some((row) => row.status !== "revoked")) return;
     return connectMcpOAuth(server, freshConnectionAlias(server.plugin_id));
   }
 
@@ -3036,7 +3034,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                       Reconnect
                     </button>
                   ) : null}
-                  {server.auth_type === "none" && row.status === "revoked" ? (
+                  {server.auth_type === "none" && ["revoked", "needs_reconnect"].includes(row.status) ? (
                     <button className="text-button" disabled={busy} onClick={() => void connectMcpWithoutAuth(server, row.alias)}>
                       Reconnect
                     </button>
@@ -3049,6 +3047,15 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             })}
           </ul>
         ) : <p className="connection-meta">No personal connections yet.</p>}
+        {server.auth_type === "oauth" ? (
+          <button
+            className="primary-button"
+            disabled={busy}
+            onClick={() => void connectMcpOAuth(server, freshConnectionAlias(server.plugin_id))}
+          >
+            Add another account
+          </button>
+        ) : null}
         {server.auth_type === "token" ? (
           <form
             className="ingest-form"
@@ -3584,7 +3591,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                   : reconnectable.length === 1
                     ? "Reconnect with OAuth"
                     : hasNonRevokedConnection
-                      ? "Connected"
+                      ? "Add another account"
                       : "Connect with OAuth";
                 return (
                   <li key={server.id} className="connection-row">
@@ -3599,7 +3606,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                     {server.auth_type === "oauth" ? (
                       <button
                         className="primary-button"
-                        disabled={busy || (reconnectable.length === 0 && hasNonRevokedConnection)}
+                        disabled={busy}
                         onClick={() => void connectMcpOAuthFromAdvanced(server)}
                       >
                         {oauthActionLabel}

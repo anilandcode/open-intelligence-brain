@@ -1443,3 +1443,7 @@ def test_delete_mcp_server_revokes_connections_and_grants_but_keeps_tool_calls(c
         assert db.scalar(select(ToolCall).where(ToolCall.tool_name == "MCP_ACME_SEARCH"))
         grant = db.scalar(select(ToolGrant).where(ToolGrant.tool_name == "MCP_ACME_SEARCH"))
         assert grant is not None and grant.revoked_at is not None
+        audit_event = db.scalar(
+            select(AuditEvent).where(AuditEvent.action == "tool_grants.revoked_for_server")
+        )
+        assert audit_event is not None and "1 grants" in audit_event.detail

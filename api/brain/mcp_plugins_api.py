@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 from .access import WorkspaceAccess, audit_access, require_scope, resolve_request_access
 from .database import get_db
 from .plugins import egress, mcp_plugins, vault
+from .plugins import tools as tool_runtime
 from .plugins.models import (
     McpServer,
     McpServerTool,
     PluginConnection,
-    ToolGrant,
 )
 from .plugins.registry import plugin_row
 from .plugins.runtime import connection_owner
@@ -257,23 +257,22 @@ def delete_mcp_server(
     ).all():
         tool.status = "disabled"
     connections = db.scalars(
-        select(PluginConnection).where(
+        select(PluginConnection)
+        .where(
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.plugin_id == f"mcp-{row.slug}",
         )
+        .order_by(PluginConnection.id)
+        .with_for_update()
     ).all()
+    revoked_grants = 0
     for connection in connections:
         vault.forget(db, connection)
         connection.status = "revoked"
         connection.updated_at = now
-        for grant in db.scalars(
-            select(ToolGrant).where(
-                ToolGrant.workspace_id == access.workspace_id,
-                ToolGrant.connection_id == connection.id,
-                ToolGrant.revoked_at.is_(None),
-            )
-        ).all():
-            grant.revoked_at = now
+        revoked_grants += tool_runtime.revoke_connection_tool_grants(
+            db, access.workspace_id, connection.id, now
+        )
     plugin = plugin_row(db, access.workspace_id, f"mcp-{row.slug}")
     if plugin is not None:
         plugin.enabled = False
@@ -281,6 +280,12 @@ def delete_mcp_server(
         plugin.updated_by_kind = access.actor_kind
         plugin.updated_by_id = access.actor_id
         plugin.updated_at = now
+    audit_access(
+        db,
+        access,
+        "tool_grants.revoked_for_server",
+        f"{revoked_grants} grants for {row.name}",
+    )
     audit_access(db, access, "mcp_server.deleted", f"{row.name} at {row.host}")
     db.commit()
     return Response(status_code=204)

@@ -600,11 +600,13 @@ def create_tool_grants(
     if access.actor_kind != "user" or not access.actor_id:
         raise HTTPException(403, "only_a_person_can_grant")
     connection = db.scalar(
-        select(PluginConnection).where(
+        select(PluginConnection)
+        .where(
             PluginConnection.id == connection_id,
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.status == "active",
         )
+        .with_for_update()
     )
     if connection is None or connection.user_id != connection_owner(access):
         raise HTTPException(404, "connection_not_found")
@@ -647,6 +649,32 @@ def create_tool_grants(
         grants.append(grant)
     db.flush()
     return connection, credential, grants
+
+
+def mark_tool_grant_revoked(grant: ToolGrant, revoked_at: datetime | None = None) -> bool:
+    if grant.revoked_at is not None:
+        return False
+    grant.revoked_at = revoked_at or datetime.now(UTC)
+    return True
+
+
+def revoke_connection_tool_grants(
+    db: Session,
+    workspace_id: str,
+    connection_id: str,
+    revoked_at: datetime | None = None,
+) -> int:
+    grants = db.scalars(
+        select(ToolGrant)
+        .where(
+            ToolGrant.workspace_id == workspace_id,
+            ToolGrant.connection_id == connection_id,
+            ToolGrant.revoked_at.is_(None),
+        )
+        .order_by(ToolGrant.id)
+        .with_for_update()
+    ).all()
+    return sum(mark_tool_grant_revoked(grant, revoked_at) for grant in grants)
 
 
 def owned_connection_ids(db: Session, access: WorkspaceAccess):

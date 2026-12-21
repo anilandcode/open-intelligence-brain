@@ -269,8 +269,7 @@ def revoke_tool_grant(
         or connection.user_id != tool_runtime.connection_owner(access)
     ):
         raise HTTPException(404, "tool_grant_not_found")
-    if grant.revoked_at is None:
-        grant.revoked_at = datetime.now(UTC)
+    if tool_runtime.mark_tool_grant_revoked(grant):
         credential = db.get(ApiCredential, grant.credential_id)
         audit_access(
             db,
@@ -507,9 +506,12 @@ def revoke_plugin_connection(
     db: Session = Depends(get_db),
 ) -> Response:
     require_scope(access, "connectors:manage")
-    row = db.scalar(_owned(db, access, plugin_id).where(PluginConnection.id == connection_id))
+    row = db.scalar(
+        _owned(db, access, plugin_id).where(PluginConnection.id == connection_id).with_for_update()
+    )
     if row is None:
         raise HTTPException(404, "Connection not found")
+    now = datetime.now(UTC)
     channels = db.scalars(
         select(WatchChannel).where(
             WatchChannel.connection_id == row.id,
@@ -519,13 +521,22 @@ def revoke_plugin_connection(
     for channel in channels:
         push_triggers.stop_watch(db, channel)
     vault.forget(db, row)
+    revoked_grants = tool_runtime.revoke_connection_tool_grants(
+        db, access.workspace_id, row.id, now
+    )
     for job in db.scalars(select(SyncJob).where(SyncJob.connection_id == row.id)):
         job.status = "paused"
         job.pause_reason = ""
         job.last_error = "connection_revoked"
         job.next_run_at = None
     row.status = "revoked"
-    row.updated_at = datetime.now(UTC)
+    row.updated_at = now
+    audit_access(
+        db,
+        access,
+        "tool_grants.revoked_for_connection",
+        f"{revoked_grants} grants for {plugin_id} connection {row.alias}",
+    )
     audit(
         db,
         access.workspace_id,
