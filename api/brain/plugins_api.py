@@ -12,6 +12,8 @@ Routes:
     POST   /api/v1/sync-jobs                                sync one service through a connection
     POST   /api/v1/sync-jobs/{id}/run                       queue a job to run on the next sweep
     DELETE /api/v1/sync-jobs/{id}                           stop syncing (sources stay)
+    POST   /api/v1/tools/{tool_name}/run                    run a declared read tool
+    GET    /api/v1/tool-calls                               the caller's tool-call log
 
 No route returns a token. A connection belongs to one user in one workspace.
 """
@@ -26,13 +28,14 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .access import WorkspaceAccess, actor_ref, require_scope, resolve_request_access
+from .access import ReadScope, WorkspaceAccess, actor_ref, require_scope, resolve_request_access
 from .config import get_settings
 from .database import get_db
 from .models import new_id
 from .plugins import oauth, vault
+from .plugins import tools as tool_runtime
 from .plugins.manifest import PluginManifest
-from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob
+from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob, ToolCall
 from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
 from .plugins.runtime import connection_owner, oauth_client, owned_connection
 from .plugins_schemas import (
@@ -46,6 +49,9 @@ from .plugins_schemas import (
     PluginUpdate,
     SyncJobCreate,
     SyncJobRead,
+    ToolCallRead,
+    ToolRun,
+    ToolRunResult,
 )
 from .services import audit
 
@@ -85,10 +91,54 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
             for s in manifest.services
         ],
         tools=[
-            PluginToolRead(name=t.name, description=t.description, risk=t.risk, service=t.service)
+            PluginToolRead(
+                name=t.name,
+                description=t.description,
+                risk=t.risk,
+                service=t.service,
+                handler=t.handler,
+                input_schema=t.input_schema,
+                runnable=t.handler == "http.request" and t.risk == "read",
+            )
             for t in manifest.tools
         ],
     )
+
+
+@router.post("/tools/{tool_name}/run", response_model=ToolRunResult)
+def run_tool(
+    tool_name: str,
+    body: ToolRun,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> ToolRunResult:
+    require_scope(access, "tools:run")
+    return ToolRunResult(
+        **tool_runtime.run_read(
+            db,
+            access,
+            tool_name,
+            body.connection_id,
+            body.arguments,
+            capture=body.capture,
+        )
+    )
+
+
+@router.get("/tool-calls", response_model=list[ToolCallRead])
+def list_tool_calls(
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> list[ToolCallRead]:
+    require_scope(access, "tools:run")
+    scope = ReadScope.of(access)
+    rows = db.scalars(
+        scope.apply(select(ToolCall), ToolCall)
+        .where(ToolCall.user_id == tool_runtime.connection_owner(access))
+        .order_by(ToolCall.created_at.desc())
+        .limit(100)
+    ).all()
+    return [ToolCallRead.model_validate(row, from_attributes=True) for row in rows]
 
 
 def _connection_read(db: Session, row: PluginConnection) -> PluginConnectionRead:

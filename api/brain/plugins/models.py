@@ -138,6 +138,30 @@ class SyncedItem(Base):
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class ToolCall(Base):
+    """A privacy-minimal record of one provider tool execution attempt."""
+
+    __tablename__ = "tool_calls"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(128), index=True)
+    actor_kind: Mapped[str] = mapped_column(String(16), default="system")
+    actor_id: Mapped[str] = mapped_column(String(64), default="")
+    plugin_id: Mapped[str] = mapped_column(String(40))
+    tool_name: Mapped[str] = mapped_column(String(64))
+    risk: Mapped[str] = mapped_column(String(20))
+    connection_id: Mapped[str] = mapped_column(String(32))
+    staged_action_id: Mapped[str] = mapped_column(String(64), default="")
+    args_sha256: Mapped[str] = mapped_column(String(64))
+    arg_names: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(16))
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str] = mapped_column(String(64), default="")
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
 class OAuthState(Base):
     """A pending OAuth consent: who started it and the PKCE verifier. Single use.
 

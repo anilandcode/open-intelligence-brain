@@ -19,6 +19,9 @@ class PluginToolRead(BaseModel):
     description: str
     risk: str
     service: str
+    handler: str
+    input_schema: dict
+    runnable: bool
 
 
 class PluginRead(BaseModel):
@@ -97,3 +100,31 @@ class SyncJobCreate(BaseModel):
     service: str = Field(min_length=1, max_length=40)
     sensitivity: str = Field(default="private", pattern="^(private|internal|public)$")
     interval_minutes: int = Field(default=60, ge=15, le=1440)
+
+
+class ToolRun(BaseModel):
+    connection_id: str = Field(min_length=1, max_length=64)
+    arguments: dict
+    capture: bool = False
+
+
+class ToolRunResult(BaseModel):
+    tool: str
+    untrusted: bool
+    data: dict
+    truncated: bool
+    source_id: str | None = None
+
+
+class ToolCallRead(BaseModel):
+    id: str
+    plugin_id: str
+    tool_name: str
+    risk: str
+    connection_id: str
+    staged_action_id: str
+    status: str
+    http_status: int | None = None
+    error: str
+    duration_ms: int
+    created_at: datetime

@@ -590,3 +590,22 @@ def add_sync_job_columns() -> list[str]:
             connection.execute(text(f"ALTER TABLE sync_jobs ADD COLUMN {column} {definition}"))
             added.append(f"sync_jobs.{column}")
     return added
+
+
+def add_staged_action_request_columns() -> list[str]:
+    """Add request identity columns for staged HTTP tool calls."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    if "staged_actions" not in columns:
+        return []
+    wanted = (
+        ("connection_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("request_sha256", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    )
+    with engine.begin() as connection:
+        for column, definition in wanted:
+            if column in columns["staged_actions"]:
+                continue
+            connection.execute(text(f"ALTER TABLE staged_actions ADD COLUMN {column} {definition}"))
+            added.append(f"staged_actions.{column}")
+    return added

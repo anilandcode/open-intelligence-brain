@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -43,8 +44,10 @@ from .connections_schemas import (
     VerifyRequest,
 )
 from .database import get_db
+from .plugins import egress, vault
+from .plugins import tools as tool_runtime
 from .plugins.registry import ResolvedTool, ToolUnavailable, resolve_tool
-from .plugins.runtime import payload_digest
+from .plugins.runtime import connection_owner, oauth_refresher, payload_digest
 
 logger = logging.getLogger("brain.connections")
 
@@ -104,6 +107,7 @@ def _staged_read(row: StagedAction) -> StagedActionRead:
         plugin_id=row.plugin_id,
         risk=row.risk,
         payload_sha256=row.payload_sha256,
+        connection_id=row.connection_id,
         account_alias=row.account_alias,
         payload=payload if isinstance(payload, dict) else {},
         status=row.status,
@@ -278,6 +282,27 @@ def stage_action(
     resolved = _resolve_or_refuse(db, access.workspace_id, body.tool_name)
     if resolved.spec.risk == "read":
         raise HTTPException(400, "read_tools_are_not_staged")
+    connection_id = ""
+    request_sha256 = ""
+    account_alias = body.account_alias
+    payload = body.payload
+    if resolved.spec.handler == "http.request":
+        if not body.connection_id:
+            raise HTTPException(422, "connection_id_required")
+        connection = tool_runtime.stage_connection(
+            db, access, resolved.manifest.id, body.connection_id
+        )
+        if not tool_runtime.granted_scopes(connection, resolved.spec, resolved.manifest):
+            raise HTTPException(409, "scope_not_granted")
+        try:
+            rendered = tool_runtime.render(resolved.spec, body.payload)
+        except tool_runtime.ToolArgumentError as exc:
+            raise HTTPException(422, str(exc)) from None
+        connection_id = connection.id
+        account_alias = connection.alias
+        request_sha256 = tool_runtime.request_digest(rendered)
+    elif not body.account_alias:
+        raise HTTPException(422, "account_alias_required")
     kind, actor = actor_ref(access)
     row = StagedAction(
         id=f"sta_{uuid4().hex}",
@@ -286,8 +311,10 @@ def stage_action(
         plugin_id=resolved.manifest.id,
         risk=resolved.spec.risk,
         payload_sha256=payload_digest(body.payload),
-        account_alias=body.account_alias,
-        payload_json=json.dumps(body.payload, sort_keys=True),
+        connection_id=connection_id,
+        request_sha256=request_sha256,
+        account_alias=account_alias,
+        payload_json=json.dumps(payload, sort_keys=True),
         status="PENDING",
         created_by_kind=kind,
         created_by_id=actor,
@@ -314,11 +341,106 @@ def approve_action(
     # The registry decides, not the row: a plugin switched off since staging,
     # or a tool whose risk class changed, is checked again at approval.
     resolved = _resolve_or_refuse(db, access.workspace_id, row.tool_name)
+    payload = json.loads(row.payload_json or "{}")
+    staged_digest = payload_digest(payload)
+    if resolved.spec.handler == "http.request":
+        if resolved.spec.risk == "read":
+            raise HTTPException(409, "tool_not_staged")
+        if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
+            raise HTTPException(409, "payload_changed")
+        if resolved.spec.risk in ADMIN_RISKS and not access.can_administer:
+            raise HTTPException(
+                403, f"Only an owner or admin can approve {resolved.spec.risk} actions"
+            )
+        connection = tool_runtime.stage_connection(
+            db, access, resolved.manifest.id, row.connection_id
+        )
+        if connection_owner(access) != connection.user_id:
+            raise HTTPException(403, "connection_owner_must_approve")
+        if staged_digest != row.payload_sha256:
+            raise HTTPException(409, "payload_changed")
+        if not tool_runtime.granted_scopes(connection, resolved.spec, resolved.manifest):
+            raise HTTPException(409, "scope_not_granted")
+        try:
+            rendered = tool_runtime.render(resolved.spec, payload)
+        except tool_runtime.ToolArgumentError:
+            raise HTTPException(409, "tool_changed") from None
+        if tool_runtime.request_digest(rendered) != row.request_sha256:
+            raise HTTPException(409, "tool_changed")
+        try:
+            token = vault.access_token(db, connection, refresher=oauth_refresher(resolved.manifest))
+        except vault.CredentialUnavailable as exc:
+            raise HTTPException(409, str(exc)) from None
+
+        claimed = db.execute(
+            update(StagedAction)
+            .where(StagedAction.id == action_id, StagedAction.status == "PENDING")
+            .values(status="EXECUTING")
+        )
+        db.commit()
+        if claimed.rowcount != 1:
+            raise HTTPException(409, "already_decided")
+        started = time.monotonic()
+        call_status = "ok"
+        call_error = ""
+        http_status = None
+        try:
+            response = tool_runtime._send(rendered, token, resolved.manifest.hosts)
+            http_status = response.status_code
+            if not 200 <= response.status_code < 300:
+                row.status = "FAILED"
+                call_status = "error"
+                call_error = f"provider_error:{response.status_code}"
+                row.error = call_error
+            else:
+                provider_result = response.json_or_none
+                result_id = provider_result.get("id") if isinstance(provider_result, dict) else None
+                row.status = "EXECUTED"
+                row.result_urn = result_id if isinstance(result_id, str) else ""
+        except egress.EgressFailed as exc:
+            row.status = "FAILED"
+            row.error = exc.code
+            call_status = "error"
+            call_error = exc.code
+        except (egress.EgressUnknown, egress.EgressRefused) as exc:
+            if isinstance(exc, egress.EgressRefused) and exc.code == "host_not_allowed":
+                row.status = "FAILED"
+                row.error = exc.code
+                call_status = "error"
+                call_error = exc.code
+            else:
+                row.status = "UNKNOWN"
+                row.error = "outcome_unknown"
+                call_status = "unknown"
+                call_error = "outcome_unknown"
+        kind, actor = actor_ref(access)
+        row.decided_by_kind = kind
+        row.decided_by_id = actor
+        row.decided_at = datetime.now(UTC).replace(tzinfo=None)
+        tool_runtime.record_tool_call(
+            db,
+            tool_runtime._call_row(
+                access,
+                plugin_id=resolved.manifest.id,
+                tool_name=row.tool_name,
+                risk=resolved.spec.risk,
+                connection_id=connection.id,
+                staged_action_id=row.id,
+                args=payload,
+                status=call_status,
+                http_status=http_status,
+                error=call_error,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            ),
+        )
+        db.commit()
+        db.refresh(row)
+        return _staged_read(row)
+
     if resolved.spec.risk == "read" or resolved.spec.handler != "bridge.call_tool":
         raise HTTPException(409, "tool_not_staged")
     if resolved.spec.risk in ADMIN_RISKS and not access.can_administer:
         raise HTTPException(403, f"Only an owner or admin can approve {resolved.spec.risk} actions")
-    staged_digest = payload_digest(json.loads(row.payload_json or "{}"))
     if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
         raise HTTPException(409, "payload_changed")
     # Exactly-once: only one caller can move PENDING -> EXECUTING.

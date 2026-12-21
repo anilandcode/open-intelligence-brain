@@ -40,6 +40,7 @@ KNOWN_SCOPES: frozenset[str] = frozenset(
         "skills:execute",
         "connectors:read",
         "connectors:manage",
+        "tools:run",
         "turns:read",
         "turns:execute",
         "admin",

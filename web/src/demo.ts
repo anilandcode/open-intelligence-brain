@@ -13,7 +13,7 @@ const demoPlugins: Plugin[] = [
     enabled: true,
     can_ingest: true,
     services: [{ id: "drive", name: "Drive", scopes: ["https://www.googleapis.com/auth/drive.readonly"], enabled: true }],
-    tools: [{ name: "GOOGLE_DRIVE_FETCH_DOCUMENT", description: "Read one Drive file by id.", risk: "read", service: "drive" }],
+    tools: [{ name: "GOOGLE_DRIVE_FETCH_DOCUMENT", description: "Read one Drive file by id.", risk: "read", service: "drive", handler: "connector.fetch_document", input_schema: {}, runnable: false }],
   },
   {
     id: "notion",
@@ -24,7 +24,7 @@ const demoPlugins: Plugin[] = [
     enabled: false,
     can_ingest: true,
     services: [{ id: "pages", name: "Pages", scopes: ["read_content"], enabled: false }],
-    tools: [{ name: "NOTION_FETCH_PAGE", description: "Read one Notion page and its blocks by id.", risk: "read", service: "pages" }],
+    tools: [{ name: "NOTION_FETCH_PAGE", description: "Read one Notion page and its blocks by id.", risk: "read", service: "pages", handler: "connector.fetch_document", input_schema: {}, runnable: false }],
   },
   {
     id: "x",
@@ -36,8 +36,8 @@ const demoPlugins: Plugin[] = [
     can_ingest: false,
     services: [{ id: "posts", name: "Posts", scopes: [], enabled: true }],
     tools: [
-      { name: "X_CREATE_POST", description: "Publish a post.", risk: "external-send", service: "posts" },
-      { name: "X_DELETE_POST", description: "Delete a post.", risk: "destructive", service: "posts" },
+      { name: "X_CREATE_POST", description: "Publish a post.", risk: "external-send", service: "posts", handler: "bridge.call_tool", input_schema: {}, runnable: false },
+      { name: "X_DELETE_POST", description: "Delete a post.", risk: "destructive", service: "posts", handler: "bridge.call_tool", input_schema: {}, runnable: false },
     ],
   },
 ];
@@ -241,10 +241,11 @@ export function createDemoClient(): BrainClient {
         decided_at: null,
       } satisfies StagedAction,
     ],
-    stageAction: async (toolName: string, accountAlias: string, payload: Record<string, unknown>) => ({
+    stageAction: async (toolName: string, accountAlias: string, payload: Record<string, unknown>, connectionId?: string) => ({
       id: "sample-action-2",
       tool_name: toolName,
       account_alias: accountAlias,
+      connection_id: connectionId,
       payload,
       status: "PENDING",
       result_urn: "",
@@ -252,6 +253,10 @@ export function createDemoClient(): BrainClient {
       created_at: date(),
       decided_at: null,
     }),
+    runTool: async () => {
+      throw new Error("Sample data cannot call a real account.");
+    },
+    toolCalls: async () => [],
     approveStagedAction: async (id: string) => ({
       id,
       tool_name: "X_CREATE_POST",
