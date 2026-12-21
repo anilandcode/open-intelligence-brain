@@ -2137,6 +2137,7 @@ function AppCardSection({
   onToggle,
   onAction,
   actionLabel,
+  actionDisabled,
   healthLabel,
   renderDetails,
   empty,
@@ -2147,6 +2148,7 @@ function AppCardSection({
   onToggle: (key: string) => void;
   onAction: (card: AppCatalogCard) => void;
   actionLabel: (card: AppCatalogCard) => string;
+  actionDisabled: (card: AppCatalogCard) => boolean;
   healthLabel: (health: AppHealth) => string;
   renderDetails: (card: AppCatalogCard) => ReactNode;
   empty: string;
@@ -2170,7 +2172,7 @@ function AppCardSection({
                 <button
                   className={actionLabel(card) === "Connected" ? "secondary-button" : "primary-button"}
                   type="button"
-                  disabled={actionLabel(card) === "Connected"}
+                  disabled={actionLabel(card) === "Connected" || actionDisabled(card)}
                   onClick={() => onAction(card)}
                 >
                   {actionLabel(card)}
@@ -2209,6 +2211,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   const [toolPolicies, setToolPolicies] = useState<ToolPolicy[]>([]);
   const [canManageToolPolicies, setCanManageToolPolicies] = useState(false);
   const [connections, setConnections] = useState<Record<string, PluginConnection[]>>({});
+  const [loadedConnectionLists, setLoadedConnectionLists] = useState<Set<string>>(() => new Set());
   const [provider, setProvider] = useState("");
   const [connectionId, setConnectionId] = useState("");
   const [documentId, setDocumentId] = useState("");
@@ -2248,6 +2251,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
+    setLoadedConnectionLists(new Set());
     try {
       const plugins = await client.plugins();
       const [catalogResult, vaultResult, oauthResult, accountResult] = await Promise.allSettled([
@@ -2256,11 +2260,11 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         client.pluginOAuthApp("google"),
         client.connectedAccounts(),
       ]);
-      setCatalog(
+      const catalogEntries =
         catalogResult.status === "fulfilled" && Array.isArray(catalogResult.value?.entries)
           ? catalogResult.value.entries
-          : [],
-      );
+          : [];
+      setCatalog(catalogEntries);
       setVaultStatus(vaultResult.status === "fulfilled" ? vaultResult.value : null);
       const app = oauthResult.status === "fulfilled" ? oauthResult.value : null;
       setOauthApp(app && typeof app.source === "string" ? app : null);
@@ -2291,14 +2295,37 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       const rows = plugins.filter((plugin) =>
         plugin.can_ingest || plugin.can_sync || plugin.id.startsWith("mcp-") || plugin.auth_type === "bridge",
       );
-      const lists = await Promise.all(rows.map((plugin) => client.pluginConnections(plugin.id).catch(() => [])));
-      setJobs(rows.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       setPlugins(rows);
       setMcpServers(servers);
       setCanManageMcp(canManage);
       setToolPolicies(policies);
       setCanManageToolPolicies(canManagePolicies);
-      setConnections(Object.fromEntries(rows.map((plugin, index) => [plugin.id, lists[index]])));
+      const connectionResults = await Promise.all(rows.map(async (plugin) => {
+        try {
+          return {
+            pluginId: plugin.id,
+            connections: await client.pluginConnections(plugin.id),
+            loaded: true,
+          };
+        } catch {
+          return { pluginId: plugin.id, connections: [], loaded: false };
+        }
+      }));
+      const knownEmptyPluginIds = catalogEntries
+        .filter((entry) =>
+          !entry.installed_server_id &&
+          !rows.some((plugin) => plugin.id === `mcp-${entry.slug}`) &&
+          !servers.some((server) => server.slug === entry.slug),
+        )
+        .map((entry) => `mcp-${entry.slug}`);
+      setConnections(
+        Object.fromEntries(connectionResults.map(({ pluginId, connections }) => [pluginId, connections])),
+      );
+      setLoadedConnectionLists(new Set([
+        ...connectionResults.filter((result) => result.loaded).map((result) => result.pluginId),
+        ...knownEmptyPluginIds,
+      ]));
+      setJobs(rows.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       try {
         setToolCalls(await client.toolCalls());
       } catch {
@@ -2431,8 +2458,10 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The connection could not be started.");
   }
 
-  function connectCatalogApp(app: McpCatalogEntry, connectionAlias = freshConnectionAlias(`mcp-${app.slug}`)) {
-    return startCatalogConnection(app, connectionAlias);
+  function connectCatalogApp(app: McpCatalogEntry, connectionAlias?: string) {
+    const aliasToUse = connectionAlias ?? freshConnectionAlias(`mcp-${app.slug}`);
+    if (!aliasToUse) return;
+    return startCatalogConnection(app, aliasToUse);
   }
 
   function startCatalogConnection(app: McpCatalogEntry, connectionAlias: string) {
@@ -2558,7 +2587,15 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     return startMcpOAuth(server, connectionAlias);
   }
 
+  function connectMcpOAuthWithFreshAlias(server: McpPersonalTarget) {
+    if (!mcpOAuthEnabled(server.plugin_id)) return;
+    const connectionAlias = freshConnectionAlias(server.plugin_id);
+    if (!connectionAlias) return;
+    return connectMcpOAuth(server, connectionAlias);
+  }
+
   function connectMcpOAuthFromAdvanced(server: McpPersonalTarget) {
+    if (!mcpOAuthEnabled(server.plugin_id)) return;
     const reconnectable = reconnectableConnections(server.plugin_id);
     if (reconnectable.length === 1) {
       return connectMcpOAuth(server, reconnectable[0].alias);
@@ -2569,7 +2606,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       setAdvancedOpen(false);
       return;
     }
-    return connectMcpOAuth(server, freshConnectionAlias(server.plugin_id));
+    return connectMcpOAuthWithFreshAlias(server);
   }
 
   function startMcpOAuth(server: McpPersonalTarget, connectionAlias: string) {
@@ -2712,7 +2749,14 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     );
   }
 
-  function freshConnectionAlias(pluginId: string): string {
+  function mcpOAuthEnabled(pluginId: string): boolean {
+    const pluginEnabled = plugins.some((plugin) => plugin.id === pluginId && plugin.enabled);
+    const server = mcpServers.find((row) => row.plugin_id === pluginId);
+    return pluginEnabled && (!server || server.status === "active");
+  }
+
+  function freshConnectionAlias(pluginId: string): string | null {
+    if (!loadedConnectionLists.has(pluginId)) return null;
     const existing = new Set((connections[pluginId] ?? []).map((row) => row.alias));
     const base = alias.trim() || "default";
     if (!existing.has(base)) return base;
@@ -2865,6 +2909,26 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     (card) => card.health === "needs_reconnect" || card.health === "expired",
   );
 
+  function cardActionDisabled(card: AppCatalogCard): boolean {
+    let pluginId = "";
+    if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2" && card.plugin.oauth_ready) {
+      pluginId = card.plugin.id;
+    } else if (card.kind === "catalog" && card.app) {
+      pluginId = `mcp-${card.app.slug}`;
+    } else if (card.kind === "custom" && !card.app) {
+      const server = card.personalServer ?? card.server;
+      if (server?.auth_type === "oauth") {
+        pluginId = server.plugin_id;
+      } else if (
+        card.plugin?.auth_type === "oauth" ||
+        (card.plugin?.auth_type === "oauth2" && card.plugin.oauth_ready)
+      ) {
+        pluginId = card.plugin.id;
+      }
+    }
+    return Boolean(pluginId && !loadedConnectionLists.has(pluginId));
+  }
+
   function cardButtonLabel(card: AppCatalogCard) {
     if (card.kind === "custom-add") return canManageMcp ? "Add custom server" : "Ask admin";
     if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2" && !card.plugin.oauth_ready) {
@@ -2908,10 +2972,9 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
           setExpandedApp(card.key);
           return;
         }
-        return connectOAuth(
-          card.plugin,
-          reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
-        );
+        const connectionAlias = reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id);
+        if (!connectionAlias) return;
+        return connectOAuth(card.plugin, connectionAlias);
       }
       setExpandedApp(card.key);
       return;
@@ -2934,10 +2997,9 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         setExpandedApp(card.key);
         return;
       }
-      return connectCatalogApp(
-        card.app,
-        reconnectable[0]?.alias ?? freshConnectionAlias(pluginId),
-      );
+      const connectionAlias = reconnectable[0]?.alias ?? freshConnectionAlias(pluginId);
+      if (!connectionAlias) return;
+      return connectCatalogApp(card.app, connectionAlias);
     }
     if (card.kind === "custom" && card.app) {
       setExpandedApp(card.key);
@@ -2961,10 +3023,9 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             setExpandedApp(card.key);
             return;
           }
-          return connectMcpOAuth(
-            card.server,
-            reconnectable[0]?.alias ?? freshConnectionAlias(card.server.plugin_id),
-          );
+          const connectionAlias = reconnectable[0]?.alias ?? freshConnectionAlias(card.server.plugin_id);
+          if (!connectionAlias) return;
+          return connectMcpOAuth(card.server, connectionAlias);
         }
         setProvider(card.server.plugin_id);
         setExpandedApp(card.key);
@@ -2979,10 +3040,9 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             setExpandedApp(card.key);
             return;
           }
-          return connectOAuth(
-            card.plugin,
-            reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
-          );
+          const connectionAlias = reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id);
+          if (!connectionAlias) return;
+          return connectOAuth(card.plugin, connectionAlias);
         }
         if (card.plugin.auth_type === "oauth") {
           const reconnectable = reconnectableConnections(card.plugin.id);
@@ -2990,6 +3050,8 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             setExpandedApp(card.key);
             return;
           }
+          const connectionAlias = reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id);
+          if (!connectionAlias) return;
           return connectMcpOAuth(
             {
               id: card.plugin.id,
@@ -2997,7 +3059,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
               name: card.plugin.name,
               auth_type: "oauth",
             },
-            reconnectable[0]?.alias ?? freshConnectionAlias(card.plugin.id),
+            connectionAlias,
           );
         }
         setExpandedApp(card.key);
@@ -3047,11 +3109,11 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             })}
           </ul>
         ) : <p className="connection-meta">No personal connections yet.</p>}
-        {server.auth_type === "oauth" ? (
+        {server.auth_type === "oauth" && mcpOAuthEnabled(server.plugin_id) ? (
           <button
             className="primary-button"
-            disabled={busy}
-            onClick={() => void connectMcpOAuth(server, freshConnectionAlias(server.plugin_id))}
+            disabled={busy || !loadedConnectionLists.has(server.plugin_id)}
+            onClick={() => void connectMcpOAuthWithFreshAlias(server)}
           >
             Add another account
           </button>
@@ -3101,8 +3163,11 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         {server.auth_type === "none" && !hasActiveAlias ? (
           <button
             className="primary-button"
-            disabled={busy}
-            onClick={() => void connectMcpWithoutAuth(server, freshConnectionAlias(server.plugin_id))}
+            disabled={busy || !loadedConnectionLists.has(server.plugin_id)}
+            onClick={() => {
+              const connectionAlias = freshConnectionAlias(server.plugin_id);
+              if (connectionAlias) void connectMcpWithoutAuth(server, connectionAlias);
+            }}
           >
             Connect
           </button>
@@ -3514,6 +3579,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
               onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
               onAction={connectAppCard}
               actionLabel={cardButtonLabel}
+              actionDisabled={cardActionDisabled}
               healthLabel={healthLabel}
               renderDetails={(card) => renderAppCardDetails(card)}
               empty="No connected apps yet."
@@ -3525,6 +3591,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
               onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
               onAction={connectAppCard}
               actionLabel={cardButtonLabel}
+              actionDisabled={cardActionDisabled}
               healthLabel={healthLabel}
               renderDetails={(card) => renderAppCardDetails(card)}
               empty="No apps match your search."
@@ -3538,6 +3605,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
             onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
             onAction={connectAppCard}
             actionLabel={cardButtonLabel}
+            actionDisabled={cardActionDisabled}
             healthLabel={healthLabel}
             renderDetails={(card) => renderAppCardDetails(card)}
             empty="No apps match this filter."
@@ -3603,10 +3671,10 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                     ) : (
                       <button className="text-button" disabled={busy} onClick={() => void updateMcpServer(server, "active")}>Enable server</button>
                     )}
-                    {server.auth_type === "oauth" ? (
+                    {server.auth_type === "oauth" && mcpOAuthEnabled(server.plugin_id) ? (
                       <button
                         className="primary-button"
-                        disabled={busy}
+                        disabled={busy || !loadedConnectionLists.has(server.plugin_id)}
                         onClick={() => void connectMcpOAuthFromAdvanced(server)}
                       >
                         {oauthActionLabel}

@@ -657,7 +657,9 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "All" }));
     await user.type(search, "Notion");
     const notionCard = screen.getByRole("heading", { name: "Notion" }).closest("article")!;
-    await user.click(within(notionCard).getByRole("button", { name: "Connect" }));
+    const connectButton = within(notionCard).getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connectButton).toBeEnabled());
+    await user.click(connectButton);
     await waitFor(() => expect(go).toHaveBeenCalledWith("https://provider.example/authorize"));
     const [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
       String(url).endsWith("/api/v1/mcp-catalog/notion/connect"),
@@ -708,6 +710,11 @@ describe("App", () => {
         tools_refreshed_at: null,
         tools: [],
       };
+      let connectionRequestStarted = false;
+      let resolveConnections!: (response: Response) => void;
+      const pendingConnections = new Promise<Response>((resolve) => {
+        resolveConnections = resolve;
+      });
       const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
       vi.mocked(fetch).mockImplementation((input, init) => {
         const url = String(input);
@@ -730,7 +737,10 @@ describe("App", () => {
           });
         }
         if (url.endsWith("/api/v1/mcp-servers")) return mockJson([mcpServer]);
-        if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) return mockJson([connection]);
+        if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) {
+          connectionRequestStarted = true;
+          return pendingConnections;
+        }
         if (url.endsWith("/api/v1/plugins/mcp-notion/oauth/start") && init?.method === "POST") {
           return mockJson({ authorize_url: "https://provider.example/authorize" });
         }
@@ -739,13 +749,27 @@ describe("App", () => {
       window.history.replaceState(null, "", "#/console/connectors");
       render(<App />);
 
-      const card = await screen.findByRole("heading", { name: "Notion" }).then((heading) => heading.closest("article")!);
-      await user.click(within(card).getByRole("button", { name: "Details" }));
-      const existingConnection = within(card).getByText("default").closest("li")!;
+      await screen.findByRole("heading", { name: "Notion" });
+      const currentCard = () =>
+        screen.getByRole("heading", { name: "Notion" }).closest("article")!;
+      await waitFor(() => expect(connectionRequestStarted).toBe(true));
+      await user.click(within(currentCard()).getByRole("button", { name: "Details" }));
+      const detailsAddAccount = () =>
+        within(currentCard()).getByRole("button", { name: "Add another account" });
+      const serverRow = screen.getByText("Notion workspace").closest("li")!;
+      const advancedAddAccount = within(serverRow).getByRole("button", { name: "Connect with OAuth" });
+      expect(detailsAddAccount()).toBeDisabled();
+      expect(advancedAddAccount).toBeDisabled();
+      resolveConnections(await mockJson([connection]));
+      await waitFor(() => {
+        expect(detailsAddAccount()).toBeEnabled();
+        expect(within(serverRow).getByRole("button", { name: "Add another account" })).toBeEnabled();
+      });
+      const existingConnection = within(currentCard()).getByText("default").closest("li")!;
       expect(within(existingConnection).getByText("Connected")).toBeInTheDocument();
       const addAccountButton = surface === "app details"
-        ? within(card).getByRole("button", { name: "Add another account" })
-        : screen.getAllByRole("button", { name: "Add another account" }).find((button) => !card.contains(button))!;
+        ? detailsAddAccount()
+        : within(serverRow).getByRole("button", { name: "Add another account" });
       expect(addAccountButton).toBeEnabled();
       await user.click(addAccountButton);
 
@@ -754,7 +778,7 @@ describe("App", () => {
         String(url).endsWith("/api/v1/plugins/mcp-notion/oauth/start"),
       )!;
       expect(JSON.parse(String(request?.body))).toEqual({ alias: "default-2" });
-      const unchangedConnection = within(card).getByText("default").closest("li")!;
+      const unchangedConnection = within(currentCard()).getByText("default").closest("li")!;
       expect(within(unchangedConnection).getByText("Connected")).toBeInTheDocument();
       expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
         String(url).endsWith("/api/v1/plugins/mcp-notion/connections") && init?.method === "POST",
@@ -762,6 +786,82 @@ describe("App", () => {
       go.mockRestore();
     },
   );
+  it.each([
+    { serverStatus: "disabled", pluginEnabled: true },
+    { serverStatus: "active", pluginEnabled: false },
+  ])("does not offer another account when the MCP server is disabled", async ({ serverStatus, pluginEnabled }) => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const mcpPlugin = {
+      id: "mcp-notion",
+      name: "Notion workspace",
+      version: "1.0.0",
+      description: "Notion workspace tools.",
+      auth_type: "oauth",
+      enabled: pluginEnabled,
+      can_ingest: false,
+      can_sync: false,
+      services: [],
+      tools: [],
+    };
+    const mcpServer = {
+      id: "mcs_notion",
+      plugin_id: "mcp-notion",
+      slug: "notion",
+      name: "Notion workspace",
+      url: "https://mcp.notion.com/mcp",
+      host: "mcp.notion.com",
+      auth_type: "oauth",
+      status: serverStatus,
+      created_at: "2026-12-20T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [],
+    };
+    const connection = {
+      id: "con_notion_default",
+      plugin_id: "mcp-notion",
+      alias: "default",
+      status: "active",
+      health: "connected",
+      scopes: [],
+      account_label: "Notion workspace",
+      credential_state: "stored",
+      expires_at: null,
+      created_at: "2026-12-20T00:00:00Z",
+      updated_at: "2026-12-20T00:00:00Z",
+    };
+    vi.mocked(fetch).mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([mcpPlugin]);
+      if (url.endsWith("/api/v1/mcp-catalog")) {
+        return mockJson({
+          entries: [{
+            slug: "notion",
+            name: "Notion",
+            url: "https://mcp.notion.com/mcp",
+            category: "Productivity",
+            description: "Knowledge workspace.",
+            docs_url: "https://developers.notion.com",
+            installed_server_id: "mcs_notion",
+            installed_server_name: "Notion workspace",
+            installed_server_url: "https://mcp.notion.com/mcp",
+            installed_server_auth_type: "oauth",
+            connection_health: "connected",
+          }],
+        });
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson([mcpServer]);
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) return mockJson([connection]);
+      return original(input);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const card = await screen.findByRole("heading", { name: "Notion" }).then((heading) => heading.closest("article")!);
+    await user.click(within(card).getByRole("button", { name: "Details" }));
+    expect(await screen.findByText("default")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add another account" })).toBeNull();
+  });
   it.each(["revoked", "needs_reconnect"])(
     "reconnects a no-auth MCP alias with %s status through the personal connection endpoint",
     async (status) => {
