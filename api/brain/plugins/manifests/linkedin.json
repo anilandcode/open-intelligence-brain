@@ -1,0 +1,35 @@
+{
+  "id": "linkedin",
+  "name": "LinkedIn",
+  "version": "1.0.0",
+  "description": "Publish to LinkedIn accounts held by the optional mcp-auth-bridge broker, after approval.",
+  "auth": {
+    "type": "bridge"
+  },
+  "services": [
+    {
+      "id": "posts",
+      "name": "Posts"
+    }
+  ],
+  "tools": [
+    {
+      "name": "LINKEDIN_CREATE_POST",
+      "description": "Publish a post.",
+      "risk": "external-send",
+      "service": "posts",
+      "handler": "bridge.call_tool",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

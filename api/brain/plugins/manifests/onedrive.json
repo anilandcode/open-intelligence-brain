@@ -1,0 +1,38 @@
+{
+  "id": "onedrive",
+  "name": "OneDrive",
+  "version": "1.0.0",
+  "description": "Bring one OneDrive file into the review queue.",
+  "auth": {
+    "type": "token"
+  },
+  "services": [
+    {
+      "id": "files",
+      "name": "Files",
+      "scopes": [
+        "Files.Read"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "ONEDRIVE_FETCH_DOCUMENT",
+      "description": "Read one OneDrive item by id.",
+      "risk": "read",
+      "service": "files",
+      "handler": "connector.fetch_document",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "document_id"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

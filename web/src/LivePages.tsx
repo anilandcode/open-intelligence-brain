@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
@@ -2095,59 +2095,209 @@ export function AuditView({ overview, integrity }: { overview: Overview; integri
 
 export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
-  const [provider, setProvider] = useState("google-drive");
+  const [plugins, setPlugins] = useState<Plugin[]>([]);
+  const [connections, setConnections] = useState<Record<string, PluginConnection[]>>({});
+  const [provider, setProvider] = useState("");
+  const [connectionId, setConnectionId] = useState("");
   const [documentId, setDocumentId] = useState("");
-  const [accessToken, setAccessToken] = useState("");
+  const [alias, setAlias] = useState("default");
+  const [token, setToken] = useState("");
+  const [oneTimeToken, setOneTimeToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  async function ingest(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  const load = useCallback(async () => {
+    try {
+      const rows = (await client.plugins()).filter((plugin) => plugin.can_ingest);
+      const on = rows.filter(isSwitchedOn);
+      const lists = await Promise.all(on.map((plugin) => client.pluginConnections(plugin.id)));
+      setPlugins(rows);
+      setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  const ready = plugins.filter(isSwitchedOn);
+  const current = ready.find((plugin) => plugin.id === provider) ?? ready[0];
+  const saved = current ? connections[current.id] ?? [] : [];
+  const selected = saved.find((row) => row.id === connectionId) ?? saved[0];
+
+  async function run(work: () => Promise<void>, fallback: string) {
     setBusy(true);
     try {
-      await client.connectorIngest(provider, { document_id: documentId, access_token: accessToken });
-      onNotice("Document ingested. Its proposals are in the Inbox for review. Not yet canonical.");
-      setDocumentId("");
-      setAccessToken("");
-      await onChanged();
+      await work();
     } catch (requestError) {
-      onError(requestError instanceof Error ? requestError.message : "Connector fetch failed.");
+      onError(requestError instanceof Error ? requestError.message : fallback);
     } finally {
       setBusy(false);
     }
   }
 
+  function toggle(plugin: Plugin, serviceId: string, on: boolean) {
+    const services = plugin.services.filter((service) => (service.id === serviceId ? on : service.enabled)).map((service) => service.id);
+    return run(async () => {
+      await client.updatePlugin(plugin.id, { enabled: services.length > 0, services });
+      await load();
+    }, "The plugin could not be changed.");
+  }
+
+  function saveConnection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!current) return;
+    return run(async () => {
+      const row = await client.savePluginConnection(current.id, { alias, access_token: token });
+      setToken("");
+      setConnectionId(row.id);
+      onNotice("Connection saved. The token is encrypted on the server and is never shown again.");
+      await load();
+    }, "The connection could not be saved.");
+  }
+
+  function revoke(row: PluginConnection) {
+    return run(async () => {
+      await client.revokePluginConnection(row.plugin_id, row.id);
+      onNotice(`Revoked ${row.alias}. Its token was deleted.`);
+      await load();
+    }, "The connection could not be revoked.");
+  }
+
+  function ingest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!current || (!selected && !oneTimeToken)) return;
+    const credential = selected ? { connection_id: selected.id } : { access_token: oneTimeToken };
+    return run(async () => {
+      await client.connectorIngest(current.id, { document_id: documentId, ...credential });
+      onNotice("Document ingested. Its proposals are in the Inbox for review. Not yet canonical.");
+      setDocumentId("");
+      setOneTimeToken("");
+      await onChanged();
+    }, "Connector fetch failed.");
+  }
+
   return (
-    <div className="panel-card">
-      <h2>Ingest from a provider</h2>
-      <p>Fetch one document from Google Drive, Notion, or OneDrive and bring it into the review queue. The provider token is used for the read only and never stored.</p>
-      <form onSubmit={ingest} className="ingest-form">
-        <div className="form-field">
-          <label htmlFor="connector-provider">Provider</label>
-          <select id="connector-provider" value={provider} onChange={(e) => setProvider(e.target.value)}>
-            <option value="google-drive">Google Drive</option>
-            <option value="notion">Notion</option>
-            <option value="onedrive">OneDrive</option>
-          </select>
-        </div>
-        <div className="form-field">
-          <label htmlFor="connector-doc">Document ID</label>
-          <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / OneDrive item id" />
-        </div>
-        <div className="form-field">
-          <label htmlFor="connector-token">Provider access token</label>
-          <input id="connector-token" type="password" value={accessToken} onChange={(e) => setAccessToken(e.target.value)} required placeholder="OAuth access token (read only, not stored)" />
-        </div>
-        <button className="primary-button" disabled={busy}>{busy ? "Fetching…" : "Fetch & ingest for review"}</button>
-      </form>
+    <div className="ob-connections">
+      <div className="panel-card">
+        <h2>Content plugins</h2>
+        <p>Every plugin is off until an owner or admin switches on a service. Fetched documents go to the review queue, never straight into the Brain.</p>
+        {failed ? <EmptyState icon={<TriangleAlert />} title="Plugins unavailable">The plugin list did not load. Nothing was changed.</EmptyState> : (
+          <ul className="connection-list">
+            {plugins.map((plugin) => (
+              <li key={plugin.id} className="connection-row">
+                <span className="connection-alias">{plugin.name}</span>
+                <span className="connection-meta">{plugin.description}</span>
+                {plugin.services.map((service) => (
+                  <label key={service.id} className="connection-meta">
+                    <input type="checkbox" checked={service.enabled} disabled={busy} onChange={(event) => void toggle(plugin, service.id, event.target.checked)} />
+                    {` ${plugin.name}: ${service.name}`}
+                  </label>
+                ))}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="panel-card">
+        <h2>Saved connections</h2>
+        <p>Your provider accounts. Tokens are encrypted on the server, refreshed there when they expire, and never sent back to this page.</p>
+        {!current ? (
+          <EmptyState icon={<KeyRound />} title="No plugin switched on">Switch on a service above to connect an account.</EmptyState>
+        ) : (
+          <>
+            <div className="form-field">
+              <label htmlFor="connector-provider">Provider</label>
+              <select id="connector-provider" value={current.id} onChange={(e) => { setProvider(e.target.value); setConnectionId(""); }}>
+                {ready.map((plugin) => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
+              </select>
+            </div>
+            {saved.length > 0 ? (
+              <ul className="connection-list">
+                {saved.map((row) => (
+                  <li key={row.id} className="connection-row">
+                    <span className="connection-alias">{row.alias}</span>
+                    <span className="connection-meta">{row.account_label || current.name}</span>
+                    <span className={`status-pill status-${row.credential_state}`}>{CREDENTIAL_LABELS[row.credential_state]}</span>
+                    <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>Revoke</button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <form onSubmit={saveConnection} className="ingest-form">
+              <div className="form-field">
+                <label htmlFor="connection-alias">Connection name</label>
+                <input id="connection-alias" value={alias} onChange={(e) => setAlias(e.target.value)} required pattern="[a-z0-9][a-z0-9_\-]{0,62}" />
+              </div>
+              <div className="form-field">
+                <label htmlFor="connection-token">Provider access token</label>
+                <input id="connection-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required placeholder="Read-only token, stored encrypted" />
+              </div>
+              <button className="primary-button" disabled={busy}>Save connection</button>
+            </form>
+          </>
+        )}
+      </div>
+
+      <div className="panel-card">
+        <h2>Ingest from a provider</h2>
+        <p>Fetch one document through a saved connection, or with a one-time token that is used for this read only, and bring it into the review queue.</p>
+        <form onSubmit={ingest} className="ingest-form">
+          {saved.length > 0 ? (
+            <div className="form-field">
+              <label htmlFor="connector-connection">Connection</label>
+              <select id="connector-connection" value={selected?.id ?? ""} onChange={(e) => setConnectionId(e.target.value)}>
+                {saved.map((row) => <option key={row.id} value={row.id}>{`${current?.name}: ${row.alias}`}</option>)}
+              </select>
+            </div>
+          ) : (
+            <div className="form-field">
+              <label htmlFor="connector-token">One-time access token</label>
+              <input id="connector-token" type="password" autoComplete="off" value={oneTimeToken} onChange={(e) => setOneTimeToken(e.target.value)} required disabled={!current} placeholder="Used for this read only, not stored" />
+            </div>
+          )}
+          <div className="form-field">
+            <label htmlFor="connector-doc">Document ID</label>
+            <input id="connector-doc" value={documentId} onChange={(e) => setDocumentId(e.target.value)} required placeholder="Drive file id / Notion page id / owner/repo/issues/1" />
+          </div>
+          <button className="primary-button" disabled={busy || !current || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
+        </form>
+      </div>
     </div>
   );
+}
+
+function isSwitchedOn(plugin: Plugin) {
+  return plugin.enabled && plugin.services.some((service) => service.enabled);
+}
+
+const CREDENTIAL_LABELS: Record<PluginConnection["credential_state"], string> = {
+  stored: "Stored",
+  expired: "Expired",
+  none: "No token",
+};
+
+const RISK_LABELS: Record<string, string> = {
+  read: "Read",
+  write: "Write",
+  destructive: "Destructive",
+  "external-send": "Sends externally",
+};
+
+function approveLabel(action: StagedAction) {
+  if (action.risk === "destructive") return "Approve & run";
+  if (action.risk === "write") return "Approve & save";
+  return "Approve & publish";
 }
 
 const TOOL_LABELS: Record<string, string> = {
   X_CREATE_POST: "Create a post (X)",
   X_DELETE_POST: "Delete a post (X)",
   LINKEDIN_CREATE_POST: "Create a LinkedIn post",
-  LINKEDIN_DELETE_POST: "Delete a LinkedIn post",
 };
 
 const SCOPE_PRESETS: Record<string, string> = {
@@ -2159,6 +2309,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
   const client = useBrainClient();
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [actions, setActions] = useState<StagedAction[]>([]);
+  const [stageTools, setStageTools] = useState<(PluginTool & { plugin: string })[]>([]);
   const [toolkit, setToolkit] = useState("x");
   const [alias, setAlias] = useState("personal-x");
   const [stageTool, setStageTool] = useState("X_CREATE_POST");
@@ -2177,6 +2328,17 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
+    try {
+      // Tools come from the plugin registry: only enabled services, never reads.
+      const plugins = await client.plugins();
+      setStageTools(plugins.filter((plugin) => plugin.enabled && plugin.auth_type === "bridge").flatMap((plugin) =>
+        plugin.tools
+          .filter((tool) => tool.risk !== "read" && plugin.services.some((service) => service.enabled && service.id === tool.service))
+          .map((tool) => ({ ...tool, plugin: plugin.name })),
+      ));
+    } catch {
+      setStageTools([]);
+    }
     try {
       const [accountRows, actionRows, config] = await Promise.all([
         client.connectedAccounts(),
@@ -2243,7 +2405,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
     event.preventDefault();
     setBusy(true);
     try {
-      await client.stageAction(stageTool, stageAlias, { text: stageText });
+      await client.stageAction(chosenTool?.name ?? stageTool, stageAlias, { text: stageText });
       onNotice("Staged for approval. Nothing was published yet.");
       setStageText("");
       await load();
@@ -2261,7 +2423,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
     onNotice("");
     setBusy(true);
     try {
-      const updated = approve ? await client.approveStagedAction(action.id) : await client.rejectStagedAction(action.id);
+      const updated = approve ? await client.approveStagedAction(action.id, action.payload_sha256) : await client.rejectStagedAction(action.id);
       if (approve && updated.status === "EXECUTED") {
         onNotice(updated.result_urn ? `Published. Recorded ${updated.result_urn}.` : "Approved and executed.");
       } else if (!approve && updated.status === "REJECTED") {
@@ -2277,6 +2439,8 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
       setBusy(false);
     }
   }
+
+  const chosenTool = stageTools.find((tool) => tool.name === stageTool) ?? stageTools[0];
 
   async function copyRedirect() {
     setCopied(false);
@@ -2363,11 +2527,12 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
               <li key={action.id} className="connection-row">
                 <span className="connection-alias" title={action.tool_name}>{TOOL_LABELS[action.tool_name] ?? action.tool_name}</span>
                 <span className="connection-meta">{action.account_alias}{typeof action.payload.text === "string" ? ` · ${action.payload.text}` : ""}</span>
+                {action.risk ? <span className={`status-pill risk-${action.risk}`}>{RISK_LABELS[action.risk] ?? action.risk}</span> : null}
                 <span className={`status-pill status-${action.status.toLowerCase()}`}>{action.status}</span>
                 {action.result_urn ? <span className="connection-meta">{action.result_urn}</span> : null}
                 {action.status === "PENDING" ? (
                   <>
-                    <button className="primary-button" disabled={busy || demo} onClick={() => decide(action, true)}>Approve & publish</button>
+                    <button className="primary-button" disabled={busy || demo} onClick={() => decide(action, true)}>{approveLabel(action)}</button>
                     <button className="text-button" disabled={busy || demo} onClick={() => decide(action, false)}>Reject</button>
                   </>
                 ) : null}
@@ -2378,12 +2543,12 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
         <form onSubmit={stage} className="ingest-form">
           <div className="form-field">
             <label htmlFor="stage-tool">Tool</label>
-            <select id="stage-tool" value={stageTool} onChange={(e) => setStageTool(e.target.value)}>
-              {Object.entries(TOOL_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>{label}</option>
+            <select id="stage-tool" value={chosenTool?.name ?? ""} onChange={(e) => setStageTool(e.target.value)} disabled={!stageTools.length}>
+              {stageTools.map((tool) => (
+                <option key={tool.name} value={tool.name}>{TOOL_LABELS[tool.name] ?? `${tool.description} (${tool.plugin})`}</option>
               ))}
             </select>
-            <p className="connection-meta">{Object.keys(TOOL_LABELS).length} publishing tools available (X: 2, LinkedIn: 2). Every one is staged and approved before it fires.</p>
+            <p className="connection-meta">{stageTools.length ? `${stageTools.length} tools from enabled plugins. Each one waits here for approval before it runs.` : "No posting plugin is switched on. An owner or admin can enable one."}</p>
           </div>
           <div className="form-field">
             <label htmlFor="stage-alias">Account</label>
@@ -2397,7 +2562,7 @@ export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: 
             <label htmlFor="stage-text">Text</label>
             <input id="stage-text" value={stageText} onChange={(e) => setStageText(e.target.value)} required placeholder="Post text" />
           </div>
-          <button className="primary-button" disabled={busy || !stageAlias}>{busy ? "Staging…" : "Stage for approval"}</button>
+          <button className="primary-button" disabled={busy || !stageAlias || !chosenTool}>{busy ? "Staging…" : "Stage for approval"}</button>
         </form>
       </div>
 

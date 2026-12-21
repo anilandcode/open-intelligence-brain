@@ -1,0 +1,263 @@
+"""Plugins: what is installed, what is on, and whose accounts it may use.
+
+Routes:
+    GET    /api/v1/plugins                                  catalog with this workspace's state
+    PATCH  /api/v1/plugins/{plugin_id}                      enable a plugin or its services (admin)
+    GET    /api/v1/plugins/{plugin_id}/connections          the caller's connections
+    POST   /api/v1/plugins/{plugin_id}/connections          save a connection's token in the vault
+    DELETE /api/v1/plugins/{plugin_id}/connections/{id}     revoke a connection and forget its token
+    GET    /api/v1/sync-jobs                                the caller's sync jobs
+
+No route returns a token. A connection belongs to one user in one workspace.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .access import WorkspaceAccess, actor_ref, require_scope, resolve_request_access
+from .database import get_db
+from .models import new_id
+from .plugins import vault
+from .plugins.manifest import PluginManifest
+from .plugins.models import Plugin, PluginConnection, SyncJob
+from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
+from .plugins.runtime import connection_owner
+from .plugins_schemas import (
+    ConnectionSave,
+    PluginConnectionRead,
+    PluginRead,
+    PluginServiceRead,
+    PluginToolRead,
+    PluginUpdate,
+    SyncJobRead,
+)
+from .services import audit
+
+router = APIRouter(prefix="/api/v1", tags=["Plugins"])
+
+
+def _resolve_access(
+    db: Session = Depends(get_db),
+    x_brain_token: str = Header(""),
+    x_brain_session: str = Header(""),
+    x_brain_workspace: str | None = Header(None),
+) -> WorkspaceAccess:
+    return resolve_request_access(db, x_brain_token, x_brain_session, x_brain_workspace)
+
+
+def _manifest_or_404(plugin_id: str) -> PluginManifest:
+    manifest = get_manifest(plugin_id)
+    if manifest is None:
+        raise HTTPException(404, "Plugin not found")
+    return manifest
+
+
+def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
+    on = enabled_services(row)
+    return PluginRead(
+        id=manifest.id,
+        name=manifest.name,
+        version=manifest.version,
+        description=manifest.description,
+        auth_type=manifest.auth.type,
+        enabled=bool(row and row.enabled),
+        can_ingest=manifest.ingest_tool is not None,
+        services=[
+            PluginServiceRead(id=s.id, name=s.name, scopes=list(s.scopes), enabled=s.id in on)
+            for s in manifest.services
+        ],
+        tools=[
+            PluginToolRead(name=t.name, description=t.description, risk=t.risk, service=t.service)
+            for t in manifest.tools
+        ],
+    )
+
+
+def _connection_read(db: Session, row: PluginConnection) -> PluginConnectionRead:
+    state, expires_at = vault.credential_state(db, row)
+    return PluginConnectionRead(
+        id=row.id,
+        plugin_id=row.plugin_id,
+        alias=row.alias,
+        status=row.status,
+        scopes=json.loads(row.scopes or "[]"),
+        account_label=row.account_label,
+        credential_state=state if row.status == "active" else "none",
+        expires_at=expires_at,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("/plugins", response_model=list[PluginRead])
+def list_plugins(
+    access: WorkspaceAccess = Depends(_resolve_access), db: Session = Depends(get_db)
+) -> list[PluginRead]:
+    require_scope(access, "connectors:read")
+    rows = {
+        row.plugin_id: row
+        for row in db.scalars(select(Plugin).where(Plugin.workspace_id == access.workspace_id))
+    }
+    return [_plugin_read(m, rows.get(m.id)) for m in load_manifests().values()]
+
+
+@router.patch("/plugins/{plugin_id}", response_model=PluginRead)
+def update_plugin(
+    plugin_id: str,
+    body: PluginUpdate,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> PluginRead:
+    require_scope(access, "admin")
+    if not access.can_administer:
+        raise HTTPException(403, "Only an owner or admin can change plugins")
+    manifest = _manifest_or_404(plugin_id)
+    try:
+        row = set_state(
+            db,
+            access.workspace_id,
+            manifest,
+            enabled=body.enabled,
+            services=body.services,
+            actor=actor_ref(access),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    audit(
+        db,
+        access.workspace_id,
+        "plugin.updated",
+        "plugin",
+        manifest.id,
+        f"{manifest.name}: {'on' if row.enabled else 'off'}, services {row.services}",
+        actor=access,
+    )
+    db.commit()
+    db.refresh(row)
+    return _plugin_read(manifest, row)
+
+
+def _owned(db: Session, access: WorkspaceAccess, plugin_id: str):
+    return select(PluginConnection).where(
+        PluginConnection.workspace_id == access.workspace_id,
+        PluginConnection.user_id == connection_owner(access),
+        PluginConnection.plugin_id == plugin_id,
+    )
+
+
+@router.get("/plugins/{plugin_id}/connections", response_model=list[PluginConnectionRead])
+def list_plugin_connections(
+    plugin_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> list[PluginConnectionRead]:
+    require_scope(access, "connectors:read")
+    _manifest_or_404(plugin_id)
+    rows = db.scalars(_owned(db, access, plugin_id).order_by(PluginConnection.alias)).all()
+    return [_connection_read(db, row) for row in rows]
+
+
+@router.post(
+    "/plugins/{plugin_id}/connections", response_model=PluginConnectionRead, status_code=201
+)
+def save_plugin_connection(
+    plugin_id: str,
+    body: ConnectionSave,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> PluginConnectionRead:
+    require_scope(access, "connectors:manage")
+    manifest = _manifest_or_404(plugin_id)
+    if manifest.auth.type == "bridge":
+        raise HTTPException(400, "connect_through_bridge")
+    if not enabled_services(plugin_row(db, access.workspace_id, plugin_id)):
+        raise HTTPException(409, "plugin_not_enabled")
+    if not vault.is_configured():
+        raise HTTPException(503, "vault_not_configured")
+    now = datetime.now(UTC)
+    row = db.scalar(_owned(db, access, plugin_id).where(PluginConnection.alias == body.alias))
+    if row is None:
+        row = PluginConnection(
+            id=new_id("con"),
+            workspace_id=access.workspace_id,
+            user_id=connection_owner(access),
+            plugin_id=plugin_id,
+            alias=body.alias,
+            created_at=now,
+        )
+        db.add(row)
+        db.flush()
+    row.status = "active"
+    row.scopes = json.dumps(body.scopes)
+    row.account_label = body.account_label
+    row.updated_at = now
+    vault.store(
+        db,
+        row,
+        vault.TokenBundle(
+            access_token=body.access_token,
+            refresh_token=body.refresh_token or "",
+            expires_at=body.expires_at,
+        ),
+    )
+    audit(
+        db,
+        access.workspace_id,
+        "connection.saved",
+        "connection",
+        row.id,
+        f"{manifest.name} connection {row.alias}",
+        actor=access,
+    )
+    db.commit()
+    db.refresh(row)
+    return _connection_read(db, row)
+
+
+@router.delete("/plugins/{plugin_id}/connections/{connection_id}", status_code=204)
+def revoke_plugin_connection(
+    plugin_id: str,
+    connection_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> Response:
+    require_scope(access, "connectors:manage")
+    row = db.scalar(_owned(db, access, plugin_id).where(PluginConnection.id == connection_id))
+    if row is None:
+        raise HTTPException(404, "Connection not found")
+    vault.forget(db, row)
+    row.status = "revoked"
+    row.updated_at = datetime.now(UTC)
+    audit(
+        db,
+        access.workspace_id,
+        "connection.revoked",
+        "connection",
+        row.id,
+        f"{plugin_id} connection {row.alias}",
+        actor=access,
+    )
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/sync-jobs", response_model=list[SyncJobRead])
+def list_sync_jobs(
+    access: WorkspaceAccess = Depends(_resolve_access), db: Session = Depends(get_db)
+) -> list[SyncJobRead]:
+    require_scope(access, "connectors:read")
+    rows = db.scalars(
+        select(SyncJob)
+        .where(
+            SyncJob.workspace_id == access.workspace_id,
+            SyncJob.user_id == connection_owner(access),
+        )
+        .order_by(SyncJob.created_at.desc())
+    ).all()
+    return [SyncJobRead.model_validate(row, from_attributes=True) for row in rows]

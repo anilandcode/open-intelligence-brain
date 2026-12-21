@@ -92,6 +92,13 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
 
+    # Token vault for plugin connections: 32 random bytes, URL-safe base64.
+    # Empty keeps stored connections unavailable; one-time tokens still work.
+    vault_key: str = ""
+    # JSON map of plugin id -> {"client_id", "client_secret"} used only for
+    # server-side OAuth refresh. Supplied by the operator, never by a request.
+    plugin_oauth_clients: str = ""
+
     # Deployment environment: "development", "test", or "production"
     env: str = "development"
     rate_limit_enabled: bool = True
@@ -171,6 +178,13 @@ class Settings(BaseSettings):
             )
         if not self.public_base_url.startswith("https://"):
             issues.append("BRAIN_PUBLIC_BASE_URL must use https:// in production")
+        if self.vault_key:
+            from .plugins.vault import VaultUnavailable, parse_key
+
+            try:
+                parse_key(self.vault_key)
+            except VaultUnavailable as exc:
+                issues.append(str(exc))
         return issues
 
 

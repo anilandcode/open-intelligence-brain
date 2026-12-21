@@ -75,6 +75,19 @@ function mockJson(value: unknown) {
   return Promise.resolve({ ok: true, json: () => Promise.resolve(value) } as Response);
 }
 
+const plugins = [
+  {
+    id: "google-drive", name: "Google Drive", version: "1.0.0", description: "Drive files.", auth_type: "token", enabled: false, can_ingest: true,
+    services: [{ id: "drive", name: "Drive", scopes: [], enabled: false }],
+    tools: [{ name: "GOOGLE_DRIVE_FETCH_DOCUMENT", description: "Read one Drive file by id.", risk: "read", service: "drive" }],
+  },
+  {
+    id: "x", name: "X", version: "1.0.0", description: "Posts.", auth_type: "bridge", enabled: true, can_ingest: false,
+    services: [{ id: "posts", name: "Posts", scopes: [], enabled: true }],
+    tools: [{ name: "X_CREATE_POST", description: "Publish a post.", risk: "external-send", service: "posts" }],
+  },
+];
+
 describe("App", () => {
   let currentAgentTokens: AgentToken[];
 
@@ -124,6 +137,8 @@ describe("App", () => {
       if (url.includes("/chat")) return mockJson({ answer: knowledge.statement, grounded: true, citations: [{ knowledge_id: knowledge.id, source_id: source.id, source_title: source.title, excerpt: knowledge.source_excerpt }] });
       if (url.includes("/studio/interviews")) return mockJson([]);
       if (url.includes("/studio/drafts")) return mockJson([]);
+      if (url.includes("/api/v1/plugins/") && url.includes("/connections")) return mockJson([]);
+      if (url.endsWith("/api/v1/plugins")) return mockJson(plugins);
       if (url.includes("/connectors/ingest")) return mockJson(source);
       if (url.includes("/mcp/connections")) return mockJson([]);
       if (url.includes("/connections/app-config")) return mockJson({ redirect_uri: "https://bridge.trulyagentic.io/oauth/callback" });
@@ -394,6 +409,34 @@ describe("App", () => {
     await waitFor(() => expect(drafts).toHaveFocus());
     await user.keyboard("{Enter}");
     expect(screen.getByRole("tabpanel", { name: /Drafts/ })).toBeVisible();
+  });
+  it("keeps content plugins off and never asks for a token until one is switched on", async () => {
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Content plugins" })).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "Google Drive: Drive" })).not.toBeChecked();
+    expect(screen.getByText("No plugin switched on")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Provider access token")).toBeNull();
+    expect(screen.getByRole("button", { name: "Fetch & ingest for review" })).toBeDisabled();
+  });
+  it("ingests with a one-time token when no connection is saved", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const enabled = plugins.map((plugin) => plugin.id === "google-drive"
+      ? { ...plugin, enabled: true, services: plugin.services.map((service) => ({ ...service, enabled: true })) }
+      : plugin);
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith("/api/v1/plugins") ? mockJson(enabled) : original(input, init));
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    await user.type(await screen.findByLabelText("Document ID"), "file_1");
+    await user.type(screen.getByLabelText("One-time access token"), "one-time-secret");
+    await user.click(screen.getByRole("button", { name: "Fetch & ingest for review" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/connectors/google-drive/ingest"))).toBe(true));
+    const [, init] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("/connectors/google-drive/ingest"))!;
+    const body = JSON.parse(String(init?.body));
+    expect(body).toEqual({ document_id: "file_1", access_token: "one-time-secret" });
+    expect(screen.getByLabelText("One-time access token")).toHaveValue("");
   });
   it("opens the connections hub with accounts and staged actions", async () => {
     const user = userEvent.setup();

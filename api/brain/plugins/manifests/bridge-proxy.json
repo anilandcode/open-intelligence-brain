@@ -1,0 +1,27 @@
+{
+  "id": "bridge-proxy",
+  "name": "Bridge proxy",
+  "version": "1.0.0",
+  "description": "Pass a request through the optional mcp-auth-bridge broker. Treated as destructive because the request is open-ended.",
+  "auth": {
+    "type": "bridge"
+  },
+  "services": [
+    {
+      "id": "proxy",
+      "name": "Proxy"
+    }
+  ],
+  "tools": [
+    {
+      "name": "OPENBRAIN_PROXY_EXECUTE",
+      "description": "Send a brokered request to a connected provider.",
+      "risk": "destructive",
+      "service": "proxy",
+      "handler": "bridge.call_tool",
+      "input_schema": {
+        "type": "object"
+      }
+    }
+  ]
+}

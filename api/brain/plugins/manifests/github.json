@@ -1,0 +1,40 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "description": "Bring a GitHub issue, pull request or file into the review queue.",
+  "auth": {
+    "type": "token"
+  },
+  "services": [
+    {
+      "id": "repositories",
+      "name": "Issues, pull requests and files",
+      "scopes": [
+        "contents:read",
+        "issues:read",
+        "pull_requests:read"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "GITHUB_FETCH_DOCUMENT",
+      "description": "Read owner/repo/issues/N, owner/repo/pulls/N or owner/repo/contents/path.",
+      "risk": "read",
+      "service": "repositories",
+      "handler": "connector.fetch_document",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "document_id"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

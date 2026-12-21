@@ -548,9 +548,44 @@ export type AppCredentialsResult = {
 
 export type AppConfig = { redirect_uri: string };
 
+export type ToolRisk = "read" | "write" | "destructive" | "external-send";
+
+export type PluginTool = { name: string; description: string; risk: ToolRisk; service: string };
+
+export type PluginService = { id: string; name: string; scopes: string[]; enabled: boolean };
+
+export type Plugin = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  auth_type: "token" | "oauth2" | "bridge";
+  enabled: boolean;
+  can_ingest: boolean;
+  services: PluginService[];
+  tools: PluginTool[];
+};
+
+// A saved provider account. The token stays in the server's vault; only its state is visible.
+export type PluginConnection = {
+  id: string;
+  plugin_id: string;
+  alias: string;
+  status: string;
+  scopes: string[];
+  account_label: string;
+  credential_state: "stored" | "expired" | "none";
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type StagedAction = {
   id: string;
   tool_name: string;
+  plugin_id?: string;
+  risk?: ToolRisk | "";
+  payload_sha256?: string;
   account_alias: string;
   payload: Record<string, unknown>;
   status: string;
@@ -772,8 +807,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tool_name: toolName, account_alias: accountAlias, payload }),
     }),
-  approveStagedAction: (id: string) =>
-    request<StagedAction>(`/api/v1/staged-actions/${id}/approve`, { method: "POST" }),
+  approveStagedAction: (id: string, payloadSha256?: string) =>
+    request<StagedAction>(`/api/v1/staged-actions/${id}/approve`, {
+      method: "POST",
+      ...(payloadSha256 ? { body: JSON.stringify({ payload_sha256: payloadSha256 }) } : {}),
+    }),
+  plugins: () => request<Plugin[]>("/api/v1/plugins"),
+  updatePlugin: (pluginId: string, change: { enabled?: boolean; services?: string[] }) =>
+    request<Plugin>(`/api/v1/plugins/${pluginId}`, { method: "PATCH", body: JSON.stringify(change) }),
+  pluginConnections: (pluginId: string) => request<PluginConnection[]>(`/api/v1/plugins/${pluginId}/connections`),
+  savePluginConnection: (pluginId: string, payload: { alias: string; access_token: string; account_label?: string }) =>
+    request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
+  revokePluginConnection: (pluginId: string, connectionId: string) =>
+    request<void>(`/api/v1/plugins/${pluginId}/connections/${connectionId}`, { method: "DELETE" }),
   rejectStagedAction: (id: string) =>
     request<StagedAction>(`/api/v1/staged-actions/${id}/reject`, { method: "POST" }),
   graph: (includeSuperseded: boolean = false) =>
@@ -850,7 +896,7 @@ export const api = {
   searchSources: (query: string, limit = 10) =>
     request<SourceHit[]>(`/api/v1/search/sources?${new URLSearchParams({ q: query, limit: String(limit) })}`),
 
-  connectorIngest: (provider: string, payload: { document_id: string; access_token: string; sensitivity?: string; kind?: string }) =>
+  connectorIngest: (provider: string, payload: { document_id: string; connection_id?: string; access_token?: string; sensitivity?: string; kind?: string }) =>
     request<Source>(`/api/v1/connectors/${provider}/ingest`, { method: "POST", body: JSON.stringify(payload) }),
   approveProposal: (
     id: string,

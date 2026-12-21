@@ -1,0 +1,75 @@
+"""Request and response models for plugins, connections and sync jobs."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class PluginServiceRead(BaseModel):
+    id: str
+    name: str
+    scopes: list[str]
+    enabled: bool
+
+
+class PluginToolRead(BaseModel):
+    name: str
+    description: str
+    risk: str
+    service: str
+
+
+class PluginRead(BaseModel):
+    id: str
+    name: str
+    version: str
+    description: str
+    auth_type: str
+    enabled: bool
+    can_ingest: bool
+    services: list[PluginServiceRead]
+    tools: list[PluginToolRead]
+
+
+class PluginUpdate(BaseModel):
+    enabled: bool | None = None
+    services: list[str] | None = Field(default=None, max_length=20)
+
+
+class ConnectionSave(BaseModel):
+    alias: str = Field(
+        default="default", min_length=1, max_length=63, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$"
+    )
+    access_token: str = Field(min_length=1, max_length=8192)
+    refresh_token: str | None = Field(default=None, max_length=8192)
+    expires_at: datetime | None = None
+    scopes: list[str] = Field(default_factory=list, max_length=50)
+    account_label: str = Field(default="", max_length=200)
+
+
+class PluginConnectionRead(BaseModel):
+    id: str
+    plugin_id: str
+    alias: str
+    status: str
+    scopes: list[str]
+    account_label: str
+    # "stored", "expired" or "none". Never the token.
+    credential_state: str
+    expires_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SyncJobRead(BaseModel):
+    id: str
+    connection_id: str
+    plugin_id: str
+    service: str
+    status: str
+    last_run_at: datetime | None = None
+    next_run_at: datetime | None = None
+    last_error: str = ""
+    created_at: datetime
