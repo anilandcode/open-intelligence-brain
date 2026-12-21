@@ -197,6 +197,7 @@ def classify_event(
     channel: str = "",
     addressed: bool = False,
     is_bot: bool = False,
+    provider: bool = False,
 ) -> str:
     """Label an event by how the Brain relates to it.
 
@@ -209,6 +210,8 @@ def classify_event(
     body = (text or "").strip()
     if not body:
         return "ignored"
+    if provider:
+        return "passive_message" if looks_like_request(body) else "context_only"
     if _DM_CHANNEL.match(channel or ""):
         return "direct_message"
     if addressed or _ADDRESS.search(body):
@@ -223,6 +226,7 @@ def decide_event(
     kind: str,
     text: str,
     policy: ProactivityPolicy,
+    provider: bool = False,
     raw_output: str | None = None,
     evidence_strength: float = 0.0,
 ) -> TriageDecision:
@@ -251,6 +255,22 @@ def decide_event(
             kind=kind,
             react="",
             private_raw=raw_output or "",
+        )
+
+    if provider:
+        action = "investigate" if policy.allow_investigate else "pass"
+        return TriageDecision(
+            action=action,
+            confidence=policy.min_confidence,
+            reason=(
+                "A provider update arrived on a channel configured to investigate."
+                if action == "investigate"
+                else "Investigation is disabled for this channel."
+            ),
+            source="provider_policy",
+            kind=kind,
+            react=policy.react_for(action),
+            private_raw="",
         )
 
     addressed = kind in ("mention", "direct_message")

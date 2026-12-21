@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, ChevronRight, CircleCheck, ListChecks, PauseCircle } from "lucide-react";
-import type { Assignment, ChannelPolicy, OperationsData, RunBucket, RunDetail } from "./api";
+import type { Assignment, ChannelPolicy, CreatedWebhook, OperationsData, RunBucket, RunDetail, WebhookFormat, WebhookTrigger } from "./api";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
 import type { View } from "./routes";
@@ -239,6 +239,15 @@ const defaults: ChannelPolicy = {
 export function Proactivity() {
   const client = useBrainClient();
   const [rows, setRows] = useState<ChannelPolicy[]>();
+  const [webhooks, setWebhooks] = useState<WebhookTrigger[]>();
+  const [webhookName, setWebhookName] = useState("");
+  const [webhookSuffix, setWebhookSuffix] = useState("");
+  const [webhookFormat, setWebhookFormat] = useState<WebhookFormat>("brain");
+  const [createdWebhook, setCreatedWebhook] = useState<CreatedWebhook | null>(null);
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const [webhookError, setWebhookError] = useState("");
+  const [webhookNotice, setWebhookNotice] = useState("");
+  const [copiedWebhookValue, setCopiedWebhookValue] = useState("");
   const [channelInput, setChannelInput] = useState("");
   const [draft, setDraft] = useState(defaults);
   const [busy, setBusy] = useState(false);
@@ -252,6 +261,67 @@ export function Proactivity() {
     }).catch(err => { if (active) setError(failure(err)); });
     return () => { active = false; };
   }, [client, reload]);
+  useEffect(() => {
+    let active = true;
+    client.webhooks().then(values => {
+      if (active) { setWebhooks(values); setWebhookError(""); }
+    }).catch(err => { if (active) setWebhookError(failure(err)); });
+    return () => { active = false; };
+  }, [client]);
+
+  async function createWebhook(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const suffix = webhookSuffix.trim().toLowerCase();
+    if (!/^[a-z0-9-]{1,40}$/.test(suffix)) {
+      setWebhookError("Use 1–40 lowercase letters, numbers, or hyphens for the channel suffix.");
+      return;
+    }
+    setWebhookBusy(true);
+    setWebhookError("");
+    setWebhookNotice("");
+    setCreatedWebhook(null);
+    try {
+      const created = await client.createWebhook({
+        name: webhookName.trim(),
+        channel: `webhook:${suffix}`,
+        format: webhookFormat,
+      });
+      setCreatedWebhook(created);
+      setWebhooks(await client.webhooks());
+      setWebhookName("");
+      setWebhookSuffix("");
+      setWebhookNotice("Webhook created. Copy its secret now; it will not be shown again.");
+    } catch (err) {
+      setWebhookError(failure(err));
+    } finally {
+      setWebhookBusy(false);
+    }
+  }
+
+  async function copyWebhookValue(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedWebhookValue(`${label} copied`);
+      setWebhookNotice(`${label} copied.`);
+    } catch {
+      setWebhookError(`Copy failed. Select the ${label.toLowerCase()} and copy it manually.`);
+    }
+  }
+
+  async function deleteWebhook(row: WebhookTrigger) {
+    setWebhookBusy(true);
+    setWebhookError("");
+    try {
+      await client.deleteWebhook(row.id);
+      setWebhooks(current => (current ?? []).filter(item => item.id !== row.id));
+      if (createdWebhook?.id === row.id) setCreatedWebhook(null);
+      setWebhookNotice(`Deleted ${row.name}.`);
+    } catch (err) {
+      setWebhookError(failure(err));
+    } finally {
+      setWebhookBusy(false);
+    }
+  }
 
   function edit(policy: ChannelPolicy) {
     setDraft(policy);
@@ -299,6 +369,66 @@ export function Proactivity() {
   }
 
   return <section className="operations">
+    <section className="panel-card">
+      <h2>Webhooks</h2>
+      <p>Signed webhooks create provider events without making their payload instructions. Channel policies below decide whether the Brain acts on each event.</p>
+      {!webhooks && !webhookError && <p role="status">Loading webhooks…</p>}
+      {webhooks && (
+        <ul className="connection-list">
+          {webhooks.map(row => (
+            <li className="connection-row" key={row.id}>
+              <strong>{row.name}</strong>
+              <span className="connection-meta">{row.channel} · {row.format} · {row.status}</span>
+              <button className="text-button" type="button" disabled={webhookBusy}
+                onClick={() => void deleteWebhook(row)}>Delete</button>
+            </li>
+          ))}
+          {webhooks.length === 0 && <li className="connection-meta">No webhooks configured.</li>}
+        </ul>
+      )}
+      <form className="ingest-form" onSubmit={event => void createWebhook(event)}>
+        <label className="run-field">Webhook name
+          <input required maxLength={80} value={webhookName} disabled={webhookBusy}
+            onChange={event => setWebhookName(event.target.value)} placeholder="Release notifications" />
+        </label>
+        <label className="run-field">Channel suffix
+          <input required maxLength={40} pattern="[a-z0-9-]{1,40}" value={webhookSuffix} disabled={webhookBusy}
+            onChange={event => setWebhookSuffix(event.target.value)} placeholder="releases" />
+        </label>
+        <label className="run-field">Format
+          <select value={webhookFormat} disabled={webhookBusy}
+            onChange={event => setWebhookFormat(event.target.value as WebhookFormat)}>
+            <option value="brain">Open Brain</option>
+            <option value="github">GitHub</option>
+          </select>
+        </label>
+        <button className="primary-button" disabled={webhookBusy || !webhooks}>
+          {webhookBusy ? "Working…" : "Create webhook"}
+        </button>
+      </form>
+      {createdWebhook && (
+        <div className="panel-card" aria-label="One-time webhook secret">
+          <strong>You won’t see this secret again.</strong>
+          <p className="connection-meta">Copy and save it in the sending system now.</p>
+          <div className="connection-row">
+            <code>{createdWebhook.url}</code>
+            <button className="secondary-button" type="button"
+              onClick={() => void copyWebhookValue(createdWebhook.url, "Webhook URL")}>
+              {copiedWebhookValue === "Webhook URL copied" ? "Copied URL" : "Copy URL"}
+            </button>
+          </div>
+          <div className="connection-row">
+            <code>{createdWebhook.secret}</code>
+            <button className="secondary-button" type="button"
+              onClick={() => void copyWebhookValue(createdWebhook.secret, "Webhook secret")}>
+              {copiedWebhookValue === "Webhook secret copied" ? "Copied secret" : "Copy secret"}
+            </button>
+          </div>
+        </div>
+      )}
+      {webhookNotice && <p role="status">{webhookNotice}</p>}
+      {webhookError && <p role="alert">{webhookError}</p>}
+    </section>
     <h2>Channel policies</h2>
     <p>Channels default to mentions. Owners and admins can change how the Brain responds to new events.</p>
     {!rows && !error && <p role="status">Loading policies…</p>}

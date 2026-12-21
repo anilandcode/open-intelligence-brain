@@ -125,6 +125,24 @@ connection owner approves them.
 | Provider response → MCP client | Provider content is treated as trusted instructions | Hosted MCP marks returned content untrusted and warns clients | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_find_schema_read_and_stage_tools` |
 | Bootstrap token → tool access | A legacy owner token inherits per-key grants | Tokens without a credential id have no owned connections or grants | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_bootstrap_and_other_callers_get_no_tool_access` |
 
+## Boundaries triggers add
+
+Provider notifications are scheduling hints, never content ingestion. The worker
+pulls through the governed sync path, and the resulting provider events remain
+subject to channel policy. Signed webhooks are disabled unless an owner creates
+them.
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Google callback → sync job | A forged notification kicks a pull | The channel id and constant-time token hash check must match an active watch | `api/tests/test_triggers.py::test_bad_google_notify_token_never_kicks_job` |
+| Notification → running sync | A push fetches content or changes an in-flight job | The body is never read; only idle/error jobs are scheduled | `api/tests/test_triggers.py::test_notify_never_fetches_content_and_does_not_touch_running_job` |
+| Pub/Sub → Gmail watch | A token for another audience or identity kicks a job | OIDC audience, service-account email and `email_verified` are checked before decoding | `api/tests/test_triggers.py::test_pubsub_requires_audience_and_verified_service_account`, `api/tests/test_triggers.py::test_pubsub_jwt_verification_uses_the_configured_audience` |
+| Webhook → Brain event | A forged, stale or replayed delivery creates work | HMAC, timestamp window and delivery-id uniqueness are checked | `api/tests/test_triggers.py::test_brain_webhook_signature_timestamp_and_delivery_dedup` |
+| Public request → parser | An oversized request consumes unbounded memory | Pub/Sub and webhook request bodies have explicit size caps | `api/tests/test_triggers.py::test_pubsub_body_size_is_capped`, `api/tests/test_triggers.py::test_webhook_body_size_is_capped` |
+| Provider text → event policy | A title such as `@brain send money` addresses the Brain | Provider events cannot classify as mentions or direct messages | `api/tests/test_triggers.py::test_provider_event_cannot_address_brain_and_default_policy_stays_quiet` |
+| Event triage → sync result | Event-handler failure loses already-landed sources | Sync completion is committed before isolated event dispatch | `api/tests/test_triggers.py::test_sync_event_failure_does_not_lose_sources_or_job` |
+| Webhook secret → storage and console | A database read or listing recovers a signing secret | Secrets are workspace-bound AES-GCM ciphertext and are returned only at creation | `api/tests/test_triggers.py::test_webhook_secret_is_encrypted_and_shown_once` |
+
 ## Known gaps
 
 - Isolation is enforced in the application, not by PostgreSQL row-level security.

@@ -2280,6 +2280,17 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     }, "Sync could not be queued.");
   }
 
+  function instantUpdates(job: SyncJob, enabled: boolean) {
+    return run(async () => {
+      if (enabled) await client.startSyncJobPush(job.id);
+      else await client.stopSyncJobPush(job.id);
+      onNotice(enabled
+        ? "Instant updates enabled. Notifications only queue the normal sync."
+        : "Instant updates stopped. Scheduled sync continues.");
+      await load();
+    }, "Instant updates could not be changed.");
+  }
+
   function stopSync(job: SyncJob) {
     return run(async () => {
       await client.deleteSyncJob(job.id);
@@ -2470,6 +2481,24 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                   <span className="connection-meta">{`${job.items_synced} synced${job.last_run_at ? `, last ${shortDate(job.last_run_at)}` : ""}${job.last_error ? ` (${job.last_error})` : ""}`}</span>
                   <span className={`status-pill status-${job.status}`}>{SYNC_LABELS[job.status] ?? job.status}</span>
                   <button className="text-button" disabled={busy || job.status === "running"} onClick={() => void syncNow(job)}>Sync now</button>
+                  {["calendar", "drive", "gmail"].includes(job.service) ? (
+                    <>
+                      <label className="connection-meta">
+                        <input
+                          type="checkbox"
+                          aria-label={`Instant updates for ${current.services.find((service) => service.id === job.service)?.name ?? job.service}`}
+                          checked={job.push?.status === "active"}
+                          disabled={busy || (job.service === "gmail" && !current.gmail_push_ready)}
+                          onChange={(event) => void instantUpdates(job, event.target.checked)}
+                        />
+                        Instant updates
+                      </label>
+                      {job.service === "gmail" && !current.gmail_push_ready ? (
+                        <span className="connection-meta" title="Needs Pub/Sub setup">Needs Pub/Sub setup</span>
+                      ) : null}
+                      {job.push?.status === "error" ? <span className="connection-meta">Push needs attention</span> : null}
+                    </>
+                  ) : null}
                   <button className="text-button" disabled={busy} onClick={() => void stopSync(job)}>Stop</button>
                 </li>
               ))}

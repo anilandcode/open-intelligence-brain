@@ -92,12 +92,14 @@ const plugins = [
 describe("App", () => {
   let currentAgentTokens: AgentToken[];
   let currentToolGrants: Array<Record<string, unknown>>;
+  let currentWebhooks: Array<Record<string, unknown>>;
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
     vi.stubGlobal("scrollTo", vi.fn());
     currentAgentTokens = [agentKey];
     currentToolGrants = [];
+    currentWebhooks = [];
     // The bundle carries no token of its own, so the page meets every visitor —
     // including this test — with the access gate. A presented token is what
     // gets the workspace to render at all.
@@ -150,6 +152,26 @@ describe("App", () => {
         return Promise.resolve({ ok: true, status: 204 } as Response);
       }
       if (url.endsWith("/api/v1/tool-grants")) return mockJson(currentToolGrants);
+      if (url.endsWith("/api/v1/webhooks") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { name: string; channel: string; format: string };
+        const created = {
+          id: "whk_test",
+          url: "https://brain.example/api/v1/triggers/webhooks/whk_test",
+          secret: "one-time-webhook-secret",
+          name: body.name,
+          channel: body.channel,
+          format: body.format,
+          status: "active",
+        };
+        const { id, name, channel, format, status } = created;
+        currentWebhooks = [{ id, name, channel, format, status }, ...currentWebhooks];
+        return mockJson(created);
+      }
+      if (url.includes("/api/v1/webhooks/") && init?.method === "DELETE") {
+        currentWebhooks = currentWebhooks.filter(row => row.id !== url.split("/").at(-1));
+        return Promise.resolve({ ok: true, status: 204 } as Response);
+      }
+      if (url.endsWith("/api/v1/webhooks")) return mockJson(currentWebhooks);
       if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/api/v1/operations?")) return mockJson({
@@ -592,6 +614,51 @@ describe("App", () => {
     const [, syncInit] = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/api/v1/sync-jobs") && init?.method === "POST")!;
     expect(JSON.parse(String(syncInit?.body))).toEqual({ connection_id: "con_g", service: "calendar" });
     go.mockRestore();
+  });
+  it("toggles instant updates for a Google sync job", async () => {
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Sync Google.", auth_type: "oauth2",
+      enabled: true, can_ingest: false, can_sync: true, oauth_ready: true, gmail_push_ready: true,
+      services: [{ id: "calendar", name: "Calendar", scopes: [], enabled: true }],
+      tools: [],
+    };
+    const connection = {
+      id: "con_calendar", plugin_id: "google", alias: "default", status: "active", scopes: [],
+      account_label: "owner@example.com", credential_state: "stored", expires_at: null,
+      created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z",
+    };
+    let pushActive = false;
+    const job = {
+      id: "syn_calendar", plugin_id: "google", service: "calendar", connection_id: connection.id,
+      status: "idle", sensitivity: "private", interval_minutes: 60, items_synced: 0,
+      last_run_at: null, next_run_at: null, last_error: "", created_at: "2026-12-20T00:00:00Z",
+    };
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/api/v1/plugins/google/connections")) return mockJson([connection]);
+      if (url.endsWith("/api/v1/sync-jobs/syn_calendar/push") && init?.method === "POST") {
+        pushActive = true;
+        return mockJson({ status: "active", expires_at: "2026-12-27T00:00:00Z" });
+      }
+      if (url.endsWith("/api/v1/sync-jobs")) {
+        return mockJson([pushActive ? { ...job, push: { status: "active", expires_at: "2026-12-27T00:00:00Z" } } : job]);
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    const user = userEvent.setup();
+    render(<App />);
+
+    const toggle = await screen.findByRole("checkbox", { name: "Instant updates for Calendar" });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/api/v1/sync-jobs/syn_calendar/push") && init?.method === "POST",
+    )).toBe(true));
+    expect(await screen.findByRole("checkbox", { name: "Instant updates for Calendar" })).toBeChecked();
   });
   it("runs a read tool from its schema-generated form and renders untrusted results", async () => {
     const user = userEvent.setup();
@@ -1259,6 +1326,51 @@ describe("App", () => {
     await user.selectOptions(screen.getByLabelText("Mode"), "off");
     await user.click(screen.getByRole("button", { name: "Save policy" }));
     expect(await screen.findByText("Saved policy for #sales")).toBeVisible();
+  });
+
+  it("creates a webhook and shows its secret only in the creation state", async () => {
+    window.history.replaceState(null, "", "#/console/proactivity");
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const safeWebhook = {
+      id: "whk_test", name: "Release updates", channel: "webhook:releases",
+      format: "github", status: "active", last_event_at: null, created_at: "2026-12-20T00:00:00Z",
+    };
+    let saved = false;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/webhooks") && init?.method === "POST") {
+        saved = true;
+        return mockJson({
+          ...safeWebhook,
+          url: "https://brain.example/api/v1/triggers/webhooks/whk_test",
+          secret: "one-time-secret",
+        });
+      }
+      if (url.endsWith("/api/v1/webhooks")) return mockJson(saved ? [safeWebhook] : []);
+      if (url.endsWith("/api/v1/proactivity")) return mockJson([]);
+      return original(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("No webhooks configured.");
+    await user.type(await screen.findByLabelText("Webhook name"), "Release updates");
+    await user.type(screen.getByLabelText("Channel suffix"), "releases");
+    await user.selectOptions(screen.getByLabelText("Format"), "github");
+    await user.click(screen.getByRole("button", { name: "Create webhook" }));
+
+    expect(await screen.findByText("one-time-secret")).toBeVisible();
+    expect(screen.getByText("You won’t see this secret again.")).toBeVisible();
+    expect(screen.getByText("webhook:releases · github · active")).toBeVisible();
+    const request = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/webhooks") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      name: "Release updates", channel: "webhook:releases", format: "github",
+    });
+    const copy = vi.spyOn(navigator.clipboard, "writeText");
+    await user.click(screen.getByRole("button", { name: "Copy secret" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith("one-time-secret"));
+    copy.mockRestore();
   });
 
   it("opens a source deep link and reports an unavailable record", async () => {
