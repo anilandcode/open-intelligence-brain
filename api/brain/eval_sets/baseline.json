@@ -1,0 +1,1204 @@
+{
+  "name": "baseline",
+  "version": 1,
+  "description": "A fictional company's approved knowledge and 154 questions about it. Keyword questions reuse the fact's wording, paraphrase questions do not, and unrelated and near-miss questions must abstain.",
+  "documents": [
+    {
+      "title": "Pricing and plans",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "price.annual": "Enterprise customers pay annually at 1200 dollars per seat.",
+        "price.starter": "The Starter plan costs 15 dollars per user each month.",
+        "price.discount": "Nonprofits receive a forty percent discount on every paid plan.",
+        "price.trial": "Every new workspace gets a fourteen day free trial without a credit card."
+      }
+    },
+    {
+      "title": "Billing and refunds",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "refund.window": "Customers can request a full refund within thirty days of purchase.",
+        "billing.invoice": "Invoices are issued on the first business day of each month.",
+        "billing.currency": "We bill European customers in euros and everyone else in US dollars.",
+        "billing.late": "Accounts with invoices unpaid after sixty days are suspended."
+      }
+    },
+    {
+      "title": "Customer support handbook",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "support.hours": "The support desk is staffed from eight in the morning to eight at night Dubai time.",
+        "support.sla": "Priority one incidents must receive a human response within fifteen minutes.",
+        "support.channel": "Enterprise customers get a shared Slack channel with the support team.",
+        "support.tool": "Support tickets are tracked in Zendesk and linked to the customer record."
+      }
+    },
+    {
+      "title": "Engineering practices",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "eng.review": "Every pull request needs approval from one engineer outside the author's team.",
+        "eng.deploy": "Production deploys happen on Tuesdays and Thursdays after the morning standup.",
+        "eng.freeze": "We freeze production changes during the last week of December.",
+        "eng.language": "Backend services are written in Python and the console is written in TypeScript.",
+        "eng.coverage": "New backend code must keep test coverage above eighty percent."
+      }
+    },
+    {
+      "title": "Infrastructure notes",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "infra.cloud": "The production database runs on PostgreSQL in the Frankfurt region.",
+        "infra.backup": "Database backups run nightly and are kept for thirty five days.",
+        "infra.restore": "We rehearse a full database restore on the first Monday of every quarter.",
+        "infra.cdn": "Static assets are served through Cloudflare to reduce page load time."
+      }
+    },
+    {
+      "title": "Security policy",
+      "kind": "note",
+      "sensitivity": "private",
+      "facts": {
+        "sec.mfa": "Every employee must use a hardware security key for single sign-on.",
+        "sec.laptop": "Company laptops must have full disk encryption enabled before first use.",
+        "sec.access_review": "Access to production systems is reviewed by the security lead every ninety days.",
+        "sec.pentest": "An external firm runs a penetration test against the platform each spring."
+      }
+    },
+    {
+      "title": "People handbook",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "hr.leave": "Employees receive twenty five days of paid annual leave.",
+        "hr.remote": "Staff may work remotely for up to three days each week.",
+        "hr.parental": "Parents receive sixteen weeks of fully paid parental leave.",
+        "hr.learning": "Each employee has a learning budget of 1000 dollars per year.",
+        "hr.review": "Performance reviews take place twice a year, in June and December."
+      }
+    },
+    {
+      "title": "Hiring decisions",
+      "kind": "note",
+      "sensitivity": "private",
+      "facts": {
+        "hire.designer": "We decided to hire a second product designer before the end of the year.",
+        "hire.loop": "Engineering candidates complete a paid take-home exercise instead of a whiteboard interview.",
+        "hire.referral": "Employees earn a 2000 dollar bonus for each successful referral."
+      }
+    },
+    {
+      "title": "Owners and leads",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "own.billing": "Dana Lee owns the enterprise billing migration and reports progress weekly.",
+        "own.security": "Omar Haddad is the security lead and approves all vendor risk assessments.",
+        "own.mobile": "Priya Nair leads the mobile app team based in Bangalore.",
+        "own.ceo": "Sofia Mendes founded the company in 2019 and serves as chief executive."
+      }
+    },
+    {
+      "title": "Product decisions",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "prod.offline": "We chose to support offline mode in the mobile app because field teams lose signal.",
+        "prod.sso": "Single sign-on through SAML is only available on the Enterprise plan.",
+        "prod.api_limit": "The public API allows six hundred requests per minute for each workspace.",
+        "prod.export": "Customers can export all of their data as CSV files at any time.",
+        "prod.darkmode": "Dark mode shipped in the console after customers asked for it repeatedly."
+      }
+    },
+    {
+      "title": "Sales playbook",
+      "kind": "note",
+      "sensitivity": "private",
+      "facts": {
+        "sales.quota": "Account executives carry an annual quota of 900 thousand dollars.",
+        "sales.approval": "Discounts larger than twenty percent require approval from the head of sales.",
+        "sales.cycle": "The average enterprise sales cycle lasts about four months.",
+        "sales.region": "The Middle East sales team works out of the Dubai office."
+      }
+    },
+    {
+      "title": "Marketing calendar",
+      "kind": "note",
+      "sensitivity": "public",
+      "facts": {
+        "mkt.webinar": "We run a customer webinar on the last Wednesday of every month.",
+        "mkt.brand": "The brand colour is a deep teal and the logo must never be stretched.",
+        "mkt.newsletter": "The product newsletter goes to subscribers every second Friday."
+      }
+    },
+    {
+      "title": "Legal and compliance",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "legal.gdpr": "Customer data from the European Union is never stored outside the EU.",
+        "legal.retention": "Deleted customer data is purged from all systems within thirty days.",
+        "legal.dpa": "Every enterprise contract must include a signed data processing agreement.",
+        "legal.soc2": "The company completed its SOC 2 Type II audit in March."
+      }
+    },
+    {
+      "title": "Finance and expenses",
+      "kind": "note",
+      "sensitivity": "private",
+      "facts": {
+        "fin.expense": "Expenses above 500 dollars need written approval from a manager.",
+        "fin.travel": "Employees book economy class for flights shorter than six hours.",
+        "fin.reimburse": "Approved expenses are reimbursed with the next monthly payroll.",
+        "fin.runway": "The company has enough cash for twenty eight months of operations."
+      }
+    },
+    {
+      "title": "Tools we use",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "tool.chat": "Internal communication happens in Slack and email is reserved for external contacts.",
+        "tool.docs": "Design documents live in Notion under the Engineering space.",
+        "tool.crm": "The sales team uses HubSpot as the customer relationship system.",
+        "tool.analytics": "Product analytics are collected with PostHog hosted in the EU."
+      }
+    },
+    {
+      "title": "Lessons learned",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "lesson.migration": "We learned that database migrations must be rehearsed on a production copy first.",
+        "lesson.pricing": "We learned that annual prepayment reduced churn more than monthly discounts.",
+        "lesson.oncall": "The lesson from the March outage is that alerts need a named owner."
+      }
+    },
+    {
+      "title": "On-call and incidents",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "oncall.rotation": "Engineers join the on-call rotation for one week every two months.",
+        "oncall.pay": "On-call engineers receive an extra 300 dollars for each week on call.",
+        "incident.postmortem": "Every priority one incident gets a written postmortem within five working days."
+      }
+    },
+    {
+      "title": "Offices",
+      "kind": "note",
+      "sensitivity": "public",
+      "facts": {
+        "office.locations": "The company has offices in Dubai, Lisbon and Bangalore.",
+        "office.hours": "The Lisbon office is open from seven in the morning until ten at night.",
+        "office.visitors": "Visitors must sign in at reception and wear a guest badge."
+      }
+    },
+    {
+      "title": "Customer metrics",
+      "kind": "note",
+      "sensitivity": "private",
+      "facts": {
+        "cust.largest": "Our largest customer is Meridian Freight with 4000 seats.",
+        "cust.churn": "Monthly logo churn stayed below one percent throughout last year.",
+        "cust.nps": "The latest customer satisfaction survey returned a net promoter score of 52."
+      }
+    },
+    {
+      "title": "Roadmap",
+      "kind": "note",
+      "sensitivity": "internal",
+      "facts": {
+        "road.ai": "The roadmap plans an AI meeting summary feature for the second quarter.",
+        "road.android": "The Android tablet app is planned to launch next year.",
+        "road.integrations": "We plan to build a Salesforce integration after the HubSpot sync is stable."
+      }
+    }
+  ],
+  "questions": [
+    {
+      "question": "How much do enterprise customers pay per seat?",
+      "expect": [
+        "price.annual"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How much does the Starter plan cost?",
+      "expect": [
+        "price.starter"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What discount do nonprofits get?",
+      "expect": [
+        "price.discount"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How long is the free trial?",
+      "expect": [
+        "price.trial"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the refund window?",
+      "expect": [
+        "refund.window"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When are invoices issued?",
+      "expect": [
+        "billing.invoice"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which currency do we bill European customers in?",
+      "expect": [
+        "billing.currency"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When are accounts with unpaid invoices suspended?",
+      "expect": [
+        "billing.late"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What hours is the support desk staffed?",
+      "expect": [
+        "support.hours"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How fast must priority one incidents get a human response?",
+      "expect": [
+        "support.sla"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Do enterprise customers get a shared Slack channel?",
+      "expect": [
+        "support.channel"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Where are support tickets tracked?",
+      "expect": [
+        "support.tool"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who needs to approve a pull request?",
+      "expect": [
+        "eng.review"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which days do production deploys happen?",
+      "expect": [
+        "eng.deploy"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When do we freeze production changes?",
+      "expect": [
+        "eng.freeze"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What language are backend services written in?",
+      "expect": [
+        "eng.language"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What test coverage must new backend code keep?",
+      "expect": [
+        "eng.coverage"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which region does the production database run in?",
+      "expect": [
+        "infra.cloud"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How long are database backups kept?",
+      "expect": [
+        "infra.backup"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When do we rehearse a database restore?",
+      "expect": [
+        "infra.restore"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How are static assets served?",
+      "expect": [
+        "infra.cdn"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What must employees use for single sign-on?",
+      "expect": [
+        "sec.mfa"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Must company laptops have disk encryption?",
+      "expect": [
+        "sec.laptop"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How often is access to production systems reviewed?",
+      "expect": [
+        "sec.access_review"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who runs the penetration test?",
+      "expect": [
+        "sec.pentest"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How many days of paid annual leave do employees get?",
+      "expect": [
+        "hr.leave"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How many days a week can staff work remotely?",
+      "expect": [
+        "hr.remote"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How long is paid parental leave?",
+      "expect": [
+        "hr.parental"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the learning budget per employee?",
+      "expect": [
+        "hr.learning"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When do performance reviews take place?",
+      "expect": [
+        "hr.review"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Are we hiring a second product designer?",
+      "expect": [
+        "hire.designer"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Do engineering candidates do a whiteboard interview?",
+      "expect": [
+        "hire.loop"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the referral bonus?",
+      "expect": [
+        "hire.referral"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who owns the enterprise billing migration?",
+      "expect": [
+        "own.billing"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who is the security lead?",
+      "expect": [
+        "own.security"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who leads the mobile app team?",
+      "expect": [
+        "own.mobile"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When was the company founded?",
+      "expect": [
+        "own.ceo"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Why does the mobile app support offline mode?",
+      "expect": [
+        "prod.offline"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which plan includes SAML single sign-on?",
+      "expect": [
+        "prod.sso"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the public API rate limit?",
+      "expect": [
+        "prod.api_limit"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Can customers export their data as CSV files?",
+      "expect": [
+        "prod.export"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Why did dark mode ship in the console?",
+      "expect": [
+        "prod.darkmode"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the annual quota for account executives?",
+      "expect": [
+        "sales.quota"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who approves discounts larger than twenty percent?",
+      "expect": [
+        "sales.approval"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How long is the average enterprise sales cycle?",
+      "expect": [
+        "sales.cycle"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Where does the Middle East sales team work?",
+      "expect": [
+        "sales.region"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When is the customer webinar?",
+      "expect": [
+        "mkt.webinar"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What is the brand colour?",
+      "expect": [
+        "mkt.brand"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How often does the product newsletter go out?",
+      "expect": [
+        "mkt.newsletter"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Is European Union customer data stored outside the EU?",
+      "expect": [
+        "legal.gdpr"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How quickly is deleted customer data purged?",
+      "expect": [
+        "legal.retention"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Does every enterprise contract need a data processing agreement?",
+      "expect": [
+        "legal.dpa"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When did the company complete its SOC 2 audit?",
+      "expect": [
+        "legal.soc2"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which expenses need approval from a manager?",
+      "expect": [
+        "fin.expense"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What class do employees book for short flights?",
+      "expect": [
+        "fin.travel"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When are approved expenses reimbursed?",
+      "expect": [
+        "fin.reimburse"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How many months of operations does the company have cash for?",
+      "expect": [
+        "fin.runway"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Where do design documents live?",
+      "expect": [
+        "tool.docs"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Which customer relationship system does the sales team use?",
+      "expect": [
+        "tool.crm"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What tool collects product analytics?",
+      "expect": [
+        "tool.analytics"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What did we learn about database migrations?",
+      "expect": [
+        "lesson.migration"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How often do engineers join the on-call rotation?",
+      "expect": [
+        "oncall.rotation"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "How much extra do on-call engineers receive?",
+      "expect": [
+        "oncall.pay"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When is a postmortem due after a priority one incident?",
+      "expect": [
+        "incident.postmortem"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Where does the company have offices?",
+      "expect": [
+        "office.locations"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What are the Lisbon office hours?",
+      "expect": [
+        "office.hours"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "Who is our largest customer?",
+      "expect": [
+        "cust.largest"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What net promoter score did the latest survey return?",
+      "expect": [
+        "cust.nps"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When is the AI meeting summary feature planned?",
+      "expect": [
+        "road.ai"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "When will the Android tablet app launch?",
+      "expect": [
+        "road.android"
+      ],
+      "kind": "keyword"
+    },
+    {
+      "question": "What does a seat cost for big companies on a yearly contract?",
+      "expect": [
+        "price.annual"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Can a charity get cheaper pricing?",
+      "expect": [
+        "price.discount"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Do I need a credit card to try the product?",
+      "expect": [
+        "price.trial"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "If a customer changes their mind, how long do they have to get their money back?",
+      "expect": [
+        "refund.window"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "What happens if a client never pays their bill?",
+      "expect": [
+        "billing.late"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "When can a customer reach a person for help?",
+      "expect": [
+        "support.hours"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How quickly do we answer a critical outage?",
+      "expect": [
+        "support.sla"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Can an engineer merge their own code without a review from another team?",
+      "expect": [
+        "eng.review"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Which weekdays do we ship releases to customers?",
+      "expect": [
+        "eng.deploy"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Is there a change freeze around the holidays?",
+      "expect": [
+        "eng.freeze"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Where is customer data hosted geographically?",
+      "expect": [
+        "infra.cloud",
+        "legal.gdpr"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How long do we keep copies of the database?",
+      "expect": [
+        "infra.backup"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Is two-factor authentication required for staff?",
+      "expect": [
+        "sec.mfa"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How much vacation do people get?",
+      "expect": [
+        "hr.leave"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Can I work from home?",
+      "expect": [
+        "hr.remote"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How much time off do new mothers and fathers get?",
+      "expect": [
+        "hr.parental"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Is there money for courses and conferences?",
+      "expect": [
+        "hr.learning"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Do we pay people for recommending candidates?",
+      "expect": [
+        "hire.referral"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Who runs the company?",
+      "expect": [
+        "own.ceo"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Will the phone app work without internet?",
+      "expect": [
+        "prod.offline"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How many calls can a workspace make to our API?",
+      "expect": [
+        "prod.api_limit"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Can a client download everything they stored with us?",
+      "expect": [
+        "prod.export"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Who signs off on big price reductions for a deal?",
+      "expect": [
+        "sales.approval"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How long does it usually take to close a large deal?",
+      "expect": [
+        "sales.cycle"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Do we keep EU personal data inside Europe?",
+      "expect": [
+        "legal.gdpr"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Who needs to sign off before I spend a lot on a purchase?",
+      "expect": [
+        "fin.expense"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Can I fly business class on a four hour flight to Lisbon?",
+      "expect": [
+        "fin.travel"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How long can the company survive on its current cash?",
+      "expect": [
+        "fin.runway"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "What chat tool do employees use to talk to each other?",
+      "expect": [
+        "tool.chat"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "What did the team learn from the March outage?",
+      "expect": [
+        "lesson.oncall"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "What do we do after a major incident?",
+      "expect": [
+        "incident.postmortem"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "How happy are our customers?",
+      "expect": [
+        "cust.nps"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Are customers leaving us?",
+      "expect": [
+        "cust.churn"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "Does charging for a whole year up front keep customers around?",
+      "expect": [
+        "lesson.pricing"
+      ],
+      "kind": "paraphrase"
+    },
+    {
+      "question": "What is the capital of Australia?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How do I bake sourdough bread?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "Who won the football world cup in 2014?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the boiling point of water at high altitude?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is our policy on bringing dogs to the office?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the wifi password for the guest network?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How many parking spaces does the building have?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What stock ticker does the company trade under?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "Who designed the company mascot?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the recipe for the team lunch curry?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the dress code for client meetings?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How many employees does the company have?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What was the company's revenue last quarter?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What gift do we send clients at the new year?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "Which charity does the company sponsor?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the maximum file upload size?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How do I reset my voicemail PIN?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the company's carbon emissions target?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "Which board members joined this year?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What is the interest rate on the company loan?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How tall is the Burj Khalifa?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "Who translates the website into Arabic?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What music plays in the lobby?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "When is the annual company picnic?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "What antivirus software runs on the servers?",
+      "abstain": true,
+      "kind": "unrelated"
+    },
+    {
+      "question": "How much does the Professional plan cost?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How much do enterprise customers pay for onboarding services?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What are the support desk hours on public holidays?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Which region hosts the staging database?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How long are application logs kept?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Who leads the Lisbon engineering team?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How many days of sick leave do employees get?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What bonus do account executives get for hitting quota?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "When is the annual customer conference?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Who owns the Salesforce integration?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What will the Android tablet app cost?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Which firm ran the SOC 2 audit?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What is the daily allowance for business travel meals?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How many seats does our second largest customer have?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What was the net promoter score two years ago?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Who owns the PostHog contract?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What is the storage limit on the Starter plan?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Which office has a gym?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How much does the penetration test cost?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What is the deadline for the enterprise billing migration?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How many designers are on the product team today?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What programming language do we use for machine learning research?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "Who administers the Zendesk account?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "What late fee do we charge on unpaid invoices?",
+      "abstain": true,
+      "kind": "near_miss"
+    },
+    {
+      "question": "How many referral bonuses were paid last year?",
+      "abstain": true,
+      "kind": "near_miss"
+    }
+  ]
+}
