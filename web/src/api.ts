@@ -488,6 +488,7 @@ export const KNOWN_SCOPES = [
   "skills:execute",
   "connectors:read",
   "connectors:manage",
+  "tools:run",
   "turns:read",
   "turns:execute",
   "admin",
@@ -610,6 +611,7 @@ export type SyncJob = {
 
 export type StagedAction = {
   id: string;
+  created_by_kind?: string;
   tool_name: string;
   plugin_id?: string;
   risk?: ToolRisk | "";
@@ -644,6 +646,17 @@ export type ToolCall = {
   error: string;
   duration_ms: number;
   created_at: string;
+};
+
+export type ToolGrant = {
+  id: string;
+  credential_id: string;
+  credential_name: string;
+  connection_id: string;
+  connection_alias: string;
+  tool_name: string;
+  created_at: string;
+  revoked_at: string | null;
 };
 
 export type McpConnection = {
@@ -873,6 +886,14 @@ export const api = {
       body: JSON.stringify(body),
     }),
   toolCalls: () => request<ToolCall[]>("/api/v1/tool-calls"),
+  toolGrants: () => request<ToolGrant[]>("/api/v1/tool-grants"),
+  createToolGrant: (credentialId: string, connectionId: string, tools: string[]) =>
+    request<ToolGrant[]>("/api/v1/tool-grants", {
+      method: "POST",
+      body: JSON.stringify({ credential_id: credentialId, connection_id: connectionId, tools }),
+    }),
+  revokeToolGrant: (grantId: string) =>
+    request<void>(`/api/v1/tool-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
   savePluginConnection: (pluginId: string, payload: { alias: string; access_token: string; account_label?: string }) =>
     request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
   revokePluginConnection: (pluginId: string, connectionId: string) =>

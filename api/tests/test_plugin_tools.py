@@ -393,7 +393,7 @@ def _stage_write(
 
 def test_connection_owner_must_approve_staged_google_writes(client, google_ready, monkeypatch):
     member_connection = _connect(client, monkeypatch, "gmail-drafts", headers=MEMBER)
-    action = _stage_write(client, member_connection)
+    action = _stage_write(client, member_connection, headers=MEMBER)
     response = client.post(
         f"/api/v1/staged-actions/{action['id']}/approve",
         headers=OWNER,
@@ -417,7 +417,7 @@ def test_member_cannot_approve_external_send_and_owner_executes_once(
         connection,
         tool="GOOGLE_GMAIL_SEND_EMAIL",
         payload=payload,
-        headers=MEMBER,
+        headers=OWNER,
     )
     seen = []
 

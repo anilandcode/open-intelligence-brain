@@ -28,14 +28,21 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .access import ReadScope, WorkspaceAccess, actor_ref, require_scope, resolve_request_access
+from .access import (
+    ReadScope,
+    WorkspaceAccess,
+    actor_ref,
+    audit_access,
+    require_scope,
+    resolve_request_access,
+)
 from .config import get_settings
 from .database import get_db
-from .models import new_id
+from .models import ApiCredential, new_id
 from .plugins import oauth, vault
 from .plugins import tools as tool_runtime
 from .plugins.manifest import PluginManifest
-from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob, ToolCall
+from .plugins.models import Plugin, PluginConnection, SyncedItem, SyncJob, ToolCall, ToolGrant
 from .plugins.registry import enabled_services, get_manifest, load_manifests, plugin_row, set_state
 from .plugins.runtime import connection_owner, oauth_client, owned_connection
 from .plugins_schemas import (
@@ -50,6 +57,10 @@ from .plugins_schemas import (
     SyncJobCreate,
     SyncJobRead,
     ToolCallRead,
+    ToolCatalogRead,
+    ToolDetailRead,
+    ToolGrantCreate,
+    ToolGrantRead,
     ToolRun,
     ToolRunResult,
 )
@@ -105,6 +116,126 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
     )
 
 
+@router.get("/tools", response_model=list[ToolCatalogRead])
+def find_tools(
+    query: str = Query(default="", max_length=200),
+    plugin: str = Query(default="", max_length=40),
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> list[ToolCatalogRead]:
+    require_scope(access, "tools:run")
+    return [
+        ToolCatalogRead.model_validate(item)
+        for item in tool_runtime.list_available_tools(db, access, query=query, plugin=plugin)
+    ]
+
+
+@router.get("/tools/{tool_name}", response_model=ToolDetailRead)
+def get_tool(
+    tool_name: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> ToolDetailRead:
+    require_scope(access, "tools:run")
+    return ToolDetailRead.model_validate(tool_runtime.available_tool_schema(db, access, tool_name))
+
+
+def _tool_grant_read(grant: ToolGrant, credential: ApiCredential, connection: PluginConnection):
+    return ToolGrantRead(
+        id=grant.id,
+        credential_id=credential.id,
+        credential_name=credential.name,
+        connection_id=connection.id,
+        connection_alias=connection.alias,
+        tool_name=grant.tool_name,
+        created_at=grant.created_at,
+        revoked_at=grant.revoked_at,
+    )
+
+
+@router.get("/tool-grants", response_model=list[ToolGrantRead])
+def list_tool_grants(
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> list[ToolGrantRead]:
+    rows = db.execute(
+        select(ToolGrant, ApiCredential, PluginConnection)
+        .join(ApiCredential, ApiCredential.id == ToolGrant.credential_id)
+        .join(PluginConnection, PluginConnection.id == ToolGrant.connection_id)
+        .where(
+            ToolGrant.workspace_id == access.workspace_id,
+            PluginConnection.workspace_id == access.workspace_id,
+            PluginConnection.user_id == tool_runtime.connection_owner(access),
+        )
+        .order_by(ToolGrant.created_at.desc(), ToolGrant.tool_name)
+    ).all()
+    return [
+        _tool_grant_read(grant, credential, connection) for grant, credential, connection in rows
+    ]
+
+
+@router.post("/tool-grants", response_model=list[ToolGrantRead], status_code=201)
+def grant_tools(
+    body: ToolGrantCreate,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> list[ToolGrantRead]:
+    connection, credential, grants = tool_runtime.create_tool_grants(
+        db, access, body.credential_id, body.connection_id, body.tools
+    )
+    audit_access(
+        db,
+        access,
+        "tool_grant.created",
+        f"{len(grants)} tools for {credential.name} on {connection.alias}",
+    )
+    db.commit()
+    return [_tool_grant_read(grant, credential, connection) for grant in grants]
+
+
+@router.delete("/tool-grants/{grant_id}", status_code=204)
+def revoke_tool_grant(
+    grant_id: str,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> Response:
+    if access.actor_kind != "user" or not access.actor_id:
+        raise HTTPException(403, "only_a_person_can_grant")
+    grant = db.scalar(
+        select(ToolGrant).where(
+            ToolGrant.id == grant_id,
+            ToolGrant.workspace_id == access.workspace_id,
+        )
+    )
+    connection = (
+        db.scalar(
+            select(PluginConnection).where(
+                PluginConnection.id == grant.connection_id,
+                PluginConnection.workspace_id == access.workspace_id,
+            )
+        )
+        if grant
+        else None
+    )
+    if (
+        grant is None
+        or connection is None
+        or connection.user_id != tool_runtime.connection_owner(access)
+    ):
+        raise HTTPException(404, "tool_grant_not_found")
+    if grant.revoked_at is None:
+        grant.revoked_at = datetime.now(UTC)
+        credential = db.get(ApiCredential, grant.credential_id)
+        audit_access(
+            db,
+            access,
+            "tool_grant.revoked",
+            f"{grant.tool_name} for {credential.name if credential else grant.credential_id} on {connection.alias}",
+        )
+        db.commit()
+    return Response(status_code=204)
+
+
 @router.post("/tools/{tool_name}/run", response_model=ToolRunResult)
 def run_tool(
     tool_name: str,
@@ -134,7 +265,7 @@ def list_tool_calls(
     scope = ReadScope.of(access)
     rows = db.scalars(
         scope.apply(select(ToolCall), ToolCall)
-        .where(ToolCall.user_id == tool_runtime.connection_owner(access))
+        .where(tool_runtime.visible_tool_call_filter(db, access))
         .order_by(ToolCall.created_at.desc())
         .limit(100)
     ).all()

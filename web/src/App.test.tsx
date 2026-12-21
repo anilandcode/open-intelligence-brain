@@ -91,11 +91,13 @@ const plugins = [
 
 describe("App", () => {
   let currentAgentTokens: AgentToken[];
+  let currentToolGrants: Array<Record<string, unknown>>;
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
     vi.stubGlobal("scrollTo", vi.fn());
     currentAgentTokens = [agentKey];
+    currentToolGrants = [];
     // The bundle carries no token of its own, so the page meets every visitor —
     // including this test — with the access gate. A presented token is what
     // gets the workspace to render at all.
@@ -123,6 +125,31 @@ describe("App", () => {
         );
         return Promise.resolve({ ok: true, status: 204 } as Response);
       }
+      if (url.endsWith("/api/v1/tool-grants") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as {
+          credential_id: string;
+          connection_id: string;
+          tools: string[];
+        };
+        const rows = body.tools.map((toolName, index) => ({
+          id: `tgr_${currentToolGrants.length + index + 1}`,
+          credential_id: body.credential_id,
+          credential_name: agentKey.name,
+          connection_id: body.connection_id,
+          connection_alias: "Work Gmail",
+          tool_name: toolName,
+          created_at: "2026-01-02T00:00:00Z",
+          revoked_at: null,
+        }));
+        currentToolGrants = [...currentToolGrants, ...rows];
+        return mockJson(rows);
+      }
+      if (url.includes("/api/v1/tool-grants/") && init?.method === "DELETE") {
+        const id = url.split("/").at(-1);
+        currentToolGrants = currentToolGrants.filter(grant => grant.id !== id);
+        return Promise.resolve({ ok: true, status: 204 } as Response);
+      }
+      if (url.endsWith("/api/v1/tool-grants")) return mockJson(currentToolGrants);
       if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/api/v1/operations?")) return mockJson({
@@ -317,6 +344,85 @@ describe("App", () => {
     ));
   });
 
+  it("grants tools to an agent key and revokes a tool grant", async () => {
+    currentAgentTokens = [{ ...agentKey, scopes: ["tools:run", "reviews:write"], expires_at: null }];
+    const googlePlugin = {
+      id: "google",
+      name: "Google",
+      version: "1.0.0",
+      description: "Google tools.",
+      auth_type: "oauth2",
+      enabled: true,
+      can_ingest: false,
+      services: [{ id: "gmail", name: "Gmail", scopes: [], enabled: true }],
+      tools: [
+        {
+          name: "GOOGLE_GMAIL_SEARCH",
+          description: "Search Gmail.",
+          risk: "read",
+          service: "gmail",
+          handler: "http.request",
+          input_schema: { type: "object" },
+          runnable: true,
+        },
+        {
+          name: "GOOGLE_GMAIL_SEND_EMAIL",
+          description: "Send Gmail.",
+          risk: "external-send",
+          service: "gmail",
+          handler: "http.request",
+          input_schema: { type: "object" },
+          runnable: false,
+        },
+      ],
+    };
+    const googleConnection = {
+      id: "con_google_1",
+      plugin_id: "google",
+      alias: "Work Gmail",
+      status: "active",
+      scopes: [],
+      account_label: "owner@example.com",
+      credential_state: "stored",
+      expires_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/api/v1/plugins/google/connections")) return mockJson([googleConnection]);
+      return original(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Recently approved");
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await screen.findByRole("heading", { name: "Tool access" });
+    expect(screen.getByText("can stage, you approve")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Provider connection"), "con_google_1");
+    await user.click(screen.getByRole("checkbox", { name: "Grant GOOGLE_GMAIL_SEARCH to Research agent" }));
+    await user.click(screen.getByRole("button", { name: "Save tool access for Research agent" }));
+
+    await waitFor(() => expect(currentToolGrants).toHaveLength(1));
+    const createRequest = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/tool-grants") && init?.method === "POST",
+    );
+    expect(createRequest).toBeDefined();
+    expect(JSON.parse(String(createRequest?.[1]?.body))).toEqual({
+      credential_id: agentKey.id,
+      connection_id: "con_google_1",
+      tools: ["GOOGLE_GMAIL_SEARCH"],
+    });
+
+    await user.click(screen.getByRole("button", { name: "Revoke tool grant GOOGLE_GMAIL_SEARCH" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/api/v1/tool-grants/tgr_1") && init?.method === "DELETE",
+    )).toBe(true));
+  });
+
   it("shows a new agent key once and clears it when the panel closes", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -328,6 +434,7 @@ describe("App", () => {
     await user.selectOptions(screen.getByLabelText("Privacy ceiling"), "public");
     await user.selectOptions(screen.getByLabelText("Expiry"), "720");
     await user.click(screen.getByRole("checkbox", { name: /Can add notes for review/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Can stage granted write tools/ }));
     await user.click(screen.getByRole("button", { name: "Create agent key" }));
 
     expect(await screen.findByText(createdAgentKey.principal)).toBeInTheDocument();
@@ -346,6 +453,8 @@ describe("App", () => {
     expect(body.max_sensitivity).toBe("public");
     expect(body.expires_in_hours).toBe(720);
     expect(body.scopes).toContain("sources:write");
+    expect(body.scopes).toContain("tools:run");
+    expect(body.scopes).toContain("reviews:write");
 
     await user.click(screen.getByRole("button", { name: "Close and clear key" }));
     expect(screen.queryByText(createdAgentKey.principal)).not.toBeInTheDocument();

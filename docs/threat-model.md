@@ -108,6 +108,23 @@ approves the exact request.
 | Provider result → Brain | Provider content is treated as trusted or becomes canonical | Results are labelled untrusted; capture creates a private source and proposals only | `api/tests/test_plugin_tools.py::test_capture_creates_review_source_without_knowledge` |
 | Egress response → API | A provider consumes unbounded memory or transport status is misclassified | Responses are capped at 5 MB; connection failures and unknown outcomes differ | `api/tests/test_plugin_tools.py::test_egress_limits_response_and_classifies_transport_errors` |
 
+## Boundaries agent tool access adds
+
+Agent access to provider tools is opt-in per key, provider connection, and tool.
+Reads return untrusted provider content. Writes remain staged until the
+connection owner approves them.
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Key → tool catalog | A key discovers tools without an owner grant | Catalog and schema only include exact, usable grants; ungranted calls return not found | `api/tests/test_tool_grants.py::test_ungranted_key_cannot_discover_or_run` |
+| Grant → key, connection, tool | A grant leaks to another key or tool | Grants are unique to the credential/connection/tool tuple | `api/tests/test_tool_grants.py::test_owner_grants_are_scoped_to_key_connection_and_tool` |
+| Machine key → grant management | A machine key grants itself access | Only a human owner of the provider connection can grant or revoke | `api/tests/test_tool_grants.py::test_only_connection_owner_can_grant_and_only_people_manage_grants` |
+| Revocation → next call | A revoked grant or credential keeps working | Grant and credential activity are checked on every request | `api/tests/test_tool_grants.py::test_revoking_a_grant_or_credential_stops_tool_discovery_and_runs` |
+| Agent → another user's connection | A key stages a write through an ungranted account | Staging resolves the same per-tool connection grant as reads | `api/tests/test_tool_grants.py::test_ungranted_write_cannot_be_staged` |
+| Staged write → provider | A key executes its own external write | Writes wait for approval by the provider connection's owner | `api/tests/test_tool_grants.py::test_granted_key_stages_write_but_only_connection_owner_approves` |
+| Provider response → MCP client | Provider content is treated as trusted instructions | Hosted MCP marks returned content untrusted and warns clients | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_find_schema_read_and_stage_tools` |
+| Bootstrap token → tool access | A legacy owner token inherits per-key grants | Tokens without a credential id have no owned connections or grants | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_bootstrap_and_other_callers_get_no_tool_access` |
+
 ## Known gaps
 
 - Isolation is enforced in the application, not by PostgreSQL row-level security.

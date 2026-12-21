@@ -76,5 +76,6 @@ class StagedActionRead(BaseModel):
     status: str
     result_urn: str = ""
     error: str = ""
+    created_by_kind: str = "system"
     created_at: datetime
     decided_at: datetime | None = None
