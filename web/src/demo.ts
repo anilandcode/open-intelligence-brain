@@ -204,6 +204,24 @@ export function createDemoClient(): BrainClient {
     }),
     verifyOAuthSession: async () => ({ connected_account_id: "sample-account-1", status: "ACTIVE" }),
     plugins: async () => demoPlugins,
+    mcpServers: async () => {
+      throw new Error("Sample data cannot manage live MCP servers.");
+    },
+    createMcpServer: async () => {
+      throw new Error("Sample data cannot manage live MCP servers.");
+    },
+    updateMcpServer: async () => {
+      throw new Error("Sample data cannot manage live MCP servers.");
+    },
+    deleteMcpServer: async () => {
+      throw new Error("Sample data cannot manage live MCP servers.");
+    },
+    refreshMcpServer: async () => {
+      throw new Error("Sample data cannot manage live MCP servers.");
+    },
+    updateMcpServerTool: async () => {
+      throw new Error("Sample data cannot manage live MCP tools.");
+    },
     updatePlugin: async (pluginId: string, change: { enabled?: boolean; services?: string[] }) => {
       const plugin = demoPlugins.find((row) => row.id === pluginId)!;
       return {

@@ -78,6 +78,7 @@ from .mcp_oauth import (  # noqa: F401 — register OAuth tables on Base.metadat
     McpOAuthPending,
     McpOAuthTokenRow,
 )
+from .mcp_plugins_api import router as mcp_plugins_router
 from .middleware import (
     AccessLogMiddleware,
     RateLimitMiddleware,
@@ -426,6 +427,7 @@ app.include_router(studio_router)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(plugins_router)
+app.include_router(mcp_plugins_router)
 app.include_router(triggers_router)
 app.include_router(mem0_router)
 

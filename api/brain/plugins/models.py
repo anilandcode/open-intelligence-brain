@@ -255,3 +255,52 @@ class OAuthState(Base):
     scopes: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class McpServer(Base):
+    """A workspace-owned remote MCP server and its server-side OAuth metadata."""
+
+    __tablename__ = "mcp_servers"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "slug", name="uq_mcp_server_workspace_slug"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    slug: Mapped[str] = mapped_column(String(31))
+    name: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(500))
+    host: Mapped[str] = mapped_column(String(253))
+    auth_type: Mapped[str] = mapped_column(String(16))
+    oauth_metadata: Mapped[str] = mapped_column(Text, default="{}")
+    client_id: Mapped[str] = mapped_column(String(500), default="")
+    declared_hosts: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    tools_refreshed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class McpServerTool(Base):
+    """A reviewed snapshot of one tool advertised by a remote MCP server."""
+
+    __tablename__ = "mcp_server_tools"
+    __table_args__ = (
+        UniqueConstraint("server_id", "remote_name", name="uq_mcp_tool_server_remote_name"),
+        UniqueConstraint("workspace_id", "name", name="uq_mcp_tool_workspace_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    server_id: Mapped[str] = mapped_column(ForeignKey("mcp_servers.id"), index=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    remote_name: Mapped[str] = mapped_column(String(256))
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(String(300))
+    input_schema: Mapped[str] = mapped_column(Text, default="{}")
+    annotations: Mapped[str] = mapped_column(Text, default="{}")
+    risk: Mapped[str] = mapped_column(String(20), default="write")
+    risk_source: Mapped[str] = mapped_column(String(16), default="default")
+    definition_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="pending_review")

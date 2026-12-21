@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolRunResult, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolRunResult, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2112,6 +2112,8 @@ const SYNC_LABELS: Record<string, string> = {
 export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [plugins, setPlugins] = useState<Plugin[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
+  const [canManageMcp, setCanManageMcp] = useState(false);
   const [connections, setConnections] = useState<Record<string, PluginConnection[]>>({});
   const [provider, setProvider] = useState("");
   const [connectionId, setConnectionId] = useState("");
@@ -2125,16 +2127,37 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [toolResults, setToolResults] = useState<Record<string, ToolRunResult>>({});
   const [captureResults, setCaptureResults] = useState<Record<string, boolean>>({});
   const [syncService, setSyncService] = useState("");
+  const [mcpName, setMcpName] = useState("");
+  const [mcpSlug, setMcpSlug] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpAuthType, setMcpAuthType] = useState<McpServer["auth_type"]>("token");
+  const [mcpTokens, setMcpTokens] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const rows = (await client.plugins()).filter((plugin) => plugin.can_ingest || plugin.can_sync);
+      const plugins = await client.plugins();
+      let servers: McpServer[] = [];
+      let canManage = false;
+      try {
+        const result = await client.mcpServers();
+        if (Array.isArray(result)) {
+          servers = result;
+          canManage = true;
+        }
+      } catch {
+        canManage = false;
+      }
+      const rows = plugins.filter((plugin) =>
+        plugin.can_ingest || plugin.can_sync || plugin.id.startsWith("mcp-"),
+      );
       const on = rows.filter(isSwitchedOn);
       const lists = await Promise.all(on.map((plugin) => client.pluginConnections(plugin.id)));
       setJobs(on.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       setPlugins(rows);
+      setMcpServers(servers);
+      setCanManageMcp(canManage);
       setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
       try {
         setToolCalls(await client.toolCalls());
@@ -2262,6 +2285,76 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     }, "The connection could not be started.");
   }
 
+  function createMcpServer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    return run(async () => {
+      await client.createMcpServer({
+        name: mcpName,
+        slug: mcpSlug,
+        url: mcpUrl,
+        auth_type: mcpAuthType,
+      });
+      setMcpName("");
+      setMcpSlug("");
+      setMcpUrl("");
+      onNotice("MCP server added. Refresh its tools, then review each definition before enabling it.");
+      await load();
+    }, "The MCP server could not be added.");
+  }
+
+  function saveMcpToken(server: McpServer) {
+    const accessToken = mcpTokens[server.id] ?? "";
+    if (!accessToken) return;
+    return run(async () => {
+      await client.savePluginConnection(server.plugin_id, {
+        alias: "default",
+        access_token: accessToken,
+        account_label: server.name,
+      });
+      setMcpTokens((previous) => ({ ...previous, [server.id]: "" }));
+      onNotice("Connection saved. The token is encrypted on the server and is never shown again.");
+      await load();
+    }, "The MCP server connection could not be saved.");
+  }
+
+  function connectMcpOAuth(server: McpServer) {
+    return run(async () => {
+      const { authorize_url } = await client.startPluginOAuth(server.plugin_id, "default");
+      oauthNavigation.go(authorize_url);
+    }, "The MCP server connection could not be started.");
+  }
+
+  function refreshMcpServer(server: McpServer) {
+    return run(async () => {
+      await client.refreshMcpServer(server.id);
+      onNotice("Tool definitions refreshed. New or changed tools require review.");
+      await load();
+    }, "MCP tools could not be refreshed.");
+  }
+
+  function updateMcpTool(server: McpServer, tool: McpServerTool, change: { status?: "enabled" | "disabled"; risk?: McpServerTool["risk"] }) {
+    return run(async () => {
+      await client.updateMcpServerTool(server.id, tool.id, change);
+      await load();
+    }, "The MCP tool could not be updated.");
+  }
+
+  function updateMcpServer(server: McpServer, status: McpServer["status"]) {
+    return run(async () => {
+      await client.updateMcpServer(server.id, status);
+      await load();
+    }, "The MCP server status could not be changed.");
+  }
+
+  function deleteMcpServer(server: McpServer) {
+    if (!window.confirm(`Delete ${server.name}? Its connections and grants will be revoked.`)) return;
+    return run(async () => {
+      await client.deleteMcpServer(server.id);
+      onNotice(`${server.name} deleted. Its connection and grants were revoked.`);
+      await load();
+    }, "The MCP server could not be deleted.");
+  }
+
   function startSync(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected || !chosenService) return;
@@ -2314,9 +2407,95 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
 
   return (
     <div className="ob-connections">
+      {canManageMcp ? (
+        <div className="panel-card">
+          <h2>MCP servers</h2>
+          <p>Import official remote MCP endpoints. Examples: GitHub https://api.githubcopilot.com/mcp/, Linear https://mcp.linear.app/mcp, and Notion https://mcp.notion.com/mcp — check the provider’s docs before connecting.</p>
+          <form className="ingest-form" onSubmit={createMcpServer}>
+            <div className="form-field">
+              <label htmlFor="mcp-server-name">Server name</label>
+              <input id="mcp-server-name" value={mcpName} onChange={(event) => setMcpName(event.target.value)} required maxLength={80} />
+            </div>
+            <div className="form-field">
+              <label htmlFor="mcp-server-slug">Slug</label>
+              <input id="mcp-server-slug" value={mcpSlug} onChange={(event) => setMcpSlug(event.target.value)} required minLength={2} maxLength={31} pattern="[a-z][a-z0-9-]{1,30}" />
+            </div>
+            <div className="form-field">
+              <label htmlFor="mcp-server-url">HTTPS MCP URL</label>
+              <input id="mcp-server-url" type="url" value={mcpUrl} onChange={(event) => setMcpUrl(event.target.value)} required maxLength={500} pattern="https://.+" placeholder="https://provider.example/mcp" />
+            </div>
+            <div className="form-field">
+              <label htmlFor="mcp-server-auth">Authentication</label>
+              <select id="mcp-server-auth" value={mcpAuthType} onChange={(event) => setMcpAuthType(event.target.value as McpServer["auth_type"])}>
+                <option value="token">Bearer token</option>
+                <option value="oauth">OAuth (PKCE)</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <button className="primary-button" disabled={busy}>Add MCP server</button>
+          </form>
+          {mcpAuthType === "oauth" ? <p>OAuth uses provider metadata and public PKCE registration. Providers without dynamic client registration need a manual-client-ID follow-up.</p> : null}
+          {mcpServers.length ? (
+            <ul className="connection-list">
+              {mcpServers.map((server) => {
+                const connection = (connections[server.plugin_id] ?? [])[0];
+                return (
+                  <li key={server.id} className="connection-row">
+                    <span className="connection-alias">{server.name}</span>
+                    <span className="connection-meta">{server.url}</span>
+                    <span className={`status-pill status-${server.status}`}>{server.status}</span>
+                    {server.status === "active" ? (
+                      <button className="text-button" disabled={busy} onClick={() => void updateMcpServer(server, "disabled")}>Disable server</button>
+                    ) : (
+                      <button className="text-button" disabled={busy} onClick={() => void updateMcpServer(server, "active")}>Enable server</button>
+                    )}
+                    {server.auth_type === "token" ? (
+                      <form className="ingest-form" onSubmit={(event) => { event.preventDefault(); void saveMcpToken(server); }}>
+                        <label htmlFor={`mcp-token-${server.id}`}>{connection ? "Replace bearer token" : "Bearer token"}</label>
+                        <input id={`mcp-token-${server.id}`} type="password" autoComplete="off" value={mcpTokens[server.id] ?? ""} onChange={(event) => setMcpTokens((previous) => ({ ...previous, [server.id]: event.target.value }))} required maxLength={8192} />
+                        <button className="primary-button" disabled={busy || !(mcpTokens[server.id] ?? "")}>{connection ? "Update connection" : "Connect"}</button>
+                      </form>
+                    ) : server.auth_type === "oauth" ? (
+                      <button className="primary-button" disabled={busy} onClick={() => void connectMcpOAuth(server)}>{connection ? "Reconnect with OAuth" : "Connect with OAuth"}</button>
+                    ) : (
+                      <span className="connection-meta">No authentication required; an empty connection was created.</span>
+                    )}
+                    <button className="text-button" disabled={busy || server.status !== "active" || !connection} onClick={() => void refreshMcpServer(server)}>Refresh tools</button>
+                    <ul className="connection-list">
+                      {server.tools.map((tool) => (
+                        <li key={tool.id} className="connection-row">
+                          <span className="connection-alias">{tool.name}</span>
+                          <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
+                          <span className="connection-meta">
+                            {tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}
+                          </span>
+                          <label>
+                            Risk
+                            <select aria-label={`Risk for ${tool.name}`} value={tool.risk} disabled={busy} onChange={(event) => void updateMcpTool(server, tool, { risk: event.target.value as McpServerTool["risk"] })}>
+                              {(["read", "write", "destructive", "external-send"] as const).map((risk) => <option key={risk} value={risk}>{RISK_LABELS[risk]}</option>)}
+                            </select>
+                          </label>
+                          {tool.status === "enabled" ? (
+                            <button className="text-button" disabled={busy} onClick={() => void updateMcpTool(server, tool, { status: "disabled" })}>Disable {tool.name}</button>
+                          ) : (
+                            <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void updateMcpTool(server, tool, { status: "enabled" })}>
+                              {tool.status === "changed" ? `Enable reviewed ${tool.name}` : `Enable ${tool.name}`}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <button className="text-button" disabled={busy} onClick={() => void deleteMcpServer(server)}>Delete server</button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <p>No remote MCP servers imported.</p>}
+        </div>
+      ) : null}
       <div className="panel-card">
         <h2>Content plugins</h2>
-        <p>Every plugin is off until an owner or admin switches on a service. Fetched documents go to the review queue, never straight into the Brain.</p>
+        <p>Static content plugin services are off until an owner or admin switches them on. Imported MCP tools remain unavailable until reviewed and enabled. Fetched documents go to the review queue, never straight into the Brain.</p>
         {failed ? <EmptyState icon={<TriangleAlert />} title="Plugins unavailable">The plugin list did not load. Nothing was changed.</EmptyState> : (
           <ul className="connection-list">
             {plugins.map((plugin) => (
@@ -2334,6 +2513,9 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                         <input type="checkbox" checked={service.enabled} disabled={busy} onChange={(event) => void toggle(plugin, service.id, event.target.checked)} />
                         {` ${plugin.name}: ${service.name}`}
                       </label>
+                      {plugin.id === "google" && service.id === "proxy" ? (
+                        <p className="connection-meta">Lets agents call any Google API path your connection’s scopes allow; writes still need approval.</p>
+                      ) : null}
                       {service.enabled && tools.map((tool) => {
                         const schema = tool.input_schema;
                         const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
@@ -2443,7 +2625,9 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                 ))}
               </ul>
             ) : null}
-            {current.auth_type === "oauth2" ? (
+            {current.auth_type === "none" ? (
+              <p>No authentication is required for this connection.</p>
+            ) : current.auth_type === "oauth2" ? (
               current.oauth_ready ? (
                 <div className="ingest-form">
                   <p>{`${current.name} asks for access to the services switched on above. Read and write services are separate switches.`}</p>
@@ -2520,7 +2704,7 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
         </div>
       ) : null}
 
-      <div className="panel-card">
+      {current?.id.startsWith("mcp-") ? null : <div className="panel-card">
         <h2>Ingest from a provider</h2>
         <p>Fetch one document through a saved connection, or with a one-time token that is used for this read only, and bring it into the review queue.</p>
         <form onSubmit={ingest} className="ingest-form">
@@ -2544,7 +2728,7 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
           {current && !current.can_ingest ? <p>{`${current.name} syncs on a schedule instead of one document at a time.`}</p> : null}
           <button className="primary-button" disabled={busy || !current || !current.can_ingest || (!selected && !oneTimeToken)}>{busy ? "Working…" : "Fetch & ingest for review"}</button>
         </form>
-      </div>
+      </div>}
 
       <div className="panel-card">
         <h2>Last tool calls</h2>

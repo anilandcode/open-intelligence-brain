@@ -29,6 +29,7 @@ from brain.models import (
     WorkspaceMember,
     new_id,
 )
+from brain.plugins import mcp_client
 from brain.plugins.egress import EgressResponse
 from brain.plugins.models import PluginConnection, ToolCall
 from brain.plugins.vault import TokenBundle, store
@@ -292,6 +293,85 @@ def hosted_tool_access(client, monkeypatch):
 
 
 class TestHostedMcpProviderTools:
+    def test_dynamic_mcp_tools_are_found_schematized_and_run(
+        self, client, hosted_tool_access, monkeypatch
+    ):
+        monkeypatch.setattr("brain.plugins.egress._resolve", lambda _host: ("93.184.216.34",))
+        imported = client.post(
+            "/api/v1/mcp-servers",
+            headers=hosted_tool_access["owner_headers"],
+            json={
+                "name": "Acme",
+                "slug": "acme",
+                "url": "https://mcp.example.test/mcp",
+                "auth_type": "none",
+            },
+        )
+        assert imported.status_code == 201, imported.text
+        server_id = imported.json()["id"]
+        monkeypatch.setattr(
+            mcp_client,
+            "list_tools",
+            lambda *_args, **_kwargs: [
+                {
+                    "name": "search",
+                    "description": "Search Acme.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                    "annotations": {"readOnlyHint": True},
+                }
+            ],
+        )
+        refreshed = client.post(
+            f"/api/v1/mcp-servers/{server_id}/refresh",
+            headers=hosted_tool_access["owner_headers"],
+        )
+        tool = refreshed.json()["tools"][0]
+        enabled = client.patch(
+            f"/api/v1/mcp-servers/{server_id}/tools/{tool['id']}",
+            headers=hosted_tool_access["owner_headers"],
+            json={"status": "enabled"},
+        )
+        assert enabled.status_code == 200, enabled.text
+        connection = client.get(
+            "/api/v1/plugins/mcp-acme/connections",
+            headers=hosted_tool_access["owner_headers"],
+        ).json()[0]
+        granted = client.post(
+            "/api/v1/tool-grants",
+            headers=hosted_tool_access["owner_headers"],
+            json={
+                "credential_id": hosted_tool_access["credential_id"],
+                "connection_id": connection["id"],
+                "tools": ["MCP_ACME_SEARCH"],
+            },
+        )
+        assert granted.status_code == 201, granted.text
+        found = _hosted_tool("find_tools", query="", plugin="mcp-acme")
+        assert [tool["name"] for tool in found] == ["MCP_ACME_SEARCH"]
+        schema = _hosted_tool("get_tool_schema", tool_name="MCP_ACME_SEARCH")
+        assert schema["input_schema"]["required"] == ["query"]
+        monkeypatch.setattr(
+            mcp_client,
+            "call_tool",
+            lambda *_args, **_kwargs: {
+                "content": [{"type": "text", "text": "provider result"}],
+                "isError": False,
+            },
+        )
+        result = _hosted_tool(
+            "run_tool",
+            tool_name="MCP_ACME_SEARCH",
+            connection_id=connection["id"],
+            arguments={"query": "planning"},
+        )
+        assert result["untrusted"] is True
+        assert result["data"]["content"][0]["text"] == "provider result"
+
     def test_find_schema_read_and_stage_tools(self, client, hosted_tool_access, monkeypatch):
         calls = []
 

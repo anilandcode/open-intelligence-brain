@@ -284,7 +284,7 @@ def stage_action(
     resolved = _resolve_or_refuse(db, access.workspace_id, body.tool_name)
     if resolved.spec.risk == "read":
         raise HTTPException(400, "read_tools_are_not_staged")
-    if resolved.spec.handler == "http.request":
+    if resolved.spec.handler in {"http.request", "mcp.call_tool", "http.proxy"}:
         row = tool_runtime.stage_http_action(
             db,
             access,
@@ -337,10 +337,17 @@ def approve_action(
         raise HTTPException(409, "already_decided")
     # The registry decides, not the row: a plugin switched off since staging,
     # or a tool whose risk class changed, is checked again at approval.
-    resolved = _resolve_or_refuse(db, access.workspace_id, row.tool_name)
+    try:
+        resolved = resolve_tool(db, access.workspace_id, row.tool_name)
+    except ToolUnavailable as exc:
+        if row.plugin_id.startswith("mcp-"):
+            raise HTTPException(409, "tool_changed_since_staging") from None
+        if exc.code == "tool_not_registered":
+            raise HTTPException(400, "tool_not_staged") from None
+        raise HTTPException(409, exc.code) from None
     payload = json.loads(row.payload_json or "{}")
     staged_digest = payload_digest(payload)
-    if resolved.spec.handler == "http.request":
+    if resolved.spec.handler in {"http.request", "mcp.call_tool", "http.proxy"}:
         if resolved.spec.risk == "read":
             raise HTTPException(409, "tool_not_staged")
         if body is not None and body.payload_sha256 and body.payload_sha256 != staged_digest:
@@ -366,15 +373,28 @@ def approve_action(
         if not tool_runtime.granted_scopes(connection, resolved.spec, resolved.manifest):
             raise HTTPException(409, "scope_not_granted")
         try:
-            rendered = tool_runtime.render(resolved.spec, payload)
+            approval_args, rendered_digest = tool_runtime.approval_values(
+                resolved.spec, resolved.manifest, payload
+            )
+        except tool_runtime.ToolDefinitionChanged:
+            raise HTTPException(409, "tool_changed_since_staging") from None
         except tool_runtime.ToolArgumentError:
             raise HTTPException(409, "tool_changed") from None
-        if tool_runtime.request_digest(rendered) != row.request_sha256:
-            raise HTTPException(409, "tool_changed")
-        try:
-            token = vault.access_token(db, connection, refresher=oauth_refresher(resolved.manifest))
-        except vault.CredentialUnavailable as exc:
-            raise HTTPException(409, str(exc)) from None
+        if rendered_digest != row.request_sha256:
+            error = (
+                "tool_changed_since_staging"
+                if resolved.spec.handler == "mcp.call_tool"
+                else "tool_changed"
+            )
+            raise HTTPException(409, error)
+        token = None
+        if resolved.manifest.mcp_auth_type != "none":
+            try:
+                token = vault.access_token(
+                    db, connection, refresher=oauth_refresher(resolved.manifest)
+                )
+            except vault.CredentialUnavailable as exc:
+                raise HTTPException(409, str(exc)) from None
 
         claimed = db.execute(
             update(StagedAction)
@@ -389,18 +409,41 @@ def approve_action(
         call_error = ""
         http_status = None
         try:
-            response = tool_runtime._send(rendered, token, resolved.manifest.hosts)
-            http_status = response.status_code
-            if not 200 <= response.status_code < 300:
+            if resolved.spec.handler == "http.request":
+                rendered = tool_runtime.render(resolved.spec, approval_args)
+                response = tool_runtime._send(rendered, token or "", resolved.manifest.hosts)
+                http_status = response.status_code
+                successful = 200 <= response.status_code < 300
+                if successful and isinstance(response.json_or_none, dict):
+                    result_id = response.json_or_none.get("id")
+                    row.result_urn = result_id if isinstance(result_id, str) else ""
+            elif resolved.spec.handler == "mcp.call_tool":
+                result = tool_runtime.mcp_client.call_tool(
+                    resolved.manifest.mcp_url,
+                    token=token,
+                    allowed_hosts=resolved.manifest.hosts,
+                    name=resolved.spec.remote_name,
+                    arguments=approval_args,
+                )
+                successful = not bool(result.get("isError"))
+                if not successful:
+                    call_status = "provider_error"
+                    call_error = "provider_error"
+            elif resolved.spec.handler == "http.proxy":
+                proxy = tool_runtime.proxy_request(resolved.spec, resolved.manifest, approval_args)
+                response = tool_runtime._proxy_send(proxy, token, resolved.manifest)
+                http_status = response.status_code
+                successful = 200 <= response.status_code < 300
+            else:
+                raise HTTPException(409, "tool_not_staged")
+            if not successful:
                 row.status = "FAILED"
-                call_status = "error"
-                call_error = f"provider_error:{response.status_code}"
+                if call_status == "ok":
+                    call_status = "error"
+                    call_error = f"provider_error:{http_status}"
                 row.error = call_error
             else:
-                provider_result = response.json_or_none
-                result_id = provider_result.get("id") if isinstance(provider_result, dict) else None
                 row.status = "EXECUTED"
-                row.result_urn = result_id if isinstance(result_id, str) else ""
         except egress.EgressFailed as exc:
             row.status = "FAILED"
             row.error = exc.code
@@ -417,6 +460,12 @@ def approve_action(
                 row.error = "outcome_unknown"
                 call_status = "unknown"
                 call_error = "outcome_unknown"
+        except tool_runtime.mcp_client.McpError as exc:
+            row.status = "FAILED"
+            call_status = "error" if exc.code == "unauthorized" else "provider_error"
+            call_error = exc.code
+            row.error = exc.code
+            http_status = exc.status_code
         kind, actor = actor_ref(access)
         row.decided_by_kind = kind
         row.decided_by_id = actor
@@ -430,7 +479,7 @@ def approve_action(
                 risk=resolved.spec.risk,
                 connection_id=connection.id,
                 staged_action_id=row.id,
-                args=payload,
+                args=approval_args,
                 status=call_status,
                 http_status=http_status,
                 error=call_error,

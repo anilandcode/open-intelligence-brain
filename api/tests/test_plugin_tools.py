@@ -32,6 +32,11 @@ ACCESS = "ya29.google-access-token-value"
 REFRESH = "1//google-refresh-token-value"
 
 
+@pytest.fixture(autouse=True)
+def public_egress_dns(monkeypatch):
+    monkeypatch.setattr(egress, "_resolve", lambda _host: ("93.184.216.34",))
+
+
 @pytest.fixture
 def google_ready(client, monkeypatch):
     settings = get_settings()

@@ -137,6 +137,7 @@ class TestManifest:
             "gmail-send",
             "calendar-events",
             "docs-create",
+            "proxy",
         }
         for service in read_services:
             scopes = services[service]

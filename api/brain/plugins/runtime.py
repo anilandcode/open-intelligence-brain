@@ -11,6 +11,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from ..access import WorkspaceAccess
 from ..config import get_settings
 from ..connectors import ConnectorError, FetchedDocument, get_connector
+from . import egress
 from .manifest import PluginManifest
 from .models import PluginConnection
 from .vault import CredentialUnavailable, Refresher, TokenBundle, access_token
@@ -69,33 +71,65 @@ def oauth_client(plugin_id: str) -> dict[str, str] | None:
     }
 
 
+def oauth_client_for(manifest: PluginManifest) -> dict[str, str] | None:
+    if manifest.mcp_url:
+        if manifest.mcp_auth_type != "oauth" or not manifest.mcp_client_id:
+            return None
+        return {"client_id": manifest.mcp_client_id}
+    return oauth_client(manifest.id)
+
+
 def oauth_refresher(manifest: PluginManifest) -> Refresher | None:
     """Exchange a refresh token at the manifest's token URL, server-side."""
     if manifest.auth.type != "oauth2":
         return None
-    client = oauth_client(manifest.id)
+    client = oauth_client_for(manifest)
     if client is None:
         return None
 
     def refresh(bundle: TokenBundle) -> TokenBundle:
-        try:
-            response = httpx.post(
-                manifest.auth.token_url,
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": bundle.refresh_token,
-                    **client,
-                },
-                timeout=REFRESH_TIMEOUT,
-            )
-        except httpx.HTTPError as exc:
-            raise CredentialUnavailable("refresh_failed") from exc
-        if response.status_code >= 400:
-            raise CredentialUnavailable("refresh_rejected")
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise CredentialUnavailable("refresh_rejected") from exc
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": bundle.refresh_token,
+            **client,
+        }
+        if manifest.mcp_url:
+            form["resource"] = str(manifest.mcp_oauth_metadata.get("resource") or manifest.mcp_url)
+            try:
+                raw = egress.send_raw(
+                    "POST",
+                    manifest.auth.token_url,
+                    token=None,
+                    allowed_hosts=manifest.hosts,
+                    headers={
+                        "Accept": "application/json",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                    content=urlencode(form).encode(),
+                )
+            except (egress.EgressFailed, egress.EgressUnknown, egress.EgressRefused) as exc:
+                raise CredentialUnavailable("refresh_failed") from exc
+            if raw.status_code >= 400:
+                raise CredentialUnavailable("refresh_rejected")
+            try:
+                data = json.loads(raw.body)
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise CredentialUnavailable("refresh_rejected") from exc
+        else:
+            try:
+                response = httpx.post(
+                    manifest.auth.token_url,
+                    data=form,
+                    timeout=REFRESH_TIMEOUT,
+                )
+            except httpx.HTTPError as exc:
+                raise CredentialUnavailable("refresh_failed") from exc
+            if response.status_code >= 400:
+                raise CredentialUnavailable("refresh_rejected")
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise CredentialUnavailable("refresh_rejected") from exc
         if not isinstance(data, dict) or not data.get("access_token"):
             raise CredentialUnavailable("refresh_rejected")
         expires_in = data.get("expires_in")

@@ -93,6 +93,7 @@ describe("App", () => {
   let currentAgentTokens: AgentToken[];
   let currentToolGrants: Array<Record<string, unknown>>;
   let currentWebhooks: Array<Record<string, unknown>>;
+  let currentMcpServers: Array<Record<string, unknown>>;
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
@@ -100,6 +101,7 @@ describe("App", () => {
     currentAgentTokens = [agentKey];
     currentToolGrants = [];
     currentWebhooks = [];
+    currentMcpServers = [];
     // The bundle carries no token of its own, so the page meets every visitor —
     // including this test — with the access gate. A presented token is what
     // gets the workspace to render at all.
@@ -172,6 +174,60 @@ describe("App", () => {
         return Promise.resolve({ ok: true, status: 204 } as Response);
       }
       if (url.endsWith("/api/v1/webhooks")) return mockJson(currentWebhooks);
+      if (url.endsWith("/api/v1/mcp-servers") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as {
+          name: string;
+          slug: string;
+          url: string;
+          auth_type: string;
+        };
+        const created = {
+          id: "mcs_test",
+          plugin_id: `mcp-${body.slug}`,
+          slug: body.slug,
+          name: body.name,
+          url: body.url,
+          host: new URL(body.url).hostname,
+          auth_type: body.auth_type,
+          status: "active",
+          created_at: "2026-01-02T00:00:00Z",
+          tools_refreshed_at: null,
+          tools: [],
+        };
+        currentMcpServers = [created, ...currentMcpServers];
+        return mockJson(created);
+      }
+      if (url.includes("/api/v1/mcp-servers/") && url.includes("/tools/") && init?.method === "PATCH") {
+        const [serverId, toolId] = url.split("/api/v1/mcp-servers/")[1].split("/tools/");
+        const change = JSON.parse(String(init.body)) as { status?: string; risk?: string };
+        currentMcpServers = currentMcpServers.map((server) => server.id === serverId
+          ? {
+            ...server,
+            tools: (server.tools as Array<Record<string, unknown>>).map((tool) => tool.id === toolId
+              ? { ...tool, ...change }
+              : tool),
+          }
+          : server);
+        const server = currentMcpServers.find((row) => row.id === serverId)!;
+        const updated = (server.tools as Array<Record<string, unknown>>).find((tool) => tool.id === toolId);
+        return mockJson(updated);
+      }
+      if (url.includes("/api/v1/mcp-servers/") && init?.method === "PATCH") {
+        const serverId = url.split("/api/v1/mcp-servers/")[1];
+        const change = JSON.parse(String(init.body)) as { status: string };
+        currentMcpServers = currentMcpServers.map((server) => server.id === serverId
+          ? { ...server, ...change }
+          : server);
+        return mockJson(currentMcpServers.find((server) => server.id === serverId));
+      }
+      if (url.includes("/api/v1/mcp-servers/") && init?.method === "DELETE") {
+        currentMcpServers = currentMcpServers.filter((server) => server.id !== url.split("/").at(-1));
+        return Promise.resolve({ ok: true, status: 204 } as Response);
+      }
+      if (url.includes("/api/v1/mcp-servers/") && init?.method === "POST") {
+        return mockJson(currentMcpServers[0]);
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson(currentMcpServers);
       if (url.includes("/api/v1/local/claim")) return mockJson({ token: "local-claim-owner-token" });
       if (url.includes("/overview")) return mockJson(overview);
       if (url.includes("/api/v1/operations?")) return mockJson({
@@ -550,6 +606,90 @@ describe("App", () => {
     expect(screen.getByText("No plugin switched on")).toBeInTheDocument();
     expect(screen.queryByLabelText("Provider access token")).toBeNull();
     expect(screen.getByRole("button", { name: "Fetch & ingest for review" })).toBeDisabled();
+  });
+  it("adds a remote MCP server from Connectors", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    await user.type(await screen.findByLabelText("Server name"), "GitHub");
+    await user.type(screen.getByLabelText("Slug"), "github");
+    await user.type(screen.getByLabelText("HTTPS MCP URL"), "https://api.githubcopilot.com/mcp/");
+    await user.click(screen.getByRole("button", { name: "Add MCP server" }));
+    await waitFor(() => expect(currentMcpServers).toHaveLength(1));
+    const [url, init] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/mcp-servers") && init?.method === "POST",
+    )!;
+    expect(url).toContain("/api/v1/mcp-servers");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: "GitHub",
+      slug: "github",
+      url: "https://api.githubcopilot.com/mcp/",
+      auth_type: "token",
+    });
+    expect(await screen.findByText("GitHub")).toBeInTheDocument();
+  });
+  it("enables a pending MCP tool only after review", async () => {
+    const user = userEvent.setup();
+    currentMcpServers = [{
+      id: "mcs_test",
+      plugin_id: "mcp-github",
+      slug: "github",
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      host: "api.githubcopilot.com",
+      auth_type: "none",
+      status: "active",
+      created_at: "2026-01-02T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [{
+        id: "mct_search",
+        remote_name: "search",
+        name: "MCP_GITHUB_SEARCH",
+        description: "Search GitHub.",
+        risk: "read",
+        risk_source: "annotation",
+        status: "pending_review",
+        definition_sha256: "a".repeat(64),
+      }],
+    }];
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Enable MCP_GITHUB_SEARCH" }));
+    await waitFor(() => expect(currentMcpServers[0].tools).toMatchObject([
+      expect.objectContaining({ status: "enabled" }),
+    ]));
+    const [, init] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes("/api/v1/mcp-servers/mcs_test/tools/mct_search") && init?.method === "PATCH",
+    )!;
+    expect(JSON.parse(String(init?.body))).toEqual({ status: "enabled" });
+  });
+  it("marks a changed MCP definition for review", async () => {
+    currentMcpServers = [{
+      id: "mcs_test",
+      plugin_id: "mcp-github",
+      slug: "github",
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      host: "api.githubcopilot.com",
+      auth_type: "none",
+      status: "active",
+      created_at: "2026-01-02T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [{
+        id: "mct_search",
+        remote_name: "search",
+        name: "MCP_GITHUB_SEARCH",
+        description: "Changed definition.",
+        risk: "read",
+        risk_source: "annotation",
+        status: "changed",
+        definition_sha256: "b".repeat(64),
+      }],
+    }];
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    expect(await screen.findByText("Changed — review")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable reviewed MCP_GITHUB_SEARCH" })).toBeInTheDocument();
   });
   it("ingests with a one-time token when no connection is saved", async () => {
     const user = userEvent.setup();

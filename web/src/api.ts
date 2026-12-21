@@ -568,7 +568,7 @@ export type Plugin = {
   name: string;
   version: string;
   description: string;
-  auth_type: "token" | "oauth2" | "bridge";
+  auth_type: "none" | "token" | "oauth2" | "bridge";
   enabled: boolean;
   can_ingest: boolean;
   // Syncs on a schedule through a saved connection.
@@ -579,6 +579,31 @@ export type Plugin = {
   gmail_push_ready?: boolean;
   services: PluginService[];
   tools: PluginTool[];
+};
+
+export type McpToolStatus = "pending_review" | "enabled" | "disabled" | "changed";
+export type McpServerTool = {
+  id: string;
+  remote_name: string;
+  name: string;
+  description: string;
+  risk: ToolRisk;
+  risk_source: "annotation" | "default" | "admin";
+  status: McpToolStatus;
+  definition_sha256: string;
+};
+export type McpServer = {
+  id: string;
+  plugin_id: string;
+  slug: string;
+  name: string;
+  url: string;
+  host: string;
+  auth_type: "none" | "token" | "oauth";
+  status: "active" | "disabled";
+  created_at: string;
+  tools_refreshed_at: string | null;
+  tools: McpServerTool[];
 };
 
 // A saved provider account. The token stays in the server's vault; only its state is visible.
@@ -656,7 +681,7 @@ export type ToolCall = {
   risk: ToolRisk;
   connection_id: string;
   staged_action_id: string;
-  status: "ok" | "error" | "unknown";
+  status: "ok" | "error" | "unknown" | "provider_error";
   http_status: number | null;
   error: string;
   duration_ms: number;
@@ -892,6 +917,23 @@ export const api = {
       ...(payloadSha256 ? { body: JSON.stringify({ payload_sha256: payloadSha256 }) } : {}),
     }),
   plugins: () => request<Plugin[]>("/api/v1/plugins"),
+  mcpServers: () => request<McpServer[]>("/api/v1/mcp-servers"),
+  createMcpServer: (payload: { name: string; slug: string; url: string; auth_type: McpServer["auth_type"] }) =>
+    request<McpServer>("/api/v1/mcp-servers", { method: "POST", body: JSON.stringify(payload) }),
+  updateMcpServer: (id: string, status: McpServer["status"]) =>
+    request<McpServer>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  deleteMcpServer: (id: string) =>
+    request<void>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  refreshMcpServer: (id: string) =>
+    request<McpServer>(`/api/v1/mcp-servers/${encodeURIComponent(id)}/refresh`, { method: "POST" }),
+  updateMcpServerTool: (serverId: string, toolId: string, change: { status?: "enabled" | "disabled"; risk?: ToolRisk }) =>
+    request<McpServerTool>(
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolId)}`,
+      { method: "PATCH", body: JSON.stringify(change) },
+    ),
   updatePlugin: (pluginId: string, change: { enabled?: boolean; services?: string[] }) =>
     request<Plugin>(`/api/v1/plugins/${pluginId}`, { method: "PATCH", body: JSON.stringify(change) }),
   pluginConnections: (pluginId: string) => request<PluginConnection[]>(`/api/v1/plugins/${pluginId}/connections`),
