@@ -141,6 +141,7 @@ export interface PluginConnection {
   scopes: string[];
   account_label: string;
   credential_state: "stored" | "expired" | "none";
+  health: "connected" | "needs_reconnect" | "expired";
   expires_at: string | null;
   created_at: string;
   updated_at: string;
@@ -274,7 +275,7 @@ export interface McpServerTool {
   remote_name: string;
   name: string;
   description: string;
-  screening_flags: string[];
+  screening_flags?: string[];
   risk: ToolRisk;
   risk_source: "annotation" | "default" | "admin";
   status: McpToolStatus;
@@ -293,6 +294,49 @@ export interface McpServer {
   created_at: string;
   tools_refreshed_at: string | null;
   tools: McpServerTool[];
+}
+
+export interface McpCatalogEntry {
+  slug: string;
+  name: string;
+  url: string;
+  category: string;
+  description: string;
+  docs_url: string;
+  installed_server_id: string | null;
+  connection_health: "connected" | "needs_reconnect" | "expired" | "not_connected";
+}
+
+export interface McpCatalog {
+  entries: McpCatalogEntry[];
+}
+
+export interface McpCatalogConnectResult {
+  authorization_url: string;
+  server_id: string;
+}
+
+export interface PluginOAuthAppSetup {
+  console_url: string;
+  steps: string[];
+  links: { label: string; url: string }[];
+  apis: string[];
+}
+
+export interface PluginOAuthApp {
+  source: "console" | "server" | "none";
+  client_id: string | null;
+  has_secret: boolean;
+  redirect_uri: string;
+  scopes: string[];
+  setup: PluginOAuthAppSetup | null;
+}
+
+export interface McpServerToolsEnableResult {
+  scope: "read" | "all";
+  enabled: number;
+  skipped_screened: number;
+  skipped_out_of_scope: number;
 }
 
 export interface ToolPolicy {
@@ -317,10 +361,12 @@ export interface ToolPolicyCreate {
 }
 
 export interface VaultStatus {
-  active_kid: string;
+  active_kid: string | null;
   keys: string[];
   entries_by_kid: Record<string, number>;
   legacy_entries: number;
+  key_source: "env" | "file" | "oci" | "none";
+  key_file_path?: string;
 }
 
 export class BrainClient {
@@ -637,6 +683,50 @@ export class BrainClient {
     return this.request<McpServer[]>("GET", "/api/v1/mcp-servers");
   }
 
+  async mcpCatalog(): Promise<McpCatalog> {
+    return this.request<McpCatalog>("GET", "/api/v1/mcp-catalog");
+  }
+
+  async connectMcpCatalog(
+    slug: string,
+    alias?: string,
+  ): Promise<McpCatalogConnectResult> {
+    return this.request<McpCatalogConnectResult>(
+      "POST",
+      `/api/v1/mcp-catalog/${encodeURIComponent(slug)}/connect`,
+      alias === undefined ? {} : { alias },
+    );
+  }
+
+  async pluginOAuthApp(pluginId: string): Promise<PluginOAuthApp> {
+    return this.request<PluginOAuthApp>(
+      "GET",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`,
+    );
+  }
+
+  async setPluginOAuthApp(
+    pluginId: string,
+    clientId: string,
+    clientSecret?: string,
+  ): Promise<PluginOAuthApp> {
+    return this.request<PluginOAuthApp>(
+      "PUT",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`,
+      {
+        client_id: clientId,
+        ...(clientSecret === undefined ? {} : { client_secret: clientSecret }),
+      },
+    );
+  }
+
+  async deletePluginOAuthApp(pluginId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`,
+    );
+  }
+
   async addMcpServer(
     name: string,
     slug: string,
@@ -678,6 +768,17 @@ export class BrainClient {
     return this.request<void>(
       "DELETE",
       `/api/v1/mcp-servers/${encodeURIComponent(serverId)}`,
+    );
+  }
+
+  async enableMcpServerTools(
+    serverId: string,
+    scope: "read" | "all",
+  ): Promise<McpServerToolsEnableResult> {
+    return this.request<McpServerToolsEnableResult>(
+      "POST",
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/enable`,
+      { scope },
     );
   }
 

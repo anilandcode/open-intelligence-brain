@@ -118,12 +118,32 @@ openbrain grants add --key <credential-id> --connection <connection-id> \
   GOOGLE_GMAIL_SEARCH
 ```
 
+The SDK can list and start a curated hosted MCP connection:
+
+```python
+catalog = brain.mcp_catalog()
+connection = brain.connect_mcp_catalog("notion", alias="work")
+print(connection["authorization_url"])
+```
+
 Writes appear as staged actions. `openbrain actions approve <id>` displays the
 request summary and digest, then asks for confirmation; use `--yes` only when
 the approval is intentionally non-interactive. `--json` emits the raw API
 response, including a webhook secret exactly once when a webhook is created.
 
+Workspace OAuth apps can be managed by an owner or admin. The client secret is
+read from stdin, never accepted as a command-line argument, and is never
+returned by the server:
+
+```bash
+openbrain plugins oauth-app get google
+openbrain plugins oauth-app set google --client-id "$GOOGLE_CLIENT_ID" \
+  --secret-stdin < /secure/path/google-client-secret
+```
+
 The same routes are available from `Brain`: `plugins()`, `set_plugin()`,
 `connections()`, `find_tools()`, `tool_schema()`, `run_tool()`,
 `staged_actions()`, `approve_action()`, and the sync, grant, webhook, MCP,
-policy, and vault helpers.
+policy, and vault helpers. The app-catalog helpers are `mcp_catalog()`,
+`connect_mcp_catalog()`, `plugin_oauth_app()`, `set_plugin_oauth_app()`,
+`delete_plugin_oauth_app()`, and `enable_mcp_server_tools()`.

@@ -12,7 +12,8 @@ and governance boundary:
 For connected provider tools from a terminal, see the
 [Python SDK and CLI connected-tools guide](../sdks/python/README.md#connected-tools).
 It covers plugin connections, untrusted read results, staged writes, and
-per-key tool grants.
+per-key tool grants, plus workspace OAuth app setup using stdin-only client
+secrets.
 
 ## Safety contract
 
@@ -92,7 +93,31 @@ create a staged action, and only the provider connection's owner can approve it.
 `connect_link` opens the Connectors page for the human owner; MCP never starts
 provider OAuth.
 
-## Admin-imported remote MCP servers
+## Curated app catalog and custom MCP servers
+
+The Connectors page combines built-in content plugins, social-account setup,
+and the curated catalog of hosted MCP providers. An owner or admin installs a
+catalog server the first time; a person in the workspace can then connect to an
+already-installed server. The catalog uses its fixed HTTPS endpoints and the
+provider's OAuth dynamic client registration with PKCE/S256. If a provider
+refuses registration, the console says to add it as a custom server with a
+token. A successful OAuth callback best-effort refreshes tools, which remain
+pending review until enabled.
+
+Workspace OAuth apps for eligible built-in plugins are configured in
+Connectors by an owner or admin. The encrypted, workspace-scoped client secret
+is never returned; a workspace console value takes precedence over
+`BRAIN_PLUGIN_OAUTH_CLIENTS`. Google setup includes its consent audience and
+the Gmail, Drive, Calendar, Docs, Sheets, Slides, People, and Tasks APIs.
+LinkedIn and X developer-app credentials are configured in the console rather
+than in `~/.brain-env`.
+
+The default vault key file is `~/.brain-vault-key` (expanded for the API
+process user). Back it up separately from database backups: without the key,
+saved provider connections cannot be read. An explicitly configured
+`BRAIN_VAULT_KEY` takes precedence.
+
+## Custom MCP servers
 
 An owner or admin can import an official server from **Connectors → MCP
 servers**. Confirm the URL with the provider’s current documentation before
@@ -119,7 +144,9 @@ each risk classification and enable only the definitions you intend to use.
 Definition changes require a new review, and a staged write is bound to the
 definition hash it was staged against. Reads run immediately and are labelled
 untrusted; writes only run after the connection owner approves them. Results
-are trimmed before they are shown to an agent.
+are trimmed before they are shown to an agent. Bulk enable is limited to
+pending-review, unflagged tools; changed or screened tools stay disabled for
+individual review.
 
 The optional Google API proxy is a separate service that is off by default. It
 uses the scopes already granted to the Google connection, is limited to Google

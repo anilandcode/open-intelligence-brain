@@ -678,6 +678,52 @@ class Brain:
         """List imported MCP servers in this workspace."""
         return self._request("GET", "/api/v1/mcp-servers")
 
+    def mcp_catalog(self) -> dict[str, Any]:
+        """List the curated hosted MCP app catalog."""
+        return self._request("GET", "/api/v1/mcp-catalog")
+
+    def connect_mcp_catalog(
+        self,
+        slug: str,
+        alias: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Start OAuth for a curated hosted MCP app."""
+        app = urllib.parse.quote(slug, safe="")
+        payload = {"alias": alias} if alias is not None else {}
+        return self._request("POST", f"/api/v1/mcp-catalog/{app}/connect", data=payload)
+
+    def plugin_oauth_app(self, plugin_id: str) -> dict[str, Any]:
+        """Read the selected workspace's OAuth app metadata for a plugin."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request("GET", f"/api/v1/plugins/{plugin}/oauth-app")
+
+    def set_plugin_oauth_app(
+        self,
+        plugin_id: str,
+        client_id: str,
+        client_secret: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Save OAuth app credentials; the server never returns the secret."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        payload: dict[str, Any] = {"client_id": client_id}
+        if client_secret is not None:
+            payload["client_secret"] = client_secret
+        return self._request("PUT", f"/api/v1/plugins/{plugin}/oauth-app", data=payload)
+
+    def delete_plugin_oauth_app(self, plugin_id: str) -> None:
+        """Remove a console-managed OAuth app for a plugin."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        self._request("DELETE", f"/api/v1/plugins/{plugin}/oauth-app")
+
+    def enable_mcp_server_tools(self, server_id: str, scope: str) -> dict[str, Any]:
+        """Enable eligible pending-review tools in bulk."""
+        server = urllib.parse.quote(server_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/mcp-servers/{server}/tools/enable",
+            data={"scope": scope},
+        )
+
     def add_mcp_server(
         self, name: str, slug: str, url: str, auth_type: str
     ) -> dict[str, Any]:

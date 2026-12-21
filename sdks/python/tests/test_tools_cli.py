@@ -66,9 +66,17 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
     client.create_webhook("Deploy", "webhook:deploy", "github")
     client.delete_webhook("whk_1")
     client.mcp_servers()
+    client.mcp_catalog()
+    client.connect_mcp_catalog("notion", "work")
+    client.connect_mcp_catalog("linear")
+    client.plugin_oauth_app("google")
+    client.set_plugin_oauth_app("google", "client-id", "client-secret")
+    client.set_plugin_oauth_app("google", "client-id")
+    client.delete_plugin_oauth_app("google")
     client.add_mcp_server("GitHub", "github", "https://mcp.example/mcp", "token")
     client.refresh_mcp_server("mcs_1")
     client.set_mcp_tool("mcs_1", "mct_1", "enabled", "read")
+    client.enable_mcp_server_tools("mcs_1", "read")
     client.delete_mcp_server("mcs_1")
     client.tool_policies()
     client.create_tool_policy(
@@ -175,6 +183,28 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
         ),
         ("DELETE", "/api/v1/webhooks/whk_1", None, None),
         ("GET", "/api/v1/mcp-servers", None, None),
+        ("GET", "/api/v1/mcp-catalog", None, None),
+        (
+            "POST",
+            "/api/v1/mcp-catalog/notion/connect",
+            {"alias": "work"},
+            None,
+        ),
+        ("POST", "/api/v1/mcp-catalog/linear/connect", {}, None),
+        ("GET", "/api/v1/plugins/google/oauth-app", None, None),
+        (
+            "PUT",
+            "/api/v1/plugins/google/oauth-app",
+            {"client_id": "client-id", "client_secret": "client-secret"},
+            None,
+        ),
+        (
+            "PUT",
+            "/api/v1/plugins/google/oauth-app",
+            {"client_id": "client-id"},
+            None,
+        ),
+        ("DELETE", "/api/v1/plugins/google/oauth-app", None, None),
         (
             "POST",
             "/api/v1/mcp-servers",
@@ -191,6 +221,12 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
             "PATCH",
             "/api/v1/mcp-servers/mcs_1/tools/mct_1",
             {"status": "enabled", "risk": "read"},
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/mcp-servers/mcs_1/tools/enable",
+            {"scope": "read"},
             None,
         ),
         ("DELETE", "/api/v1/mcp-servers/mcs_1", None, None),
@@ -235,6 +271,43 @@ def test_connect_reads_provider_token_only_from_stdin(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert received == [("google", "work", "provider-secret")]
     assert "provider-secret" not in output
+
+
+def test_plugin_oauth_app_secret_is_read_from_stdin_and_not_echoed(monkeypatch, capsys):
+    calls = []
+    secret = "oauth-client-secret"
+
+    class Client:
+        def set_plugin_oauth_app(self, plugin_id, client_id, client_secret=None):
+            calls.append((plugin_id, client_id, client_secret))
+            return {
+                "source": "console",
+                "client_id": client_id,
+                "has_secret": True,
+                "redirect_uri": "https://brain.example/callback",
+                "scopes": ["scope.read"],
+                "setup": None,
+            }
+
+    monkeypatch.setattr(cli, "get_client", lambda _: Client())
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(secret + "\n"))
+    args = _parse_args(
+        "plugins",
+        "oauth-app",
+        "set",
+        "google",
+        "--client-id",
+        "client-id",
+        "--secret-stdin",
+        "--json",
+    )
+
+    assert not hasattr(args, "client_secret")
+    assert cli.cmd_plugins_oauth_app(args) == 0
+    output = capsys.readouterr().out
+    assert calls == [("google", "client-id", secret)]
+    assert secret not in output
+    assert json.loads(output)["has_secret"] is True
 
 
 def test_tools_run_labels_untrusted_reads_and_staged_writes(monkeypatch, capsys):

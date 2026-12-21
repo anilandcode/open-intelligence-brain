@@ -824,6 +824,38 @@ def cmd_plugins_disable(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_plugins_oauth_app(args: argparse.Namespace) -> int:
+    if args.oauth_action == "set":
+        secret_input = sys.stdin.read().rstrip("\r\n") if args.secret_stdin else ""
+        client_secret = secret_input or None
+        return _connected_request(
+            args,
+            lambda client: client.set_plugin_oauth_app(
+                args.plugin_id, args.client_id, client_secret
+            ),
+            lambda app: print(
+                f"Saved OAuth app for {args.plugin_id} "
+                f"({app.get('source', 'none')}; secret saved: "
+                f"{'yes' if app.get('has_secret') else 'no'})"
+            ),
+        )
+    if args.oauth_action == "delete":
+        return _connected_request(
+            args,
+            lambda client: client.delete_plugin_oauth_app(args.plugin_id),
+            lambda _: print(f"Removed OAuth app for {args.plugin_id}"),
+        )
+    return _connected_request(
+        args,
+        lambda client: client.plugin_oauth_app(args.plugin_id),
+        lambda app: print(
+            f"OAuth app for {args.plugin_id}: source={app.get('source', 'none')}, "
+            f"client_id={app.get('client_id') or ''}, "
+            f"secret saved={'yes' if app.get('has_secret') else 'no'}"
+        ),
+    )
+
+
 def cmd_connections(args: argparse.Namespace) -> int:
     def render(rows: list[dict[str, Any]]) -> None:
         _print_table(
@@ -1573,6 +1605,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_plugins_disable.add_argument("plugin_id")
     p_plugins_disable.set_defaults(func=cmd_plugins_disable)
+    p_plugins_oauth = plugins_sub.add_parser(
+        "oauth-app", parents=[common], help="Manage a plugin OAuth app"
+    )
+    oauth_app_sub = p_plugins_oauth.add_subparsers(dest="oauth_action", required=True)
+    p_oauth_app_get = oauth_app_sub.add_parser(
+        "get", parents=[common], help="Show OAuth app metadata"
+    )
+    p_oauth_app_get.add_argument("plugin_id")
+    p_oauth_app_get.set_defaults(func=cmd_plugins_oauth_app)
+    p_oauth_app_set = oauth_app_sub.add_parser(
+        "set", parents=[common], help="Save OAuth app credentials"
+    )
+    p_oauth_app_set.add_argument("plugin_id")
+    p_oauth_app_set.add_argument("--client-id", required=True)
+    p_oauth_app_set.add_argument(
+        "--secret-stdin", action="store_true", help="Read the client secret from stdin"
+    )
+    p_oauth_app_set.set_defaults(func=cmd_plugins_oauth_app)
+    p_oauth_app_delete = oauth_app_sub.add_parser(
+        "delete", parents=[common], help="Remove a console-managed OAuth app"
+    )
+    p_oauth_app_delete.add_argument("plugin_id")
+    p_oauth_app_delete.set_defaults(func=cmd_plugins_oauth_app)
 
     p_connect = sub.add_parser(
         "connect", parents=[common], help="Connect a provider account"

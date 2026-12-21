@@ -623,6 +623,190 @@ describe("App", () => {
     await user.keyboard("{Enter}");
     expect(screen.getByRole("tabpanel", { name: /Drafts/ })).toBeVisible();
   });
+  it("searches and filters the app catalog, then starts the hosted MCP OAuth flow", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const entries = [
+      { slug: "notion", name: "Notion", url: "https://mcp.notion.com/mcp", category: "Productivity", description: "Knowledge workspace.", docs_url: "https://developers.notion.com", installed_server_id: null, connection_health: "not_connected" },
+      { slug: "linear", name: "Linear", url: "https://mcp.linear.app/mcp", category: "Productivity", description: "Issue tracking.", docs_url: "https://linear.app/docs", installed_server_id: "mcs_linear", connection_health: "connected" },
+      { slug: "sentry", name: "Sentry", url: "https://mcp.sentry.dev/mcp", category: "Developer", description: "Error monitoring.", docs_url: "https://docs.sentry.io", installed_server_id: "mcs_sentry", connection_health: "needs_reconnect" },
+    ];
+    const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/mcp-catalog")) return mockJson({ entries });
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson([]);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([]);
+      if (url.endsWith("/api/v1/mcp-catalog/notion/connect") && init?.method === "POST") {
+        return mockJson({ authorization_url: "https://provider.example/authorize", server_id: "mcs_notion" });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const search = await screen.findByRole("searchbox", { name: "Search apps" });
+    await user.type(search, "Notion");
+    expect(await screen.findByRole("heading", { name: "Notion" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Linear" })).toBeNull();
+    await user.clear(search);
+    await user.click(screen.getByRole("button", { name: "Needs attention" }));
+    expect(await screen.findByRole("heading", { name: "Needs attention" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Sentry" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Linear" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.type(search, "Notion");
+    const notionCard = screen.getByRole("heading", { name: "Notion" }).closest("article")!;
+    await user.click(within(notionCard).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("https://provider.example/authorize"));
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/mcp-catalog/notion/connect"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ alias: "default" });
+    go.mockRestore();
+  });
+  it("saves the Google OAuth app secret once and never echoes it", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Google services.", auth_type: "oauth2",
+      enabled: false, can_ingest: false, can_sync: true, oauth_ready: false,
+      services: ["gmail", "drive", "calendar", "docs", "sheets", "slides", "contacts", "tasks"]
+        .map((id) => ({ id, name: id, scopes: [`scope.${id}`], enabled: false })),
+      tools: [],
+    };
+    let oauthApp: {
+      source: "console" | "server" | "none";
+      client_id: string | null;
+      has_secret: boolean;
+      redirect_uri: string;
+      scopes: string[];
+      setup: {
+        console_url: string;
+        steps: string[];
+        links: { label: string; url: string }[];
+        apis: string[];
+      };
+    } = {
+      source: "none", client_id: null, has_secret: false,
+      redirect_uri: "https://brain.example/api/v1/plugins/google/oauth/callback",
+      scopes: ["scope.read", "scope.write"],
+      setup: {
+        console_url: "https://console.cloud.google.com/apis/credentials",
+        steps: ["Create a credential.", "Set the audience to In production."],
+        links: [{ label: "Cloud Console", url: "https://console.cloud.google.com/apis/credentials" }],
+        apis: ["Gmail API", "Drive API", "Calendar API", "Docs API", "Sheets API", "Slides API", "People API", "Tasks API"],
+      },
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/api/v1/plugins/google/oauth-app") && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body));
+        oauthApp = { ...oauthApp, source: "console", client_id: payload.client_id, has_secret: true };
+        return mockJson(oauthApp);
+      }
+      if (url.endsWith("/api/v1/plugins/google/oauth-app")) return mockJson(oauthApp);
+      if (url.endsWith("/api/v1/mcp-catalog")) return mockJson({ entries: [] });
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson([]);
+      if (url.endsWith("/api/v1/sync-jobs")) return mockJson([]);
+      if (url.endsWith("/api/v1/admin/vault/status")) {
+        return mockJson({ key_source: "file", key_file_path: "/home/ubuntu/.brain-vault-key" });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    expect(await screen.findByText("Back up /home/ubuntu/.brain-vault-key — without it saved connections can't be read.")).toBeInTheDocument();
+    const googleCard = screen.getByRole("heading", { name: "Google" }).closest("article")!;
+    await user.click(within(googleCard).getByRole("button", { name: "Set up once" }));
+    await user.type(await screen.findByLabelText("OAuth client ID"), "client-id");
+    const secret = "never-render-this-secret";
+    await user.type(within(googleCard).getByLabelText("Client secret"), secret);
+    await user.click(screen.getByRole("button", { name: "Save OAuth app" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Replace client secret (optional)")).toHaveValue(""));
+    expect(document.body).not.toHaveTextContent(secret);
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/plugins/google/oauth-app") && init?.method === "PUT",
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ client_id: "client-id", client_secret: secret });
+    expect(screen.getByDisplayValue("scope.read scope.write")).toBeInTheDocument();
+  });
+  it("reconnects an unhealthy Google connection with its existing alias", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
+    const googlePlugin = {
+      id: "google", name: "Google", version: "1.0.0", description: "Google services.", auth_type: "oauth2",
+      enabled: true, can_ingest: false, can_sync: true, oauth_ready: true,
+      services: [{ id: "gmail", name: "Gmail", scopes: [], enabled: true }],
+      tools: [],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([googlePlugin]);
+      if (url.endsWith("/api/v1/plugins/google/connections")) return mockJson([{
+        id: "con_google", plugin_id: "google", alias: "work-mail", status: "needs_reconnect", health: "needs_reconnect",
+        scopes: [], account_label: "", credential_state: "expired", expires_at: null,
+        created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z",
+      }]);
+      if (url.endsWith("/api/v1/plugins/google/oauth/start")) {
+        return mockJson({ authorize_url: "https://accounts.google.com/authorize?state=reconnect" });
+      }
+      if (url.endsWith("/api/v1/sync-jobs")) return mockJson([]);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    const user = userEvent.setup();
+    render(<App />);
+
+    const googleCard = (await screen.findByRole("heading", { name: "Google" })).closest("article")!;
+    await user.click(await within(googleCard).findByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("https://accounts.google.com/authorize?state=reconnect"));
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/plugins/google/oauth/start"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ alias: "work-mail" });
+    go.mockRestore();
+  });
+  it("uses the bulk MCP tool enable endpoint from the server controls", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    currentMcpServers = [{
+      id: "mcs_test",
+      plugin_id: "mcp-github",
+      slug: "github",
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      host: "api.githubcopilot.com",
+      auth_type: "none",
+      status: "active",
+      created_at: "2026-01-02T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [],
+    }];
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST") {
+        return mockJson({ scope: "read", enabled: 2, skipped_screened: 1, skipped_out_of_scope: 1 });
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson(currentMcpServers);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Turn on read tools" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST",
+    )).toBe(true));
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST",
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ scope: "read" });
+    expect(await screen.findByText(/Enabled 2 read tools/)).toBeInTheDocument();
+  });
   it("keeps content plugins off and never asks for a token until one is switched on", async () => {
     window.history.replaceState(null, "", "#/console/connectors");
     render(<App />);
@@ -651,7 +835,7 @@ describe("App", () => {
       url: "https://api.githubcopilot.com/mcp/",
       auth_type: "token",
     });
-    expect(await screen.findByText("GitHub")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "GitHub" })).toBeInTheDocument();
   });
   it("enables a pending MCP tool only after review", async () => {
     const user = userEvent.setup();
@@ -982,20 +1166,28 @@ describe("App", () => {
     expect(await screen.findByText("Outcome unknown — check the provider before retrying")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
   });
-  it("opens the connections hub with accounts and staged actions", async () => {
-    const user = userEvent.setup();
+  it("keeps the legacy connections route on the app catalog and opens bridge setup", async () => {
+    window.history.replaceState(null, "", "#/console/connections");
     render(<App />);
-    await screen.findByText("Recently approved");
-    await user.click(screen.getByRole("button", { name: "More" }));
-    await user.click(screen.getByRole("button", { name: "Connections" }));
+    expect(await screen.findByRole("heading", { name: "Connect an app" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Connected accounts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Staged actions" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Developer app credentials" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
     // Composio-style onboarding: verb-phrase tools, copyable redirect URL, editable scopes.
     expect(screen.getByRole("option", { name: "Create a post (X)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://bridge.trulyagentic.io/oauth/callback")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Scopes" })).toBeInTheDocument();
+  });
+  it("redeems bridge verification returns on the legacy connections route", async () => {
+    window.history.replaceState(null, "", "/?session_uri=su_sample");
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Connect an app" })).toBeInTheDocument();
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).includes("/api/v1/oauth/verify") && init?.method === "POST",
+    )).toBe(true));
   });
   it("keeps an unconfirmed publication visible after refreshing the workspace", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;

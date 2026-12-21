@@ -50,6 +50,7 @@ const demoConnection: PluginConnection = {
   scopes: [],
   account_label: "Sample Drive",
   credential_state: "stored",
+  health: "connected",
   expires_at: null,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
@@ -205,6 +206,34 @@ export function createDemoClient(): BrainClient {
     }),
     verifyOAuthSession: async () => ({ connected_account_id: "sample-account-1", status: "ACTIVE" }),
     plugins: async () => demoPlugins,
+    mcpCatalog: async () => ({ entries: [] }),
+    connectMcpCatalog: async () => {
+      throw new Error("Sample data cannot connect a real MCP server.");
+    },
+    pluginOAuthApp: async () => ({
+      source: "none",
+      client_id: null,
+      has_secret: false,
+      redirect_uri: "",
+      scopes: [],
+      setup: null,
+    }),
+    savePluginOAuthApp: async (_pluginId: string, payload: { client_id: string; client_secret?: string }) => ({
+      source: "console",
+      client_id: payload.client_id,
+      has_secret: Boolean(payload.client_secret),
+      redirect_uri: "",
+      scopes: [],
+      setup: null,
+    }),
+    deletePluginOAuthApp: async () => undefined,
+    vaultStatus: async () => ({
+      active_kid: null,
+      keys: [],
+      entries_by_kid: {},
+      legacy_entries: 0,
+      key_source: "none",
+    }),
     mcpServers: async () => {
       throw new Error("Sample data cannot manage live MCP servers.");
     },
@@ -223,6 +252,12 @@ export function createDemoClient(): BrainClient {
     updateMcpServerTool: async () => {
       throw new Error("Sample data cannot manage live MCP tools.");
     },
+    enableMcpServerTools: async (_serverId: string, scope: "read" | "all") => ({
+      scope,
+      enabled: 0,
+      skipped_screened: 0,
+      skipped_out_of_scope: 0,
+    }),
     updatePlugin: async (pluginId: string, change: { enabled?: boolean; services?: string[] }) => {
       const plugin = demoPlugins.find((row) => row.id === pluginId)!;
       return {

@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
 import { useBrainClient } from "./client";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2109,9 +2109,94 @@ const SYNC_LABELS: Record<string, string> = {
   error: "Failed, will retry",
 };
 
-export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+type AppHealth = "connected" | "needs_reconnect" | "expired" | "not_connected";
+type AppCatalogCard = {
+  key: string;
+  title: string;
+  description: string;
+  category: string;
+  health: AppHealth;
+  kind: "plugin" | "bridge" | "catalog" | "custom" | "custom-add";
+  plugin?: Plugin;
+  app?: McpCatalogEntry;
+  server?: McpServer;
+  toolkit?: string;
+};
+
+function AppCardSection({
+  title,
+  cards,
+  expandedApp,
+  onToggle,
+  onAction,
+  actionLabel,
+  healthLabel,
+  renderDetails,
+  empty,
+}: {
+  title: string;
+  cards: AppCatalogCard[];
+  expandedApp: string;
+  onToggle: (key: string) => void;
+  onAction: (card: AppCatalogCard) => void;
+  actionLabel: (card: AppCatalogCard) => string;
+  healthLabel: (health: AppHealth) => string;
+  renderDetails: (card: AppCatalogCard) => ReactNode;
+  empty: string;
+}) {
+  return (
+    <section className="app-catalog-section" aria-label={title}>
+      <div className="section-heading"><h3>{title}</h3><span>{cards.length}</span></div>
+      {cards.length ? (
+        <div className="app-catalog-grid">
+          {cards.map((card) => (
+            <article key={card.key} className={`app-catalog-card health-${card.health}`}>
+              <div className="app-catalog-card-heading">
+                <div>
+                  <span className="app-category">{card.category}</span>
+                  <h4>{card.title}</h4>
+                </div>
+                <span className={`status-pill status-${card.health}`}>{healthLabel(card.health)}</span>
+              </div>
+              <p>{card.description}</p>
+              <div className="app-catalog-card-actions">
+                <button
+                  className={card.health === "connected" ? "secondary-button" : "primary-button"}
+                  type="button"
+                  disabled={card.health === "connected"}
+                  onClick={() => onAction(card)}
+                >
+                  {actionLabel(card)}
+                </button>
+                <button
+                  className="text-button"
+                  type="button"
+                  aria-expanded={expandedApp === card.key}
+                  onClick={() => onToggle(card.key)}
+                >
+                  {expandedApp === card.key ? "Hide details" : "Details"}
+                </button>
+              </div>
+              {expandedApp === card.key ? (
+                <div className="app-catalog-card-details">{renderDetails(card)}</div>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      ) : <p className="connection-meta">{empty}</p>}
+    </section>
+  );
+}
+
+export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: { demo?: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [plugins, setPlugins] = useState<Plugin[]>([]);
+  const [catalog, setCatalog] = useState<McpCatalogEntry[]>([]);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [oauthApp, setOauthApp] = useState<PluginOAuthApp | null>(null);
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [bridgeAccounts, setBridgeAccounts] = useState<ConnectedAccount[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [canManageMcp, setCanManageMcp] = useState(false);
   const [toolPolicies, setToolPolicies] = useState<ToolPolicy[]>([]);
@@ -2139,12 +2224,40 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [policyEffect, setPolicyEffect] = useState<ToolPolicy["effect"]>("deny");
   const [policyDomains, setPolicyDomains] = useState("");
   const [policyAgentKeysOnly, setPolicyAgentKeysOnly] = useState(false);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState<"all" | "connected" | "attention">("all");
+  const [expandedApp, setExpandedApp] = useState("");
+  const [bridgeToolkit, setBridgeToolkit] = useState("x");
+  const [bridgeOpen, setBridgeOpen] = useState(
+    () =>
+      window.location.hash.split("?")[0].endsWith("/connections") ||
+      window.location.search.includes("session_uri=") ||
+      window.location.search.includes("error="),
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(true);
+  const [copiedValue, setCopiedValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const plugins = await client.plugins();
+      const [catalogResult, vaultResult, oauthResult, accountResult] = await Promise.allSettled([
+        client.mcpCatalog(),
+        client.vaultStatus(),
+        client.pluginOAuthApp("google"),
+        client.connectedAccounts(),
+      ]);
+      setCatalog(
+        catalogResult.status === "fulfilled" && Array.isArray(catalogResult.value?.entries)
+          ? catalogResult.value.entries
+          : [],
+      );
+      setVaultStatus(vaultResult.status === "fulfilled" ? vaultResult.value : null);
+      const app = oauthResult.status === "fulfilled" ? oauthResult.value : null;
+      setOauthApp(app && typeof app.source === "string" ? app : null);
+      if (app && typeof app.client_id === "string") setOauthClientId(app.client_id);
+      setBridgeAccounts(accountResult.status === "fulfilled" && Array.isArray(accountResult.value) ? accountResult.value : []);
       let servers: McpServer[] = [];
       let canManage = false;
       try {
@@ -2168,17 +2281,16 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
         canManagePolicies = false;
       }
       const rows = plugins.filter((plugin) =>
-        plugin.can_ingest || plugin.can_sync || plugin.id.startsWith("mcp-"),
+        plugin.can_ingest || plugin.can_sync || plugin.id.startsWith("mcp-") || plugin.auth_type === "bridge",
       );
-      const on = rows.filter(isSwitchedOn);
-      const lists = await Promise.all(on.map((plugin) => client.pluginConnections(plugin.id)));
-      setJobs(on.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
+      const lists = await Promise.all(rows.map((plugin) => client.pluginConnections(plugin.id).catch(() => [])));
+      setJobs(rows.some((plugin) => plugin.can_sync) ? await client.syncJobs() : []);
       setPlugins(rows);
       setMcpServers(servers);
       setCanManageMcp(canManage);
       setToolPolicies(policies);
       setCanManageToolPolicies(canManagePolicies);
-      setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
+      setConnections(Object.fromEntries(rows.map((plugin, index) => [plugin.id, lists[index]])));
       try {
         setToolCalls(await client.toolCalls());
       } catch {
@@ -2203,10 +2315,13 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     queueMicrotask(() => (result === "connected" ? onNotice(message) : onError(message)));
   }, [onNotice, onError]);
 
-  const ready = plugins.filter(isSwitchedOn);
-  const current = ready.find((plugin) => plugin.id === provider) ?? ready[0];
+  const contentPlugins = plugins.filter((plugin) => plugin.auth_type !== "bridge" && !plugin.id.startsWith("mcp-"));
+  const ready = contentPlugins.filter(isSwitchedOn);
+  const current = contentPlugins.find((plugin) => plugin.id === provider) ?? contentPlugins.find(isSwitchedOn);
+  const providerOptions = current && !ready.some((plugin) => plugin.id === current.id) ? [current, ...ready] : ready;
   const saved = current ? connections[current.id] ?? [] : [];
-  const selected = saved.find((row) => row.id === connectionId) ?? saved[0];
+  const usableSaved = saved.filter((row) => row.status === "active");
+  const selected = usableSaved.find((row) => row.id === connectionId) ?? usableSaved[0];
   const syncable = current?.can_sync ? current.services.filter((service) => service.enabled) : [];
   const chosenService = syncable.find((service) => service.id === syncService) ?? syncable[0];
   const currentJobs = current ? jobs.filter((job) => job.plugin_id === current.id) : [];
@@ -2297,12 +2412,84 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     }, "The connection could not be revoked.");
   }
 
-  function connectOAuth() {
-    if (!current) return;
+  function connectOAuth(plugin = current, connectionAlias = alias) {
+    if (!plugin) return;
     return run(async () => {
-      const { authorize_url } = await client.startPluginOAuth(current.id, alias);
+      if (!plugin.services.some((service) => service.enabled) && plugin.services[0]) {
+        await client.updatePlugin(plugin.id, { enabled: true, services: [plugin.services[0].id] });
+      }
+      const { authorize_url } = await client.startPluginOAuth(plugin.id, connectionAlias);
       oauthNavigation.go(authorize_url);
     }, "The connection could not be started.");
+  }
+
+  function connectCatalogApp(app: McpCatalogEntry) {
+    return run(async () => {
+      try {
+        const existing = (connections[`mcp-${app.slug}`] ?? []).find((row) => connectionHealth(row) !== "connected");
+        const { authorization_url } = await client.connectMcpCatalog(app.slug, existing?.alias ?? alias);
+        oauthNavigation.go(authorization_url);
+      } catch (requestError) {
+        const message = requestError instanceof Error ? requestError.message : "";
+        if (message.includes("mcp_oauth_registration_refused") || message.includes("mcp_oauth_needs_registration")) {
+          onError("This app doesn't allow automatic sign-in yet; add it as a custom server with a token.");
+          return;
+        }
+        throw requestError;
+      }
+    }, "The app connection could not be started.");
+  }
+
+  function enableMcpTools(server: McpServer, scope: "read" | "all") {
+    return run(async () => {
+      const result = await client.enableMcpServerTools(server.id, scope);
+      onNotice(
+        `Enabled ${result.enabled} ${scope === "read" ? "read" : "reviewed-safe"} tools. ` +
+          `${result.skipped_screened} flagged tools and ${result.skipped_out_of_scope} out-of-scope tools stayed disabled.`,
+      );
+      await load();
+    }, "MCP tools could not be enabled.");
+  }
+
+  async function saveOAuthApp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const result = await client.savePluginOAuthApp("google", {
+        client_id: oauthClientId,
+        ...(oauthClientSecret ? { client_secret: oauthClientSecret } : {}),
+      });
+      setOauthApp(result);
+      setOauthClientId(result.client_id ?? "");
+      setOauthClientSecret("");
+      onNotice("OAuth app saved. The secret is stored encrypted and will not be shown again.");
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "The OAuth app could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function deleteOAuthApp() {
+    return run(async () => {
+      await client.deletePluginOAuthApp("google");
+      setOauthApp(null);
+      setOauthClientId("");
+      setOauthClientSecret("");
+      onNotice("Console OAuth app removed.");
+      await load();
+    }, "The OAuth app could not be removed.");
+  }
+
+  async function copyCatalogValue(value: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedValue(key);
+      window.setTimeout(() => setCopiedValue(""), 1600);
+    } catch {
+      onError("Copy failed. Select the value and copy it manually.");
+    }
   }
 
   function createMcpServer(event: FormEvent<HTMLFormElement>) {
@@ -2339,7 +2526,8 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
 
   function connectMcpOAuth(server: McpServer) {
     return run(async () => {
-      const { authorize_url } = await client.startPluginOAuth(server.plugin_id, "default");
+      const existing = (connections[server.plugin_id] ?? []).find((row) => connectionHealth(row) !== "connected");
+      const { authorize_url } = await client.startPluginOAuth(server.plugin_id, existing?.alias ?? "default");
       oauthNavigation.go(authorize_url);
     }, "The MCP server connection could not be started.");
   }
@@ -2463,13 +2651,572 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     }, "Connector fetch failed.");
   }
 
+  function connectionHealth(row: PluginConnection): AppHealth {
+    if (row.health === "needs_reconnect") return "needs_reconnect";
+    if (row.health === "connected") return "connected";
+    if (row.status === "needs_reconnect") return "needs_reconnect";
+    if (row.status === "active" && row.credential_state === "stored") return "connected";
+    return "expired";
+  }
+
+  function pluginHealth(pluginId: string): AppHealth {
+    const health = (connections[pluginId] ?? []).map(connectionHealth);
+    if (health.includes("connected")) return "connected";
+    if (health.includes("needs_reconnect")) return "needs_reconnect";
+    return health.length ? "expired" : "not_connected";
+  }
+
+  function bridgeHealth(toolkit: string): AppHealth {
+    const rows = bridgeAccounts.filter((account) => account.toolkit_slug === toolkit);
+    if (rows.some((account) => account.status.toUpperCase() === "ACTIVE")) return "connected";
+    if (rows.length) return "needs_reconnect";
+    return "not_connected";
+  }
+
+  const catalogSlugs = new Set(catalog.map((app) => app.slug));
+  const knownMcpPlugins = new Set([
+    ...mcpServers.map((server) => server.plugin_id),
+    ...catalog.map((app) => `mcp-${app.slug}`),
+  ]);
+  const appCards: AppCatalogCard[] = [
+    ...contentPlugins.map((plugin) => ({
+      key: plugin.id,
+      title: plugin.name,
+      description: plugin.description,
+      category: plugin.can_sync ? "Content & sync" : "Content",
+      health: pluginHealth(plugin.id),
+      kind: "plugin" as const,
+      plugin,
+    })),
+    ...(["linkedin", "x"] as const).map((toolkit) => ({
+      key: toolkit,
+      title: toolkit === "x" ? "X" : "LinkedIn",
+      description: "Connect a social account and keep publishing staged for human approval.",
+      category: "Social",
+      health: bridgeHealth(toolkit),
+      kind: "bridge" as const,
+      toolkit,
+    })),
+    ...catalog.map((app) => ({
+      key: `catalog:${app.slug}`,
+      title: app.name,
+      description: app.description,
+      category: app.category,
+      health: app.connection_health,
+      kind: "catalog" as const,
+      app,
+      server: mcpServers.find((row) => row.id === app.installed_server_id),
+    })),
+    ...plugins
+      .filter((plugin) => plugin.id.startsWith("mcp-") && !knownMcpPlugins.has(plugin.id))
+      .map((plugin) => ({
+        key: `custom:${plugin.id}`,
+        title: plugin.name,
+        description: plugin.description,
+        category: "Custom MCP",
+        health: pluginHealth(plugin.id),
+        kind: "custom" as const,
+        plugin,
+      })),
+    ...mcpServers
+      .filter((server) => !catalogSlugs.has(server.slug))
+      .map((server) => ({
+        key: `custom:${server.id}`,
+        title: server.name,
+        description: `Custom MCP server · ${server.url}`,
+        category: "Custom MCP",
+        health: pluginHealth(server.plugin_id),
+        kind: "custom" as const,
+        server,
+      })),
+    {
+      key: "custom:add",
+      title: "Add a custom MCP server",
+      description: "Connect a private or provider-hosted MCP endpoint with token, OAuth, or no authentication.",
+      category: "Custom MCP",
+      health: "not_connected",
+      kind: "custom-add",
+    },
+  ];
+  const matchingApps = appCards.filter((card) => {
+    const query = catalogQuery.trim().toLowerCase();
+    return !query || `${card.title} ${card.description} ${card.category}`.toLowerCase().includes(query);
+  });
+  const connectedApps = matchingApps.filter((card) => card.health === "connected");
+  const availableApps = matchingApps.filter((card) => card.health !== "connected");
+  const attentionApps = matchingApps.filter(
+    (card) => card.health === "needs_reconnect" || card.health === "expired",
+  );
+
+  function cardButtonLabel(card: AppCatalogCard) {
+    if (card.health === "connected") return "Connected";
+    if (card.health === "needs_reconnect" || card.health === "expired") return "Reconnect";
+    if (card.kind === "custom-add") return canManageMcp ? "Add custom server" : "Ask admin";
+    if (card.kind === "catalog" && card.app && !card.app.installed_server_id && !canManageMcp) return "Set up once";
+    if (card.kind === "plugin" && card.plugin?.auth_type === "oauth2" && !card.plugin.oauth_ready) return "Set up once";
+    if (card.kind === "bridge") return "Set up once";
+    return "Connect";
+  }
+
+  function connectAppCard(card: AppCatalogCard) {
+    if (card.kind === "plugin" && card.plugin) {
+      setProvider(card.plugin.id);
+      if (card.plugin.auth_type === "oauth2" && card.plugin.oauth_ready) {
+        const reconnect = (connections[card.plugin.id] ?? []).find((row) => connectionHealth(row) !== "connected");
+        return connectOAuth(card.plugin, reconnect?.alias ?? alias);
+      }
+      setExpandedApp(card.key);
+      return;
+    }
+    if (card.kind === "bridge" && card.toolkit) {
+      setBridgeToolkit(card.toolkit);
+      setBridgeOpen(true);
+      setExpandedApp(card.key);
+      document.getElementById("bridge-connections")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (card.kind === "catalog" && card.app) {
+      if (!card.app.installed_server_id && !canManageMcp) {
+        onNotice("Ask a workspace admin to add this app once. You can connect it after installation.");
+        return;
+      }
+      return connectCatalogApp(card.app);
+    }
+    if (card.kind === "custom-add") {
+      if (!canManageMcp) {
+        onNotice("Ask a workspace admin to add a custom MCP server.");
+        return;
+      }
+      setExpandedApp(card.key);
+      setAdvancedOpen(true);
+      document.getElementById("custom-mcp-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (card.kind === "custom") {
+      if (card.server) {
+        if (card.server.auth_type === "oauth") return connectMcpOAuth(card.server);
+        setProvider(card.server.plugin_id);
+        setExpandedApp(card.key);
+        setAdvancedOpen(true);
+        return;
+      }
+      if (card.plugin) {
+        setProvider(card.plugin.id);
+        if (card.plugin.auth_type === "oauth2") {
+          const reconnect = (connections[card.plugin.id] ?? []).find((row) => connectionHealth(row) !== "connected");
+          return connectOAuth(card.plugin, reconnect?.alias ?? alias);
+        }
+        setExpandedApp(card.key);
+        setAdvancedOpen(true);
+      }
+    }
+  }
+
+  function healthLabel(health: AppHealth) {
+    if (health === "connected") return "Connected";
+    if (health === "needs_reconnect") return "Needs reconnect";
+    if (health === "expired") return "Expired";
+    return "Available";
+  }
+
+  function renderAppCardDetails(card: AppCatalogCard): ReactNode {
+    if (card.kind === "plugin" && card.plugin) {
+      const plugin = card.plugin;
+      const rows = connections[plugin.id] ?? [];
+      return (
+        <>
+          {plugin.services.length ? (
+            <div>
+              <h5>Services</h5>
+              <ul className="app-service-list">
+                {plugin.services.map((service) => (
+                  <li key={service.id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={service.enabled}
+                        disabled={busy}
+                        onChange={(event) => void toggle(plugin, service.id, event.target.checked)}
+                      />
+                      {service.name}
+                    </label>
+                    <span>{service.scopes.length ? service.scopes.length : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {rows.length ? (
+            <div>
+              <h5>Connections</h5>
+              <ul className="connection-list">
+                {rows.map((row) => {
+                  const health = connectionHealth(row);
+                  return (
+                    <li className="connection-row" key={row.id}>
+                      <span className="connection-alias">{row.alias}</span>
+                      <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
+                      {health !== "connected" && plugin.auth_type === "oauth2" ? (
+                        <button className="text-button" disabled={busy} onClick={() => void connectOAuth(plugin, row.alias)}>
+                          Reconnect
+                        </button>
+                      ) : null}
+                      <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>
+                        Disconnect
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+          {plugin.auth_type === "oauth2" && plugin.id === "google" ? (
+            <section className="oauth-setup-panel">
+              <div className="section-heading">
+                <div>
+                  <h5>Google OAuth setup</h5>
+                  <p>
+                    {oauthApp?.source === "console"
+                      ? "Console-managed app"
+                      : oauthApp?.source === "server"
+                        ? "Using the server-managed app"
+                        : "Set up your Google app once. Its secret stays encrypted on the server."}
+                  </p>
+                </div>
+                {oauthApp?.has_secret ? <span className="status-pill status-active">Secret saved</span> : null}
+              </div>
+              {oauthApp?.setup?.steps.length ? (
+                <ol>
+                  {oauthApp.setup.steps.map((step) => <li key={step}>{step}</li>)}
+                </ol>
+              ) : (
+                <ol>
+                  <li>Create an OAuth client in Google Cloud Console.</li>
+                  <li>Add the redirect URI below to your authorized redirect URIs.</li>
+                  <li>Enable the Google APIs for the services you plan to connect.</li>
+                </ol>
+              )}
+              {oauthApp?.setup?.links.length ? (
+                <ul className="oauth-setup-links">
+                  {oauthApp.setup.links.map((link) => (
+                    <li key={link.url}><a href={link.url} target="_blank" rel="noreferrer">{link.label}</a></li>
+                  ))}
+                </ul>
+              ) : null}
+              {oauthApp?.setup?.apis.length ? (
+                <div>
+                  <strong>Enable these APIs</strong>
+                  <ul>{oauthApp.setup.apis.map((api) => <li key={api}>{api}</li>)}</ul>
+                </div>
+              ) : null}
+              <div className="copy-value-row">
+                <label htmlFor="google-redirect-uri">Redirect URI</label>
+                <input id="google-redirect-uri" readOnly value={oauthApp?.redirect_uri ?? ""} />
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => void copyCatalogValue(oauthApp?.redirect_uri ?? "", "redirect")}
+                >
+                  {copiedValue === "redirect" ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <div className="copy-value-row">
+                <label htmlFor="google-oauth-scopes">Requested scopes</label>
+                <textarea id="google-oauth-scopes" readOnly value={oauthApp?.scopes.join(" ") ?? ""} />
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => void copyCatalogValue(oauthApp?.scopes.join(" ") ?? "", "scopes")}
+                >
+                  {copiedValue === "scopes" ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <form className="ingest-form" onSubmit={(event) => void saveOAuthApp(event)}>
+                <div className="form-field">
+                  <label htmlFor="google-oauth-client-id">OAuth client ID</label>
+                  <input
+                    id="google-oauth-client-id"
+                    value={oauthClientId}
+                    onChange={(event) => setOauthClientId(event.target.value)}
+                    required
+                    maxLength={512}
+                  />
+                </div>
+                <div className="form-field">
+                  <label htmlFor="google-oauth-client-secret">
+                    {oauthApp?.has_secret ? "Replace client secret (optional)" : "Client secret"}
+                  </label>
+                  <input
+                    id="google-oauth-client-secret"
+                    type="password"
+                    autoComplete="new-password"
+                    value={oauthClientSecret}
+                    onChange={(event) => setOauthClientSecret(event.target.value)}
+                    required={!oauthApp?.has_secret}
+                    maxLength={8192}
+                    placeholder={oauthApp?.has_secret ? "Saved secret is never shown" : "Paste once; it will not be shown again"}
+                  />
+                </div>
+                <button className="primary-button" disabled={busy || !oauthClientId.trim()}>
+                  Save OAuth app
+                </button>
+                {oauthApp?.source === "console" ? (
+                  <button className="text-button" type="button" disabled={busy} onClick={() => void deleteOAuthApp()}>
+                    Remove console app
+                  </button>
+                ) : null}
+              </form>
+            </section>
+          ) : null}
+          {plugin.can_sync ? (
+            <p className="connection-meta">
+              Sync schedule and review controls are available in Advanced connector controls below.
+            </p>
+          ) : null}
+          {plugin.auth_type !== "oauth2" && plugin.auth_type !== "none" ? (
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => {
+                setProvider(plugin.id);
+                setAdvancedOpen(true);
+                document.getElementById("saved-provider-connections")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }}
+            >
+              Manage token connection
+            </button>
+          ) : null}
+        </>
+      );
+    }
+    if (card.kind === "bridge") {
+      return (
+        <>
+          <p>Configure the developer app, connect an account, and review staged actions without placing credentials in environment files.</p>
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => {
+              setBridgeOpen(true);
+              document.getElementById("bridge-connections")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+          >
+            Open {card.title} setup and staged actions
+          </button>
+        </>
+      );
+    }
+    if (card.kind === "catalog" && card.app) {
+      const server = card.server;
+      return (
+        <>
+          <p>{card.app.url}</p>
+          <a href={card.app.docs_url} target="_blank" rel="noreferrer">Provider setup documentation</a>
+          {server ? (
+            <>
+              <div className="app-catalog-card-actions">
+                <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void refreshMcpServer(server)}>
+                  Refresh tools
+                </button>
+                {canManageMcp ? (
+                  <>
+                    <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void enableMcpTools(server, "read")}>
+                      Turn on read tools
+                    </button>
+                    <button className="text-button" disabled={busy || server.status !== "active"} onClick={() => void enableMcpTools(server, "all")}>
+                      Turn on all reviewed-safe tools
+                    </button>
+                  </>
+                ) : null}
+              </div>
+              <ul className="connection-list">
+                {server.tools.map((tool) => (
+                  <li className="connection-row" key={tool.id}>
+                    <span className="connection-alias">{tool.name}</span>
+                    <span className={`status-pill risk-${tool.risk}`}>{RISK_LABELS[tool.risk] ?? tool.risk}</span>
+                    <span>{tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}</span>
+                    {tool.screening_flags?.length ? <span>Flagged: {tool.screening_flags.join(", ")}</span> : null}
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => void updateMcpTool(server, tool, { status: tool.status === "enabled" ? "disabled" : "enabled" })}
+                    >
+                      {tool.status === "enabled" ? "Disable" : tool.status === "changed" ? "Enable reviewed tool" : "Enable"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="connection-meta">
+              {card.app.installed_server_id
+                ? "This app is installed. An admin can review its tools in the server controls."
+                : "First connection installs the provider server and starts its OAuth flow."}
+            </p>
+          )}
+        </>
+      );
+    }
+    if (card.kind === "custom" && card.plugin) {
+      const plugin = card.plugin;
+      return (
+        <>
+          <p>{plugin.description}</p>
+          {(connections[plugin.id] ?? []).map((row) => {
+            const health = connectionHealth(row);
+            return (
+              <div className="connection-row" key={row.id}>
+                <span className="connection-alias">{row.alias}</span>
+                <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
+                {health !== "connected" && plugin.auth_type === "oauth2" ? (
+                  <button className="text-button" disabled={busy} onClick={() => void connectOAuth(plugin, row.alias)}>
+                    Reconnect
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+          <button
+            className="text-button"
+            onClick={() => {
+              setProvider(plugin.id);
+              setAdvancedOpen(true);
+              document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }}
+          >
+            Open custom server controls
+          </button>
+        </>
+      );
+    }
+    if (card.kind === "custom" && card.server) {
+      return (
+        <>
+          <p>{card.server.url}</p>
+          <p>{card.server.tools.length} discovered tools. Review definitions before enabling them.</p>
+          <button
+            className="text-button"
+            onClick={() => {
+              setProvider(card.server!.plugin_id);
+              setAdvancedOpen(true);
+              document.getElementById("mcp-server-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }}
+          >
+            Open custom server controls
+          </button>
+        </>
+      );
+    }
+    return (
+      <>
+        <p>Custom MCP servers use the existing secure import and per-tool review controls.</p>
+        <button
+          className="text-button"
+          onClick={() => {
+            setAdvancedOpen(true);
+            document.getElementById("custom-mcp-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }}
+        >
+          Open custom server form
+        </button>
+      </>
+    );
+  }
+
   return (
-    <div className="ob-connections">
+    <div className="apps-catalog-page ob-connections">
+      <section className="apps-catalog panel-card" aria-label="App catalog">
+        <div className="section-heading">
+          <div>
+            <h2>Connect an app</h2>
+            <p>Browse apps, connect accounts, and keep every write under review.</p>
+          </div>
+          <label className="search-field">
+            <Search size={17} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search apps"
+              placeholder="Search apps"
+              value={catalogQuery}
+              onChange={(event) => setCatalogQuery(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className="tabs" role="group" aria-label="Filter apps">
+          {([
+            ["all", "All"],
+            ["connected", "Connected"],
+            ["attention", "Needs attention"],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={catalogFilter === value ? "active" : ""}
+              aria-pressed={catalogFilter === value}
+              onClick={() => setCatalogFilter(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {vaultStatus?.key_source === "file" ? (
+          <p role="note" className="vault-backup-notice">
+            Back up {vaultStatus.key_file_path} — without it saved connections can&apos;t be read.
+          </p>
+        ) : vaultStatus?.key_source === "none" ? (
+          <p role="note" className="vault-backup-notice">Vault not configured. Saved connections cannot be protected until a vault key is set up.</p>
+        ) : null}
+        {catalogFilter === "all" ? (
+          <>
+            <AppCardSection
+              title="Connected"
+              cards={connectedApps}
+              expandedApp={expandedApp}
+              onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
+              onAction={connectAppCard}
+              actionLabel={cardButtonLabel}
+              healthLabel={healthLabel}
+              renderDetails={(card) => renderAppCardDetails(card)}
+              empty="No connected apps yet."
+            />
+            <AppCardSection
+              title="Available"
+              cards={availableApps}
+              expandedApp={expandedApp}
+              onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
+              onAction={connectAppCard}
+              actionLabel={cardButtonLabel}
+              healthLabel={healthLabel}
+              renderDetails={(card) => renderAppCardDetails(card)}
+              empty="No apps match your search."
+            />
+          </>
+        ) : (
+          <AppCardSection
+            title={catalogFilter === "connected" ? "Connected" : "Needs attention"}
+            cards={catalogFilter === "connected" ? connectedApps : attentionApps}
+            expandedApp={expandedApp}
+            onToggle={(key) => setExpandedApp(expandedApp === key ? "" : key)}
+            onAction={connectAppCard}
+            actionLabel={cardButtonLabel}
+            healthLabel={healthLabel}
+            renderDetails={(card) => renderAppCardDetails(card)}
+            empty="No apps match this filter."
+          />
+        )}
+      </section>
+      <details
+        className="connector-advanced"
+        open={advancedOpen}
+        onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+      >
+        <summary>Advanced connector controls</summary>
+        <div className="connector-advanced-content">
       {canManageMcp ? (
-        <div className="panel-card">
+        <div className="panel-card" id="mcp-server-list">
           <h2>MCP servers</h2>
           <p>Import official remote MCP endpoints. Examples: GitHub https://api.githubcopilot.com/mcp/, Linear https://mcp.linear.app/mcp, and Notion https://mcp.notion.com/mcp — check the provider’s docs before connecting.</p>
-          <form className="ingest-form" onSubmit={createMcpServer}>
+          <form className="ingest-form" id="custom-mcp-form" onSubmit={createMcpServer}>
             <div className="form-field">
               <label htmlFor="mcp-server-name">Server name</label>
               <input id="mcp-server-name" value={mcpName} onChange={(event) => setMcpName(event.target.value)} required maxLength={80} />
@@ -2546,6 +3293,22 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                         </li>
                       ))}
                     </ul>
+                    <div className="app-catalog-card-actions">
+                      <button
+                        className="text-button"
+                        disabled={busy || server.status !== "active"}
+                        onClick={() => void enableMcpTools(server, "read")}
+                      >
+                        Turn on read tools
+                      </button>
+                      <button
+                        className="text-button"
+                        disabled={busy || server.status !== "active"}
+                        onClick={() => void enableMcpTools(server, "all")}
+                      >
+                        Turn on all reviewed-safe tools
+                      </button>
+                    </div>
                     <button className="text-button" disabled={busy} onClick={() => void deleteMcpServer(server)}>Delete server</button>
                   </li>
                 );
@@ -2612,7 +3375,7 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
         <p>Static content plugin services are off until an owner or admin switches them on. Imported MCP tools remain unavailable until reviewed and enabled. Fetched documents go to the review queue, never straight into the Brain.</p>
         {failed ? <EmptyState icon={<TriangleAlert />} title="Plugins unavailable">The plugin list did not load. Nothing was changed.</EmptyState> : (
           <ul className="connection-list">
-            {plugins.map((plugin) => (
+            {contentPlugins.map((plugin) => (
               <li key={plugin.id} className="connection-row">
                 <span className="connection-alias">{plugin.name}</span>
                 <span className="connection-meta">{plugin.description}</span>
@@ -2727,19 +3490,30 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
             <div className="form-field">
               <label htmlFor="connector-provider">Provider</label>
               <select id="connector-provider" value={current.id} onChange={(e) => { setProvider(e.target.value); setConnectionId(""); }}>
-                {ready.map((plugin) => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
+                {providerOptions.map((plugin) => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
               </select>
             </div>
+            {current.auth_type === "oauth2" && current.id === "google" && !current.oauth_ready ? (
+              <p>Complete the Google OAuth setup on its app card before connecting.</p>
+            ) : null}
             {saved.length > 0 ? (
-              <ul className="connection-list">
-                {saved.map((row) => (
-                  <li key={row.id} className="connection-row">
-                    <span className="connection-alias">{row.alias}</span>
-                    <span className="connection-meta">{row.account_label || current.name}</span>
-                    <span className={`status-pill status-${row.credential_state}`}>{CREDENTIAL_LABELS[row.credential_state]}</span>
-                    <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>Revoke</button>
-                  </li>
-                ))}
+              <ul className="connection-list" id="saved-provider-connections">
+                {saved.map((row) => {
+                  const health = connectionHealth(row);
+                  return (
+                    <li key={row.id} className="connection-row">
+                      <span className="connection-alias">{row.alias}</span>
+                      <span className="connection-meta">{row.account_label || current.name}</span>
+                      <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
+                      {health !== "connected" && current.auth_type === "oauth2" ? (
+                        <button className="text-button" disabled={busy} onClick={() => void connectOAuth(current, row.alias)}>
+                          Reconnect
+                        </button>
+                      ) : null}
+                      <button className="text-button" disabled={busy} onClick={() => void revoke(row)}>Disconnect</button>
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
             {current.auth_type === "none" ? (
@@ -2857,10 +3631,28 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                 <span className={`status-pill status-${call.status}`}>{call.status}</span>
                 <time className="connection-meta" dateTime={call.created_at}>{timeAgo(call.created_at)}</time>
               </li>
-            ))}
-          </ul>
+          ))}
+        </ul>
         ) : <p>No tool calls recorded yet.</p>}
       </div>
+        </div>
+      </details>
+      <details
+        className="bridge-app-controls panel-card"
+        id="bridge-connections"
+        open={bridgeOpen}
+        onToggle={(event) => setBridgeOpen(event.currentTarget.open)}
+      >
+        <summary>LinkedIn &amp; X developer apps, connections, and staged actions</summary>
+        <ConnectionsView
+          key={bridgeToolkit}
+          demo={demo}
+          initialToolkit={bridgeToolkit}
+          onChanged={onChanged}
+          onNotice={onNotice}
+          onError={onError}
+        />
+      </details>
     </div>
   );
 }
@@ -2868,12 +3660,6 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
 function isSwitchedOn(plugin: Plugin) {
   return plugin.enabled && plugin.services.some((service) => service.enabled);
 }
-
-const CREDENTIAL_LABELS: Record<PluginConnection["credential_state"], string> = {
-  stored: "Stored",
-  expired: "Expired",
-  none: "No token",
-};
 
 const RISK_LABELS: Record<string, string> = {
   read: "Read",
@@ -2899,21 +3685,21 @@ const SCOPE_PRESETS: Record<string, string> = {
   linkedin: "openid profile w_member_social",
 };
 
-export function ConnectionsView({ demo, onChanged, onNotice, onError }: { demo: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+export function ConnectionsView({ demo, initialToolkit = "x", onChanged, onNotice, onError }: { demo: boolean; initialToolkit?: string; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [actions, setActions] = useState<StagedAction[]>([]);
   const [stageTools, setStageTools] = useState<(PluginTool & { plugin: string })[]>([]);
-  const [toolkit, setToolkit] = useState("x");
-  const [alias, setAlias] = useState("personal-x");
+  const [toolkit, setToolkit] = useState(initialToolkit);
+  const [alias, setAlias] = useState(initialToolkit === "linkedin" ? "personal-linkedin" : "personal-x");
   const [stageTool, setStageTool] = useState("X_CREATE_POST");
   const [stageAlias, setStageAlias] = useState("");
   const [stageText, setStageText] = useState("");
-  const [appToolkit, setAppToolkit] = useState("x");
+  const [appToolkit, setAppToolkit] = useState(initialToolkit);
   const [appEnv, setAppEnv] = useState("production");
   const [appClientId, setAppClientId] = useState("");
   const [appSecret, setAppSecret] = useState("");
-  const [appScopes, setAppScopes] = useState(SCOPE_PRESETS.x);
+  const [appScopes, setAppScopes] = useState(SCOPE_PRESETS[initialToolkit] ?? SCOPE_PRESETS.x);
   const [orgScope, setOrgScope] = useState(false);
   const [redirectUri, setRedirectUri] = useState("");
   const [copied, setCopied] = useState(false);
