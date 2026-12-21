@@ -14,6 +14,14 @@ implicitly appended. To keep reading legacy rows, include the old key in the
 keyring with its existing id. For rows created by the single-key setting, that
 id is `sha256(decoded_key)[:12]`.
 
+When neither `BRAIN_VAULT_KEYS` nor `BRAIN_VAULT_KEY` nor OCI KMS is configured,
+the server creates `~/.brain-vault-key` with mode 600 and uses it as the local
+key. On the Oracle VM this is `/home/ubuntu/.brain-vault-key`. Back it up
+securely to a location separate from the database backup; losing this file
+makes saved connections unreadable. `BRAIN_VAULT_KEY` explicitly configured in
+the environment still takes precedence over the file. Set
+`BRAIN_VAULT_KEY_FILE=` to disable the fallback.
+
 Generate a new 32-byte key and store it directly in the deployment secret
 manager. Do not put production key material in source control, command history,
 or logs. The keyring entry is `<new-kid>:<new-base64url32>`.

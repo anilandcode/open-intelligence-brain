@@ -416,10 +416,16 @@ def approve_action(
         if resolved.manifest.mcp_auth_type != "none":
             try:
                 token = vault.access_token(
-                    db, connection, refresher=oauth_refresher(resolved.manifest)
+                    db,
+                    connection,
+                    refresher=oauth_refresher(db, connection.workspace_id, resolved.manifest),
                 )
             except vault.CredentialUnavailable as exc:
-                raise HTTPException(409, str(exc)) from None
+                status = "needs_reconnect" if connection.status == "needs_reconnect" else "expired"
+                raise HTTPException(
+                    409,
+                    f"{str(exc)}; {tool_runtime.connection_action_detail(resolved.manifest.id, status)}",
+                ) from None
 
         claimed = db.execute(
             update(StagedAction)
@@ -489,7 +495,12 @@ def approve_action(
             row.status = "FAILED"
             call_status = "error" if exc.code == "unauthorized" else "provider_error"
             call_error = exc.code
-            row.error = exc.code
+            if exc.code == "unauthorized":
+                vault.mark_needs_reconnect(connection)
+                call_error = tool_runtime.connection_action_detail(
+                    resolved.manifest.id, "needs_reconnect"
+                )
+            row.error = call_error
             http_status = exc.status_code
         kind, actor = actor_ref(access)
         row.decided_by_kind = kind

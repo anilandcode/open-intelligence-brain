@@ -51,7 +51,7 @@ oci = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["brain"]
-artifacts = ["brain/_console/**"]
+artifacts = ["brain/_console/**", "brain/plugins/mcp_catalog.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

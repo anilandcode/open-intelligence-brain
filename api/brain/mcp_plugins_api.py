@@ -24,6 +24,8 @@ from .plugins_schemas import (
     McpServerCreate,
     McpServerRead,
     McpServerToolRead,
+    McpServerToolsEnable,
+    McpServerToolsEnableRead,
     McpServerToolUpdate,
     McpServerUpdate,
 )
@@ -112,6 +114,7 @@ def _raise_plugin_error(exc: Exception) -> None:
         elif code in {
             "mcp_server_slug_exists",
             "mcp_oauth_needs_registration",
+            "mcp_oauth_registration_refused",
             "mcp_server_disabled",
             "plugin_not_enabled",
             "no_credential",
@@ -329,4 +332,60 @@ def update_mcp_server_tool(
         risk_source=tool.risk_source,
         status=tool.status,
         definition_sha256=tool.definition_sha256,
+    )
+
+
+@router.post(
+    "/{server_id}/tools/enable",
+    response_model=McpServerToolsEnableRead,
+)
+def enable_reviewed_mcp_tools(
+    server_id: str,
+    body: McpServerToolsEnable,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> McpServerToolsEnableRead:
+    _require_admin(access)
+    server = _server_or_404(db, access, server_id)
+    if server.status != "active":
+        raise HTTPException(409, "mcp_server_disabled")
+    pending = db.scalars(
+        select(McpServerTool).where(
+            McpServerTool.server_id == server.id,
+            McpServerTool.workspace_id == access.workspace_id,
+            McpServerTool.status == "pending_review",
+        )
+    ).all()
+    enabled = 0
+    skipped_screened = 0
+    skipped_out_of_scope = 0
+    for tool in pending:
+        try:
+            flags = json.loads(tool.screening_flags or "[]")
+        except ValueError:
+            flags = ["invalid_screening_data"]
+        if not isinstance(flags, list) or flags:
+            skipped_screened += 1
+            continue
+        if body.scope == "read" and tool.risk != "read":
+            skipped_out_of_scope += 1
+            continue
+        tool.status = "enabled"
+        enabled += 1
+    audit_access(
+        db,
+        access,
+        "mcp_server.tools_bulk_enabled",
+        (
+            f"{server.name}: scope={body.scope}; enabled={enabled}; "
+            f"skipped_screened={skipped_screened}; "
+            f"skipped_out_of_scope={skipped_out_of_scope}"
+        ),
+    )
+    db.commit()
+    return McpServerToolsEnableRead(
+        scope=body.scope,
+        enabled=enabled,
+        skipped_screened=skipped_screened,
+        skipped_out_of_scope=skipped_out_of_scope,
     )

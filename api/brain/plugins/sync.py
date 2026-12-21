@@ -228,7 +228,9 @@ def run_job(db: Session, job_id: str, worker_id: str, now: datetime | None = Non
         _finish(db, job, "paused", now, "plugin_not_enabled")
         return 0
     try:
-        token = access_token(db, connection, refresher=oauth_refresher(manifest))
+        token = access_token(
+            db, connection, refresher=oauth_refresher(db, connection.workspace_id, manifest)
+        )
         result = puller(job.service, token, job.cursor, now)
     except (CredentialUnavailable, VaultUnavailable) as exc:
         db.rollback()

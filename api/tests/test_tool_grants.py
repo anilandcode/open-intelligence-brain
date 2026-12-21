@@ -145,6 +145,8 @@ def test_owner_grants_are_scoped_to_key_connection_and_tool(client, google_conne
                 "id": google_connection["connection_id"],
                 "alias": "owner-google",
                 "account_label": "owner@example.com",
+                "health": "connected",
+                "connect_url": None,
             }
         ]
         for row in listing.json()

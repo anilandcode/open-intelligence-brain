@@ -424,7 +424,20 @@ class TestHostedMcpProviderTools:
         assert status == {"status": "PENDING", "result_urn": "", "error": ""}
         link = _hosted_tool("connect_link", plugin="google")
         assert link["url"].endswith("/#/console/connectors?plugin=google")
-        assert "connect it and grant this key" in link["message"]
+        assert link["status"] == "connected"
+        assert "Connectors" in link["message"]
+        with SessionLocal() as db:
+            connection = db.get(PluginConnection, hosted_tool_access["connection_id"])
+            connection.status = "needs_reconnect"
+            db.commit()
+        found = _hosted_tool("find_tools", query="gmail", plugin="google")
+        search_tool = next(item for item in found if item["name"] == "GOOGLE_GMAIL_SEARCH")
+        assert search_tool["connection_status"] == "needs_reconnect"
+        assert search_tool["connect_url"].endswith("/#/console/connectors?plugin=google")
+        link = _hosted_tool("connect_link", plugin="google")
+        assert link["status"] == "needs_reconnect"
+        assert "needs reconnect" in link["message"]
+        assert link["url"].endswith("/#/console/connectors?plugin=google")
         assert len(calls) == 1
 
     def test_bootstrap_and_other_callers_get_no_tool_access(

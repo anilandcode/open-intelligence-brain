@@ -731,6 +731,43 @@ def test_refresh_review_state_workspace_isolation_and_untrusted_read(client, mon
     assert removed.json()["tools"][0]["status"] == "disabled"
 
 
+def test_unauthorized_mcp_read_marks_connection_for_reconnect(client, monkeypatch):
+    _, owner_headers = _human_session()
+    imported = _import_server(client, owner_headers)
+    server_id = imported.json()["id"]
+    monkeypatch.setattr(
+        mcp_client,
+        "list_tools",
+        lambda *_args, **_kwargs: [_tool_definition("search", annotations={"readOnlyHint": True})],
+    )
+    refreshed = _refresh(client, owner_headers, server_id)
+    tool = refreshed.json()["tools"][0]
+    enabled = client.patch(
+        f"/api/v1/mcp-servers/{server_id}/tools/{tool['id']}",
+        headers=owner_headers,
+        json={"status": "enabled"},
+    )
+    assert enabled.status_code == 200
+    connection = client.get("/api/v1/plugins/mcp-acme/connections", headers=owner_headers).json()[0]
+
+    def unauthorized(*_args, **_kwargs):
+        raise mcp_client.McpError("unauthorized", status_code=401)
+
+    monkeypatch.setattr(mcp_client, "call_tool", unauthorized)
+    rejected = client.post(
+        "/api/v1/tools/MCP_ACME_SEARCH/run",
+        headers=owner_headers,
+        json={"connection_id": connection["id"], "arguments": {"query": "roadmap"}},
+    )
+    assert rejected.status_code == 409
+    assert "needs_reconnect" in rejected.json()["detail"]
+    assert "/#/console/connectors?plugin=mcp-acme" in rejected.json()["detail"]
+    listed_connection = client.get(
+        "/api/v1/plugins/mcp-acme/connections", headers=owner_headers
+    ).json()[0]
+    assert listed_connection["health"] == "needs_reconnect"
+
+
 def test_flagged_mcp_description_forces_review_even_when_hash_is_unchanged(client, monkeypatch):
     _, owner_headers = _human_session()
     imported = _import_server(client, owner_headers)
@@ -882,6 +919,57 @@ def test_mcp_writes_are_approved_once_and_unknown_outcomes_are_not_retried(clien
     )
     assert duplicate_unknown.status_code == 409
     assert len(calls) == before
+
+
+def test_unauthorized_mcp_write_approval_marks_connection_for_reconnect(client, monkeypatch):
+    _, owner_headers = _human_session()
+    imported = _import_server(client, owner_headers)
+    server_id = imported.json()["id"]
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"title": {"type": "string"}},
+        "required": ["title"],
+    }
+    monkeypatch.setattr(
+        mcp_client,
+        "list_tools",
+        lambda *_args, **_kwargs: [_tool_definition("create", input_schema=schema)],
+    )
+    refreshed = _refresh(client, owner_headers, server_id)
+    tool = refreshed.json()["tools"][0]
+    enabled = client.patch(
+        f"/api/v1/mcp-servers/{server_id}/tools/{tool['id']}",
+        headers=owner_headers,
+        json={"status": "enabled"},
+    )
+    assert enabled.status_code == 200
+    connection = client.get("/api/v1/plugins/mcp-acme/connections", headers=owner_headers).json()[0]
+    staged = client.post(
+        "/api/v1/staged-actions",
+        headers=owner_headers,
+        json={
+            "tool_name": "MCP_ACME_CREATE",
+            "connection_id": connection["id"],
+            "payload": {"title": "Approved request"},
+        },
+    )
+    assert staged.status_code == 201
+
+    def unauthorized(*_args, **_kwargs):
+        raise mcp_client.McpError("unauthorized", status_code=401)
+
+    monkeypatch.setattr(mcp_client, "call_tool", unauthorized)
+    approved = client.post(
+        f"/api/v1/staged-actions/{staged.json()['id']}/approve",
+        headers=owner_headers,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "FAILED"
+    assert "needs_reconnect" in approved.json()["error"]
+    assert "/#/console/connectors?plugin=mcp-acme" in approved.json()["error"]
+    listed = client.get("/api/v1/plugins/mcp-acme/connections", headers=owner_headers).json()
+    assert listed[0]["health"] == "needs_reconnect"
 
 
 def test_refresh_skips_invalid_and_oversized_schemas(client, monkeypatch):
@@ -1049,7 +1137,9 @@ def test_oauth_requests_use_pkce_resource_and_vault(client, monkeypatch):
         manifest = registry.manifest_for(db, DEFAULT_WORKSPACE_ID, plugin_id)
         connection_row = db.get(PluginConnection, connection["id"])
         refreshed = vault.access_token(
-            db, connection_row, refresher=runtime.oauth_refresher(manifest)
+            db,
+            connection_row,
+            refresher=runtime.oauth_refresher(db, connection_row.workspace_id, manifest),
         )
         assert refreshed == "mcp-access-secret"
     token_forms = [

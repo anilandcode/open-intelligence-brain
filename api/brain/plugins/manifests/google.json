@@ -3,6 +3,40 @@
   "name": "Google",
   "version": "1.0.0",
   "description": "Reads sync into review. Write services are separate switches, and their actions wait for approval.",
+  "setup": {
+    "console_url": "https://console.cloud.google.com/apis/credentials",
+    "steps": [
+      "Create or choose a Google Cloud project.",
+      "Configure the OAuth consent screen and add the requested scopes under Data access.",
+      "For an external app, set Audience to In production when you are ready to connect real accounts.",
+      "Create an OAuth client ID for a Web application and add the redirect URI shown below.",
+      "Copy the client ID and client secret into this setup wizard, then save."
+    ],
+    "links": [
+      {
+        "label": "Google Cloud credentials",
+        "url": "https://console.cloud.google.com/apis/credentials"
+      },
+      {
+        "label": "OAuth consent screen and data access",
+        "url": "https://console.cloud.google.com/auth/overview"
+      },
+      {
+        "label": "Google API library",
+        "url": "https://console.cloud.google.com/apis/library"
+      }
+    ],
+    "apis": [
+      "Gmail API",
+      "Google Drive API",
+      "Google Calendar API",
+      "Google Docs API",
+      "Google Sheets API",
+      "Google Slides API",
+      "People API",
+      "Tasks API"
+    ]
+  },
   "auth": {
     "type": "oauth2",
     "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",

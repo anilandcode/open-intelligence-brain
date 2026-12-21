@@ -196,7 +196,7 @@ def discover_oauth(server_url: str, plugin_id: str) -> tuple[dict, str, set[str]
         ),
     )
     if registration.status_code in {400, 401, 403, 404, 405, 409, 422}:
-        raise McpPluginError("mcp_oauth_needs_registration")
+        raise McpPluginError("mcp_oauth_registration_refused")
     if registration.status_code < 200 or registration.status_code >= 300:
         raise McpPluginError("mcp_oauth_registration_failed")
     client_data = _json_object(registration)
@@ -318,13 +318,14 @@ def import_server(
 
 def refresh_tools(
     db: Session,
-    access: WorkspaceAccess,
+    access: WorkspaceAccess | str,
     server: McpServer,
     connection: PluginConnection,
 ) -> list[McpServerTool]:
+    workspace_id = access if isinstance(access, str) else access.workspace_id
     if server.status != "active":
         raise McpPluginError("mcp_server_disabled")
-    if "tools" not in enabled_services(plugin_row(db, access.workspace_id, f"mcp-{server.slug}")):
+    if "tools" not in enabled_services(plugin_row(db, workspace_id, f"mcp-{server.slug}")):
         raise McpPluginError("plugin_not_enabled")
     try:
         declared_hosts = json.loads(server.declared_hosts or "[]")
@@ -332,7 +333,7 @@ def refresh_tools(
         raise McpPluginError("invalid_declared_hosts") from None
     if not isinstance(declared_hosts, list) or not declared_hosts:
         raise McpPluginError("invalid_declared_hosts")
-    manifest = manifest_for(db, access.workspace_id, f"mcp-{server.slug}")
+    manifest = manifest_for(db, workspace_id, f"mcp-{server.slug}")
     if manifest is None:
         raise McpPluginError("mcp_server_not_found")
     token = None
@@ -341,16 +342,22 @@ def refresh_tools(
             token = vault.access_token(
                 db,
                 connection,
-                refresher=oauth_refresher(manifest),
+                refresher=oauth_refresher(db, connection.workspace_id, manifest),
             )
         except vault.CredentialUnavailable as exc:
             raise McpPluginError(str(exc)) from None
     db.commit()
-    tools = mcp_client.list_tools(
-        server.url,
-        token=token,
-        allowed_hosts=set(declared_hosts),
-    )
+    try:
+        tools = mcp_client.list_tools(
+            server.url,
+            token=token,
+            allowed_hosts=set(declared_hosts),
+        )
+    except mcp_client.McpError as exc:
+        if exc.code == "unauthorized":
+            vault.mark_needs_reconnect(connection)
+            db.commit()
+        raise
     now = datetime.now(UTC)
     seen_remote_names: set[str] = set()
     seen_names: set[str] = set()
@@ -400,7 +407,7 @@ def refresh_tools(
         )
         collision = db.scalar(
             select(McpServerTool).where(
-                McpServerTool.workspace_id == access.workspace_id,
+                McpServerTool.workspace_id == workspace_id,
                 McpServerTool.name == tool_name,
                 McpServerTool.server_id != server.id,
             )
@@ -411,7 +418,7 @@ def refresh_tools(
             row = McpServerTool(
                 id=new_id("mct"),
                 server_id=server.id,
-                workspace_id=access.workspace_id,
+                workspace_id=workspace_id,
                 remote_name=remote_name,
                 name=tool_name,
                 description=description[:300] or f"Remote MCP tool {remote_name}"[:300],
@@ -441,7 +448,7 @@ def refresh_tools(
     existing = db.scalars(
         select(McpServerTool).where(
             McpServerTool.server_id == server.id,
-            McpServerTool.workspace_id == access.workspace_id,
+            McpServerTool.workspace_id == workspace_id,
         )
     ).all()
     for row in existing:

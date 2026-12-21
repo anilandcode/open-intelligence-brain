@@ -24,6 +24,7 @@ No route returns a token. A connection belongs to one user in one workspace.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
@@ -86,6 +87,7 @@ from .plugins_schemas import (
 from .services import audit
 
 router = APIRouter(prefix="/api/v1", tags=["Plugins"])
+logger = logging.getLogger(__name__)
 
 
 def _resolve_access(
@@ -104,7 +106,9 @@ def _manifest_or_404(db: Session, workspace_id: str, plugin_id: str) -> PluginMa
     return manifest
 
 
-def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
+def _plugin_read(
+    db: Session, workspace_id: str, manifest: PluginManifest, row: Plugin | None
+) -> PluginRead:
     on = enabled_services(row)
     settings = get_settings()
     return PluginRead(
@@ -116,7 +120,8 @@ def _plugin_read(manifest: PluginManifest, row: Plugin | None) -> PluginRead:
         enabled=bool(row and row.enabled),
         can_ingest=manifest.ingest_tool is not None,
         can_sync=any(t.handler == "sync.pull" for t in manifest.tools),
-        oauth_ready=manifest.auth.type == "oauth2" and oauth_client_for(manifest) is not None,
+        oauth_ready=manifest.auth.type == "oauth2"
+        and oauth_client_for(db, workspace_id, manifest) is not None,
         gmail_push_ready=manifest.id == "google"
         and bool(
             settings.google_pubsub_topic
@@ -153,7 +158,13 @@ def find_tools(
     require_scope(access, "tools:run")
     return [
         ToolCatalogRead.model_validate(item)
-        for item in tool_runtime.list_available_tools(db, access, query=query, plugin=plugin)
+        for item in tool_runtime.list_available_tools(
+            db,
+            access,
+            query=query,
+            plugin=plugin,
+            include_unconnected=access.credential_id is None,
+        )
     ]
 
 
@@ -301,6 +312,19 @@ def list_tool_calls(
 
 def _connection_read(db: Session, row: PluginConnection) -> PluginConnectionRead:
     state, expires_at = vault.credential_state(db, row)
+    if row.status == "needs_reconnect":
+        health = "needs_reconnect"
+    elif row.status != "active":
+        health = "expired"
+    elif state == "none" and (
+        (manifest := manifest_for(db, row.workspace_id, row.plugin_id)) is None
+        or manifest.mcp_auth_type != "none"
+    ):
+        health = "expired"
+    elif state == "expired" and not vault.stored_refresh_token(db, row):
+        health = "expired"
+    else:
+        health = "connected"
     return PluginConnectionRead(
         id=row.id,
         plugin_id=row.plugin_id,
@@ -310,6 +334,7 @@ def _connection_read(db: Session, row: PluginConnection) -> PluginConnectionRead
         account_label=row.account_label,
         credential_state=state if row.status == "active" else "none",
         expires_at=expires_at,
+        health=health,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -325,7 +350,7 @@ def list_plugins(
         for row in db.scalars(select(Plugin).where(Plugin.workspace_id == access.workspace_id))
     }
     return [
-        _plugin_read(manifest, rows.get(manifest.id))
+        _plugin_read(db, access.workspace_id, manifest, rows.get(manifest.id))
         for manifest in manifest_catalog(db, access.workspace_id).values()
     ]
 
@@ -376,7 +401,7 @@ def update_plugin(
     )
     db.commit()
     db.refresh(row)
-    return _plugin_read(manifest, row)
+    return _plugin_read(db, access.workspace_id, manifest, row)
 
 
 def _owned(db: Session, access: WorkspaceAccess, plugin_id: str):
@@ -545,9 +570,26 @@ def plugin_oauth_callback(
             pass
         return _console("denied")
     try:
-        oauth.complete(db, plugin_id, state, code)
+        connection = oauth.complete(db, plugin_id, state, code)
     except oauth.OAuthError as exc:
         return _console(exc.code)
+    if plugin_id.startswith("mcp-"):
+        from .plugins import mcp_plugins
+        from .plugins.models import McpServer
+
+        server = db.scalar(
+            select(McpServer).where(
+                McpServer.workspace_id == connection.workspace_id,
+                McpServer.slug == plugin_id.removeprefix("mcp-"),
+            )
+        )
+        if server is not None:
+            try:
+                mcp_plugins.refresh_tools(db, connection.workspace_id, server, connection)
+                db.commit()
+            except Exception:
+                db.rollback()
+                logger.warning("MCP tool refresh after OAuth callback failed")
     return _console("connected")
 
 

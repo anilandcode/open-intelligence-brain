@@ -22,8 +22,8 @@ from ..config import get_settings
 from ..connectors import ConnectorError, FetchedDocument, get_connector
 from . import egress
 from .manifest import PluginManifest
-from .models import PluginConnection
-from .vault import CredentialUnavailable, Refresher, TokenBundle, access_token
+from .models import PluginConnection, PluginOAuthApp
+from .vault import CredentialUnavailable, Refresher, TokenBundle, access_token, open_secret
 
 REFRESH_TIMEOUT = 20.0
 
@@ -54,7 +54,7 @@ def owned_connection(
     )
 
 
-def oauth_client(plugin_id: str) -> dict[str, str] | None:
+def _server_oauth_client(plugin_id: str) -> dict[str, str] | None:
     raw = get_settings().plugin_oauth_clients
     if not raw:
         return None
@@ -71,19 +71,44 @@ def oauth_client(plugin_id: str) -> dict[str, str] | None:
     }
 
 
-def oauth_client_for(manifest: PluginManifest) -> dict[str, str] | None:
+def oauth_client(db: Session, workspace_id: str, plugin_id: str) -> dict[str, str] | None:
+    row = db.scalar(
+        select(PluginOAuthApp).where(
+            PluginOAuthApp.workspace_id == workspace_id,
+            PluginOAuthApp.plugin_id == plugin_id,
+        )
+    )
+    if row is not None:
+        secret = ""
+        if row.secret_ciphertext and row.secret_nonce:
+            secret = open_secret(
+                row.secret_ciphertext,
+                row.secret_nonce,
+                record_id=row.plugin_id,
+                workspace_id=row.workspace_id,
+                wrapped_dek=row.secret_wrapped_dek,
+                kek_id=row.secret_kek_id,
+                format=row.secret_format or 1,
+            )
+        return {"client_id": row.client_id, "client_secret": secret}
+    return _server_oauth_client(plugin_id)
+
+
+def oauth_client_for(
+    db: Session, workspace_id: str, manifest: PluginManifest
+) -> dict[str, str] | None:
     if manifest.mcp_url:
         if manifest.mcp_auth_type != "oauth" or not manifest.mcp_client_id:
             return None
         return {"client_id": manifest.mcp_client_id}
-    return oauth_client(manifest.id)
+    return oauth_client(db, workspace_id, manifest.id)
 
 
-def oauth_refresher(manifest: PluginManifest) -> Refresher | None:
+def oauth_refresher(db: Session, workspace_id: str, manifest: PluginManifest) -> Refresher | None:
     """Exchange a refresh token at the manifest's token URL, server-side."""
     if manifest.auth.type != "oauth2":
         return None
-    client = oauth_client_for(manifest)
+    client = oauth_client_for(db, workspace_id, manifest)
     if client is None:
         return None
 
@@ -155,7 +180,11 @@ def fetch_document(
     """Read one document with a one-time token or a stored connection."""
     if connection is not None:
         try:
-            token = access_token(db, connection, refresher=oauth_refresher(manifest))
+            token = access_token(
+                db,
+                connection,
+                refresher=oauth_refresher(db, connection.workspace_id, manifest),
+            )
         except CredentialUnavailable as exc:
             raise ConnectorError(f"Connection credential unavailable: {exc}") from exc
     if not token:

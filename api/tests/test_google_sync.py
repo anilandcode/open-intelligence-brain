@@ -25,8 +25,8 @@ from brain.models import (
     SourceVersion,
     Workspace,
 )
-from brain.plugins import google, oauth, sync, vault
-from brain.plugins.models import OAuthState, PluginConnection, SyncedItem, SyncJob
+from brain.plugins import google, oauth, runtime, sync, vault
+from brain.plugins.models import OAuthState, PluginConnection, SyncedItem, SyncJob, VaultEntry
 from brain.plugins.registry import load_manifests
 
 OWNER = {"X-Brain-Token": "test-token"}
@@ -215,7 +215,9 @@ class TestOAuth:
             assert vault.stored_refresh_token(db, row) == REFRESH
             details = " ".join(e.detail for e in db.scalars(select(AuditEvent)))
         assert client.get("/api/v1/plugins/google/connections", headers=OWNER).json() == []
-        listed = json.dumps(client.get("/api/v1/plugins/google/connections", headers=MEMBER).json())
+        listed_connections = client.get("/api/v1/plugins/google/connections", headers=MEMBER).json()
+        assert listed_connections[0]["health"] == "connected"
+        listed = json.dumps(listed_connections)
         for secret in (ACCESS, REFRESH, "auth-code"):
             assert secret not in listed and secret not in details
 
@@ -275,6 +277,107 @@ class TestOAuth:
             assert [r.id for r in rows] == [first["id"]]
             assert vault.access_token(db, rows[0]) == "ya29.second"
             assert vault.stored_refresh_token(db, rows[0]) == REFRESH
+
+    def test_reconnect_reactivates_and_replaces_the_same_alias_connection(
+        self, client, google_ready, monkeypatch
+    ):
+        first, _ = _connect(client, monkeypatch)
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, first["id"])
+            row.status = "needs_reconnect"
+            db.commit()
+
+        endpoint = TokenEndpoint(
+            {"access_token": "ya29.reconnected", "refresh_token": "1//new", "expires_in": 3600}
+        )
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        _callback(client, _start(client)["state"][0])
+
+        connections = client.get("/api/v1/plugins/google/connections", headers=OWNER).json()
+        assert len(connections) == 1
+        assert connections[0]["id"] == first["id"]
+        assert connections[0]["status"] == "active"
+        assert connections[0]["health"] == "connected"
+        with SessionLocal() as db:
+            rows = db.scalars(select(PluginConnection)).all()
+            assert len(rows) == 1
+            assert vault.access_token(db, rows[0]) == "ya29.reconnected"
+            assert vault.stored_refresh_token(db, rows[0]) == "1//new"
+            assert db.scalar(select(func.count()).select_from(VaultEntry)) == 1
+
+    def test_rejected_refresh_marks_connection_for_reconnect(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, _ = _connect(client, monkeypatch)
+        monkeypatch.setattr(
+            oauth.httpx, "post", TokenEndpoint({"error": "invalid_grant"}, status=400)
+        )
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            entry = db.get(VaultEntry, row.id)
+            entry.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+            refresher = runtime.oauth_refresher(db, row.workspace_id, load_manifests()["google"])
+            with pytest.raises(vault.CredentialUnavailable, match="refresh_rejected"):
+                vault.access_token(db, row, refresher=refresher)
+
+        listed = client.get("/api/v1/plugins/google/connections", headers=OWNER).json()
+        assert listed[0]["status"] == "needs_reconnect"
+        assert listed[0]["health"] == "needs_reconnect"
+
+    def test_rejected_refresh_does_not_overwrite_a_concurrent_successful_refresh(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, _ = _connect(client, monkeypatch)
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            entry = db.get(VaultEntry, row.id)
+            entry.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+
+            def rejected_after_winner(_bundle):
+                with SessionLocal() as other:
+                    winner = other.get(PluginConnection, connection["id"])
+                    vault.store(
+                        other,
+                        winner,
+                        vault.TokenBundle(
+                            access_token="ya29.concurrent-winner",
+                            refresh_token=REFRESH,
+                            expires_at=datetime.now(UTC) + timedelta(hours=1),
+                        ),
+                    )
+                    other.commit()
+                raise vault.CredentialUnavailable("refresh_rejected")
+
+            with pytest.raises(vault.CredentialUnavailable, match="refresh_rejected"):
+                vault.access_token(db, row, refresher=rejected_after_winner)
+
+        listed = client.get("/api/v1/plugins/google/connections", headers=OWNER).json()
+        assert listed[0]["status"] == "active"
+        assert listed[0]["health"] == "connected"
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            assert vault.access_token(db, row) == "ya29.concurrent-winner"
+
+    def test_expired_connection_without_refresh_token_reports_expired_health(
+        self, client, google_ready, monkeypatch
+    ):
+        connection, _ = _connect(client, monkeypatch)
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, connection["id"])
+            vault.store(
+                db,
+                row,
+                vault.TokenBundle(
+                    access_token="ya29.expired",
+                    expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                ),
+            )
+            db.commit()
+
+        listed = client.get("/api/v1/plugins/google/connections", headers=OWNER).json()
+        assert listed[0]["health"] == "expired"
 
 
 def _fake_google(monkeypatch, pages, seen=None):

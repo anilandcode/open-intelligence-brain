@@ -100,9 +100,10 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-3-small"
 
     # Token vault for plugin connections: 32 random bytes, URL-safe base64.
-    # Empty keeps stored connections unavailable; one-time tokens still work.
+    # If unset, vault_key_file supplies a local key unless explicitly disabled.
     vault_key: str = Field(default="", repr=False)
     vault_keys: str = Field(default="", repr=False)
+    vault_key_file: str = "~/.brain-vault-key"
     vault_oci_key_ocid: str = ""
     vault_oci_crypto_endpoint: str = ""
     # JSON map of plugin id -> {"client_id", "client_secret"} used only for

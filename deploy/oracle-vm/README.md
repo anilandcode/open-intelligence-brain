@@ -86,6 +86,13 @@ credentials and must not be compiled into the frontend.
 
 Keep `/home/ubuntu/.brain-env` mode 600 and owned by `ubuntu`; it contains
 database, identity, bridge and owner credentials and must not be committed.
+If no `BRAIN_VAULT_KEY`, `BRAIN_VAULT_KEYS` or OCI KMS key is configured, the
+API and worker create `/home/ubuntu/.brain-vault-key` with mode 600 and use it
+to encrypt saved connections. `BRAIN_VAULT_KEY` still takes precedence over the
+file. Back up the file securely to a location separate from the database
+backups (`/home/ubuntu/backups` and `/var/backups/open-brain`); losing it makes
+saved provider connections unreadable. Deploy cleanup is confined to
+`/home/ubuntu/brain`, so the default key file survives releases.
 With `BRAIN_PUBLIC_BASE_URL=https://brain.trulyagentic.io`, the app refuses the
 default owner token and demo seeding. Only addresses in
 `BRAIN_BOOTSTRAP_ALLOWED_EMAILS` can claim the first-owner role on a public

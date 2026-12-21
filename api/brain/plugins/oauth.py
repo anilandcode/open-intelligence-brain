@@ -57,7 +57,7 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
     """Remember who asked and return the provider's consent URL."""
     if manifest.auth.type != "oauth2":
         raise OAuthError("not_an_oauth_plugin")
-    client = oauth_client_for(manifest)
+    client = oauth_client_for(db, access.workspace_id, manifest)
     if client is None:
         raise OAuthError("oauth_client_not_configured")
     if not vault.is_configured():
@@ -170,7 +170,9 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
     if pending["expires_at"] <= datetime.now(UTC):
         raise OAuthError("state_expired")
     manifest = manifest_for(db, pending["workspace_id"], plugin_id)
-    client = oauth_client_for(manifest) if manifest is not None else None
+    client = (
+        oauth_client_for(db, pending["workspace_id"], manifest) if manifest is not None else None
+    )
     if manifest is None or client is None:
         raise OAuthError("oauth_client_not_configured")
     if not enabled_services(plugin_row(db, pending["workspace_id"], plugin_id)):
