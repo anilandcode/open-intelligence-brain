@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.10.0 — Connected tools (2026-12-21)
 
 - **Connected-tools SDKs and CLI**: the Python and TypeScript SDKs now wrap provider plugin connections, sync and push triggers, tool discovery and execution, staged approvals, grants, webhooks, reviewed MCP servers, tool policies, and vault status. The Python CLI exposes the same workflows with stdin-only provider token input, untrusted-result labels, digest-pinned approval prompts, and JSON output.
 - **Tool platform security hardening**: new vault entries use envelope encryption with key rotation and legacy reads; workspace tool policies are rechecked through approval; provider content is screened and flagged; per-actor tool reads and stages have database-backed limits. Optional PostgreSQL row-level security is off by default. See `docs/security-hardening-ops.md`.

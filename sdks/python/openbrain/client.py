@@ -74,7 +74,7 @@ class Brain:
         req_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "openbrain-python-sdk/2.9.0",
+            "User-Agent": "openbrain-python-sdk/2.10.0",
         }
         if self.api_key:
             req_headers["X-Brain-Token"] = self.api_key
@@ -149,7 +149,7 @@ class Brain:
         headers = {
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Accept": "application/json",
-            "User-Agent": "openbrain-python-sdk/2.9.0",
+            "User-Agent": "openbrain-python-sdk/2.10.0",
         }
         if self.api_key:
             headers["X-Brain-Token"] = self.api_key
