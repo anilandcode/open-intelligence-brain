@@ -726,6 +726,581 @@ def cmd_delete_source(args: argparse.Namespace) -> int:
         return 1
 
 
+def _api_error_message(exc: BrainError) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        detail = detail.get("detail", detail)
+    message = (
+        detail
+        if isinstance(detail, str) and detail
+        else json.dumps(detail, ensure_ascii=False)
+        if detail is not None
+        else str(exc)
+    )
+    if exc.status_code is not None:
+        message = f"HTTP {exc.status_code}: {message}"
+    if exc.status_code == 429 and exc.retry_after:
+        message = f"{message} (Retry-After: {exc.retry_after})"
+    return message
+
+
+def _connected_request(
+    args: argparse.Namespace,
+    operation: Any,
+    render: Any = None,
+) -> int:
+    try:
+        result = operation(get_client(args))
+    except BrainError as exc:
+        print(_api_error_message(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif render is not None:
+        render(result)
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _print_table(headers: list[str], rows: list[list[Any]]) -> None:
+    if not rows:
+        print("No entries.")
+        return
+    values = [[str(value) for value in row] for row in rows]
+    widths = [
+        max(len(header), *(len(row[index]) for row in values))
+        for index, header in enumerate(headers)
+    ]
+    print(
+        "  ".join(header.ljust(widths[index]) for index, header in enumerate(headers))
+    )
+    print("  ".join("-" * width for width in widths))
+    for row in values:
+        print(
+            "  ".join(row[index].ljust(widths[index]) for index in range(len(headers)))
+        )
+
+
+def _render_plugins(rows: list[dict[str, Any]]) -> None:
+    _print_table(
+        ["ID", "Name", "Enabled", "Services"],
+        [
+            [
+                row.get("id", ""),
+                row.get("name", ""),
+                "yes" if row.get("enabled") else "no",
+                ", ".join(
+                    service.get("id", "")
+                    for service in row.get("services", [])
+                    if service.get("enabled")
+                ),
+            ]
+            for row in rows
+        ],
+    )
+
+
+def cmd_plugins_list(args: argparse.Namespace) -> int:
+    return _connected_request(args, lambda client: client.plugins(), _render_plugins)
+
+
+def cmd_plugins_enable(args: argparse.Namespace) -> int:
+    services = args.service or None
+    return _connected_request(
+        args,
+        lambda client: client.set_plugin(
+            args.plugin_id, enabled=True, services=services
+        ),
+        lambda plugin: print(f"Enabled {plugin.get('id', args.plugin_id)}"),
+    )
+
+
+def cmd_plugins_disable(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.set_plugin(args.plugin_id, enabled=False),
+        lambda plugin: print(f"Disabled {plugin.get('id', args.plugin_id)}"),
+    )
+
+
+def cmd_connections(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Alias", "Status", "Credential"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("alias", ""),
+                    row.get("status", ""),
+                    row.get("credential_state", ""),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(
+        args, lambda client: client.connections(args.plugin_id), render
+    )
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    if args.oauth:
+        return _connected_request(
+            args,
+            lambda client: client.start_oauth(args.plugin_id, args.alias),
+            lambda result: (
+                print(
+                    f"Open this authorization URL:\n{result.get('authorize_url', '')}"
+                ),
+                print("Complete the provider sign-in in your browser."),
+            ),
+        )
+    token = sys.stdin.read().strip()
+    if not token:
+        print("No provider token was read from stdin.", file=sys.stderr)
+        return 1
+    return _connected_request(
+        args,
+        lambda client: client.connect_token(args.plugin_id, args.alias, token),
+        lambda connection: print(
+            f"Connected {args.plugin_id} as {connection.get('alias', args.alias)} "
+            f"({connection.get('id', '')})"
+        ),
+    )
+
+
+def cmd_disconnect(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.revoke_connection(args.plugin_id, args.connection_id),
+        lambda _: print(f"Disconnected {args.connection_id}"),
+    )
+
+
+def cmd_sync_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Plugin", "Service", "Status", "Items"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("plugin_id", ""),
+                    row.get("service", ""),
+                    row.get("status", ""),
+                    row.get("items_synced", 0),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.sync_jobs(), render)
+
+
+def cmd_sync_run(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.run_sync_job(args.job_id),
+        lambda job: print(f"Queued sync job {job.get('id', args.job_id)}"),
+    )
+
+
+def cmd_sync_push(args: argparse.Namespace) -> int:
+    if args.mode == "on":
+        operation = lambda client: client.start_push(args.job_id)
+        message = f"Enabled push for {args.job_id}"
+    else:
+        operation = lambda client: client.stop_push(args.job_id)
+        message = f"Disabled push for {args.job_id}"
+    return _connected_request(args, operation, lambda _: print(message))
+
+
+def cmd_triggers_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Job", "Service", "Status", "Expires"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("sync_job_id", ""),
+                    row.get("service", ""),
+                    row.get("status", ""),
+                    row.get("expires_at", ""),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.triggers(), render)
+
+
+def cmd_tools_find(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["Name", "Risk", "Approval", "Usable connections"],
+            [
+                [
+                    row.get("name", ""),
+                    row.get("risk", ""),
+                    "yes" if row.get("needs_approval") else "no",
+                    ", ".join(
+                        f"{connection.get('alias', '')} ({connection.get('id', '')})"
+                        for connection in row.get("connections", [])
+                    ),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(
+        args,
+        lambda client: client.find_tools(args.query, args.plugin or ""),
+        render,
+    )
+
+
+def cmd_tools_schema(args: argparse.Namespace) -> int:
+    return _connected_request(args, lambda client: client.tool_schema(args.name))
+
+
+def _parse_tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
+    if args.args_json is not None and args.args_file is not None:
+        raise ValueError("choose either --args or --args-file")
+    if (args.args_json is not None or args.args_file is not None) and args.key_values:
+        raise ValueError("choose JSON arguments or key=value arguments")
+    if args.args_json is not None:
+        parsed = json.loads(args.args_json)
+    elif args.args_file is not None:
+        parsed = json.loads(Path(args.args_file).read_text(encoding="utf-8"))
+    else:
+        parsed = {}
+        for item in args.key_values:
+            key, separator, raw_value = item.partition("=")
+            if not separator or not key:
+                raise ValueError(f"expected KEY=VALUE, got {item!r}")
+            try:
+                value = json.loads(raw_value)
+            except json.JSONDecodeError:
+                value = raw_value
+            parsed[key] = value
+    if not isinstance(parsed, dict):
+        raise TypeError("tool arguments must be a JSON object")
+    return parsed
+
+
+def _render_tool_result(result: dict[str, Any]) -> None:
+    if result.get("untrusted"):
+        print(bold("UNTRUSTED PROVIDER CONTENT"))
+        flags = result.get("screening", {}).get("flags", [])
+        if flags:
+            print(f"Screening flags: {', '.join(flags)}")
+        print(json.dumps(result.get("data", {}), indent=2, ensure_ascii=False))
+    elif result.get("id") and result.get("status"):
+        action_id = result["id"]
+        print(f"Staged {action_id} — waiting for approval")
+        print(f"Approve with: openbrain actions approve {action_id}")
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def cmd_tools_run(args: argparse.Namespace) -> int:
+    try:
+        arguments = _parse_tool_arguments(args)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"Invalid tool arguments: {exc}", file=sys.stderr)
+        return 1
+    return _connected_request(
+        args,
+        lambda client: client.run_tool(args.name, args.connection_id, arguments),
+        _render_tool_result,
+    )
+
+
+def cmd_tool_calls(args: argparse.Namespace) -> int:
+    return _connected_request(args, lambda client: client.tool_calls(args.limit))
+
+
+def cmd_actions_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Tool", "Risk", "Status", "Payload SHA-256"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("tool_name", ""),
+                    row.get("risk", ""),
+                    row.get("status", ""),
+                    row.get("payload_sha256", ""),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(
+        args, lambda client: client.staged_actions(args.status), render
+    )
+
+
+def _print_action_summary(action: dict[str, Any], stream: Any) -> None:
+    print(f"Staged action: {action.get('id', '')}", file=stream)
+    print(f"Tool: {action.get('tool_name', '')}", file=stream)
+    print(f"Risk: {action.get('risk', '')}", file=stream)
+    print(f"Connection: {action.get('connection_id', '')}", file=stream)
+    print(f"Payload SHA-256: {action.get('payload_sha256', '')}", file=stream)
+    print("Staged request summary:", file=stream)
+    print(
+        json.dumps(action.get("payload", {}), indent=2, ensure_ascii=False),
+        file=stream,
+    )
+
+
+def cmd_actions_approve(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    try:
+        actions = client.staged_actions()
+        action = next((row for row in actions if row.get("id") == args.action_id), None)
+        if action is None:
+            print("staged_action_not_found", file=sys.stderr)
+            return 1
+        _print_action_summary(action, sys.stderr if args.json else sys.stdout)
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print(
+                    "Refusing approval without an interactive confirmation; pass --yes.",
+                    file=sys.stderr,
+                )
+                return 1
+            sys.stderr.write("Approve this staged action? [y/N] ")
+            sys.stderr.flush()
+            answer = sys.stdin.readline().strip().lower()
+            if answer not in {"y", "yes"}:
+                print("Approval cancelled.", file=sys.stderr)
+                return 1
+        result = client.approve_action(
+            args.action_id, payload_sha256=action.get("payload_sha256") or None
+        )
+    except BrainError as exc:
+        print(_api_error_message(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"Approved {args.action_id}: {result.get('status', '')}")
+    return 0
+
+
+def cmd_actions_reject(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.reject_action(args.action_id),
+        lambda action: print(
+            f"Rejected {action.get('id', args.action_id)}: {action.get('status', '')}"
+        ),
+    )
+
+
+def cmd_grants_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Credential", "Connection", "Tool"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("credential_id", ""),
+                    row.get("connection_id", ""),
+                    row.get("tool_name", ""),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.tool_grants(), render)
+
+
+def cmd_grants_add(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.grant_tools(
+            args.credential_id, args.connection_id, args.tool_names
+        ),
+        lambda rows: print(f"Granted {len(rows)} tool(s)"),
+    )
+
+
+def cmd_grants_revoke(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.revoke_grant(args.grant_id),
+        lambda _: print(f"Revoked grant {args.grant_id}"),
+    )
+
+
+def cmd_webhooks_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Name", "Channel", "Format", "Status"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("name", ""),
+                    row.get("channel", ""),
+                    row.get("format", ""),
+                    row.get("status", ""),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.webhooks(), render)
+
+
+def cmd_webhooks_create(args: argparse.Namespace) -> int:
+    def render(webhook: dict[str, Any]) -> None:
+        print(f"Webhook URL: {webhook.get('url', '')}")
+        print(f"Secret (shown once): {webhook.get('secret', '')}")
+        print("Store this secret securely; it will not be shown again.")
+
+    result = _connected_request(
+        args,
+        lambda client: client.create_webhook(args.name, args.channel, args.format),
+        render,
+    )
+    if args.json and result == 0:
+        print("The webhook secret will not be shown again.", file=sys.stderr)
+    return result
+
+
+def cmd_webhooks_delete(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.delete_webhook(args.webhook_id),
+        lambda _: print(f"Deleted webhook {args.webhook_id}"),
+    )
+
+
+def cmd_mcp_servers_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Slug", "Name", "Auth", "Status", "Tools"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("slug", ""),
+                    row.get("name", ""),
+                    row.get("auth_type", ""),
+                    row.get("status", ""),
+                    len(row.get("tools", [])),
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.mcp_servers(), render)
+
+
+def cmd_mcp_servers_add(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.add_mcp_server(
+            args.name, args.slug, args.server_url, args.auth_type
+        ),
+        lambda server: print(
+            f"Imported {server.get('name', args.name)} ({server.get('id', '')}); "
+            f"connect as {server.get('plugin_id', f'mcp-{args.slug}')}"
+        ),
+    )
+
+
+def cmd_mcp_servers_refresh(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.refresh_mcp_server(args.server_id),
+        lambda server: print(
+            f"Refreshed {server.get('name', args.server_id)}: "
+            f"{len(server.get('tools', []))} tool(s)"
+        ),
+    )
+
+
+def cmd_mcp_servers_tool(args: argparse.Namespace) -> int:
+    status = "enabled" if args.enable else "disabled" if args.disable else None
+    if status is None and args.risk is None:
+        print("Choose --enable, --disable, or --risk.", file=sys.stderr)
+        return 1
+    return _connected_request(
+        args,
+        lambda client: client.set_mcp_tool(
+            args.server_id, args.tool_id, status=status, risk=args.risk
+        ),
+        lambda tool: print(
+            f"{tool.get('name', args.tool_id)}: {tool.get('status', '')}, "
+            f"risk {tool.get('risk', '')}"
+        ),
+    )
+
+
+def cmd_mcp_servers_remove(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.delete_mcp_server(args.server_id),
+        lambda _: print(f"Removed MCP server {args.server_id}"),
+    )
+
+
+def cmd_rules_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Name", "Pattern", "Effect", "Applies to", "Enabled"],
+            [
+                [
+                    row.get("id", ""),
+                    row.get("name", ""),
+                    row.get("tool_pattern", ""),
+                    row.get("effect", ""),
+                    row.get("applies_to", ""),
+                    "yes" if row.get("enabled") else "no",
+                ]
+                for row in rows
+            ],
+        )
+
+    return _connected_request(args, lambda client: client.tool_policies(), render)
+
+
+def cmd_rules_add(args: argparse.Namespace) -> int:
+    domains = (
+        [domain for domain in args.domains.split(",") if domain]
+        if args.domains
+        else None
+    )
+    applies_to = "agent_keys" if args.agent_keys_only else "all"
+    return _connected_request(
+        args,
+        lambda client: client.create_tool_policy(
+            args.pattern,
+            args.effect,
+            recipient_domains=domains,
+            applies_to=applies_to,
+            name=args.pattern,
+        ),
+        lambda rule: print(
+            f"Created rule {rule.get('id', '')} for {rule.get('tool_pattern', args.pattern)}"
+        ),
+    )
+
+
+def cmd_rules_remove(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.delete_tool_policy(args.policy_id),
+        lambda _: print(f"Removed rule {args.policy_id}"),
+    )
+
+
+def cmd_vault_status(args: argparse.Namespace) -> int:
+    return _connected_request(args, lambda client: client.vault_status())
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -750,6 +1325,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output raw JSON",
     )
     common.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable ANSI color output",
+    )
+    common_without_url = argparse.ArgumentParser(add_help=False)
+    common_without_url.add_argument(
+        "--token", default=argparse.SUPPRESS, help="Access token"
+    )
+    common_without_url.add_argument(
+        "--workspace", default=argparse.SUPPRESS, help="Workspace ID"
+    )
+    common_without_url.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Output raw JSON",
+    )
+    common_without_url.add_argument(
         "--no-color",
         action="store_true",
         default=argparse.SUPPRESS,
@@ -957,6 +1551,244 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview deletion dependencies without deleting",
     )
     p_del_src.set_defaults(func=cmd_delete_source)
+
+    p_plugins = sub.add_parser(
+        "plugins", parents=[common], help="Manage provider plugins"
+    )
+    plugins_sub = p_plugins.add_subparsers(dest="plugins_action", required=True)
+    p_plugins_list = plugins_sub.add_parser(
+        "list", parents=[common], help="List available plugins"
+    )
+    p_plugins_list.set_defaults(func=cmd_plugins_list)
+    p_plugins_enable = plugins_sub.add_parser(
+        "enable", parents=[common], help="Enable a plugin"
+    )
+    p_plugins_enable.add_argument("plugin_id")
+    p_plugins_enable.add_argument(
+        "--service", action="append", help="Enable only the named service (repeatable)"
+    )
+    p_plugins_enable.set_defaults(func=cmd_plugins_enable)
+    p_plugins_disable = plugins_sub.add_parser(
+        "disable", parents=[common], help="Disable a plugin"
+    )
+    p_plugins_disable.add_argument("plugin_id")
+    p_plugins_disable.set_defaults(func=cmd_plugins_disable)
+
+    p_connect = sub.add_parser(
+        "connect", parents=[common], help="Connect a provider account"
+    )
+    p_connect.add_argument("plugin_id")
+    p_connect.add_argument("--alias", default="default")
+    connect_mode = p_connect.add_mutually_exclusive_group(required=True)
+    connect_mode.add_argument(
+        "--token-stdin", action="store_true", help="Read the provider token from stdin"
+    )
+    connect_mode.add_argument(
+        "--oauth", action="store_true", help="Print the provider authorization URL"
+    )
+    p_connect.set_defaults(func=cmd_connect)
+
+    p_connections = sub.add_parser(
+        "connections", parents=[common], help="List connections for a plugin"
+    )
+    p_connections.add_argument("plugin_id")
+    p_connections.set_defaults(func=cmd_connections)
+
+    p_disconnect = sub.add_parser(
+        "disconnect", parents=[common], help="Revoke a provider connection"
+    )
+    p_disconnect.add_argument("plugin_id")
+    p_disconnect.add_argument("connection_id")
+    p_disconnect.set_defaults(func=cmd_disconnect)
+
+    p_tools = sub.add_parser(
+        "tools", parents=[common], help="Discover and run connected tools"
+    )
+    tools_sub = p_tools.add_subparsers(dest="tools_action", required=True)
+    p_tools_find = tools_sub.add_parser(
+        "find", parents=[common], help="Find available tools"
+    )
+    p_tools_find.add_argument("query", nargs="?", default="")
+    p_tools_find.add_argument("--plugin", default="")
+    p_tools_find.set_defaults(func=cmd_tools_find)
+    p_tools_schema = tools_sub.add_parser(
+        "schema", parents=[common], help="Show a tool's input schema"
+    )
+    p_tools_schema.add_argument("name")
+    p_tools_schema.set_defaults(func=cmd_tools_schema)
+    p_tools_run = tools_sub.add_parser(
+        "run", parents=[common], help="Run a read tool or stage a write"
+    )
+    p_tools_run.add_argument("name")
+    p_tools_run.add_argument("--connection", dest="connection_id", required=True)
+    argument_source = p_tools_run.add_mutually_exclusive_group()
+    argument_source.add_argument("--args", dest="args_json")
+    argument_source.add_argument("--args-file")
+    p_tools_run.add_argument(
+        "key_values", nargs="*", metavar="KEY=VALUE", help="Tool arguments"
+    )
+    p_tools_run.set_defaults(func=cmd_tools_run)
+
+    p_actions = sub.add_parser(
+        "actions", parents=[common], help="Review staged provider actions"
+    )
+    actions_sub = p_actions.add_subparsers(dest="actions_action", required=True)
+    p_actions_list = actions_sub.add_parser(
+        "list", parents=[common], help="List staged actions"
+    )
+    p_actions_list.add_argument("--status", default="pending")
+    p_actions_list.set_defaults(func=cmd_actions_list)
+    p_actions_approve = actions_sub.add_parser(
+        "approve", parents=[common], help="Approve a staged action"
+    )
+    p_actions_approve.add_argument("action_id")
+    p_actions_approve.add_argument(
+        "--yes", action="store_true", help="Approve without an interactive prompt"
+    )
+    p_actions_approve.set_defaults(func=cmd_actions_approve)
+    p_actions_reject = actions_sub.add_parser(
+        "reject", parents=[common], help="Reject a staged action"
+    )
+    p_actions_reject.add_argument("action_id")
+    p_actions_reject.set_defaults(func=cmd_actions_reject)
+
+    p_grants = sub.add_parser(
+        "grants", parents=[common], help="Manage per-key tool grants"
+    )
+    grants_sub = p_grants.add_subparsers(dest="grants_action", required=True)
+    p_grants_list = grants_sub.add_parser(
+        "list", parents=[common], help="List tool grants"
+    )
+    p_grants_list.set_defaults(func=cmd_grants_list)
+    p_grants_add = grants_sub.add_parser(
+        "add", parents=[common], help="Grant tools to an API key"
+    )
+    p_grants_add.add_argument("--key", dest="credential_id", required=True)
+    p_grants_add.add_argument("--connection", dest="connection_id", required=True)
+    p_grants_add.add_argument("tool_names", nargs="+")
+    p_grants_add.set_defaults(func=cmd_grants_add)
+    p_grants_revoke = grants_sub.add_parser(
+        "revoke", parents=[common], help="Revoke a tool grant"
+    )
+    p_grants_revoke.add_argument("grant_id")
+    p_grants_revoke.set_defaults(func=cmd_grants_revoke)
+
+    p_sync = sub.add_parser("sync", parents=[common], help="Manage provider sync jobs")
+    sync_sub = p_sync.add_subparsers(dest="sync_action", required=True)
+    p_sync_list = sync_sub.add_parser("list", parents=[common], help="List sync jobs")
+    p_sync_list.set_defaults(func=cmd_sync_list)
+    p_sync_run = sync_sub.add_parser("run", parents=[common], help="Queue a sync job")
+    p_sync_run.add_argument("job_id")
+    p_sync_run.set_defaults(func=cmd_sync_run)
+    p_sync_push = sync_sub.add_parser(
+        "push", parents=[common], help="Enable or stop provider push"
+    )
+    p_sync_push.add_argument("mode", choices=["on", "off"])
+    p_sync_push.add_argument("job_id")
+    p_sync_push.set_defaults(func=cmd_sync_push)
+
+    p_triggers = sub.add_parser(
+        "triggers", parents=[common], help="Inspect provider triggers"
+    )
+    triggers_sub = p_triggers.add_subparsers(dest="triggers_action", required=True)
+    p_triggers_list = triggers_sub.add_parser(
+        "list", parents=[common], help="List provider watch channels"
+    )
+    p_triggers_list.set_defaults(func=cmd_triggers_list)
+
+    p_webhooks = sub.add_parser(
+        "webhooks", parents=[common], help="Manage signed webhooks"
+    )
+    webhooks_sub = p_webhooks.add_subparsers(dest="webhooks_action", required=True)
+    p_webhooks_list = webhooks_sub.add_parser(
+        "list", parents=[common], help="List webhooks"
+    )
+    p_webhooks_list.set_defaults(func=cmd_webhooks_list)
+    p_webhooks_create = webhooks_sub.add_parser(
+        "create", parents=[common], help="Create a signed webhook"
+    )
+    p_webhooks_create.add_argument("--name", required=True)
+    p_webhooks_create.add_argument("--channel", required=True)
+    p_webhooks_create.add_argument(
+        "--format", choices=["brain", "github"], default="brain"
+    )
+    p_webhooks_create.set_defaults(func=cmd_webhooks_create)
+    p_webhooks_delete = webhooks_sub.add_parser(
+        "delete", parents=[common], help="Disable a webhook"
+    )
+    p_webhooks_delete.add_argument("webhook_id")
+    p_webhooks_delete.set_defaults(func=cmd_webhooks_delete)
+
+    p_mcp = sub.add_parser(
+        "mcp-servers", parents=[common], help="Manage remote MCP servers"
+    )
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_action", required=True)
+    p_mcp_list = mcp_sub.add_parser(
+        "list", parents=[common], help="List imported MCP servers"
+    )
+    p_mcp_list.set_defaults(func=cmd_mcp_servers_list)
+    p_mcp_add = mcp_sub.add_parser(
+        "add", parents=[common_without_url], help="Import a remote MCP server"
+    )
+    p_mcp_add.add_argument("--name", required=True)
+    p_mcp_add.add_argument("--slug", required=True)
+    p_mcp_add.add_argument("--url", dest="server_url", required=True)
+    p_mcp_add.add_argument(
+        "--auth", dest="auth_type", choices=["none", "token", "oauth"], required=True
+    )
+    p_mcp_add.set_defaults(func=cmd_mcp_servers_add)
+    p_mcp_refresh = mcp_sub.add_parser(
+        "refresh", parents=[common], help="Refresh a server's tool list"
+    )
+    p_mcp_refresh.add_argument("server_id")
+    p_mcp_refresh.set_defaults(func=cmd_mcp_servers_refresh)
+    p_mcp_tool = mcp_sub.add_parser("tool", parents=[common], help="Review an MCP tool")
+    p_mcp_tool.add_argument("server_id")
+    p_mcp_tool.add_argument("tool_id")
+    mcp_tool_state = p_mcp_tool.add_mutually_exclusive_group()
+    mcp_tool_state.add_argument("--enable", action="store_true")
+    mcp_tool_state.add_argument("--disable", action="store_true")
+    p_mcp_tool.add_argument(
+        "--risk",
+        choices=["read", "write", "destructive", "external-send"],
+    )
+    p_mcp_tool.set_defaults(func=cmd_mcp_servers_tool)
+    p_mcp_remove = mcp_sub.add_parser(
+        "remove", parents=[common], help="Disable an imported MCP server"
+    )
+    p_mcp_remove.add_argument("server_id")
+    p_mcp_remove.set_defaults(func=cmd_mcp_servers_remove)
+
+    p_rules = sub.add_parser(
+        "rules", parents=[common], help="Manage provider-tool policy rules"
+    )
+    rules_sub = p_rules.add_subparsers(dest="rules_action", required=True)
+    p_rules_list = rules_sub.add_parser(
+        "list", parents=[common], help="List tool rules"
+    )
+    p_rules_list.set_defaults(func=cmd_rules_list)
+    p_rules_add = rules_sub.add_parser(
+        "add", parents=[common], help="Create a tool rule"
+    )
+    p_rules_add.add_argument("--pattern", required=True)
+    p_rules_add.add_argument(
+        "--effect", choices=["deny", "owner_admin_approval"], required=True
+    )
+    p_rules_add.add_argument("--domains")
+    p_rules_add.add_argument("--agent-keys-only", action="store_true")
+    p_rules_add.set_defaults(func=cmd_rules_add)
+    p_rules_remove = rules_sub.add_parser(
+        "remove", parents=[common], help="Delete a tool rule"
+    )
+    p_rules_remove.add_argument("policy_id")
+    p_rules_remove.set_defaults(func=cmd_rules_remove)
+
+    p_vault = sub.add_parser("vault", parents=[common], help="Inspect vault key status")
+    vault_sub = p_vault.add_subparsers(dest="vault_action", required=True)
+    p_vault_status = vault_sub.add_parser(
+        "status", parents=[common], help="Show vault key identifiers and counts"
+    )
+    p_vault_status.set_defaults(func=cmd_vault_status)
 
     parser._defaults.update(
         url=None,

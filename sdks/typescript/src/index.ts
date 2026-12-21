@@ -99,14 +99,240 @@ export interface DeletionResult {
   detail: string;
 }
 
+export type ToolRisk = "read" | "write" | "destructive" | "external-send";
+
+export interface PluginService {
+  id: string;
+  name: string;
+  scopes: string[];
+  enabled: boolean;
+}
+
+export interface PluginTool {
+  name: string;
+  description: string;
+  risk: ToolRisk;
+  service: string;
+  handler: string;
+  input_schema: Record<string, unknown>;
+  runnable: boolean;
+}
+
+export interface Plugin {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  auth_type: "none" | "token" | "oauth2" | "bridge";
+  enabled: boolean;
+  can_ingest: boolean;
+  can_sync: boolean;
+  oauth_ready: boolean;
+  gmail_push_ready: boolean;
+  services: PluginService[];
+  tools: PluginTool[];
+}
+
+export interface PluginConnection {
+  id: string;
+  plugin_id: string;
+  alias: string;
+  status: string;
+  scopes: string[];
+  account_label: string;
+  credential_state: "stored" | "expired" | "none";
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncJob {
+  id: string;
+  connection_id: string;
+  plugin_id: string;
+  service: string;
+  status: string;
+  sensitivity: string;
+  interval_minutes: number;
+  items_synced: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_error: string;
+  created_at: string;
+  push: { status: string; expires_at: string } | null;
+}
+
+export interface WatchChannel {
+  id: string;
+  sync_job_id: string;
+  connection_id: string;
+  service: string;
+  status: string;
+  expires_at: string;
+  error: string;
+  last_notified_at: string | null;
+  created_at: string;
+}
+
+export interface ToolConnection {
+  id: string;
+  alias: string;
+  account_label: string;
+}
+
+export interface ToolCatalogItem {
+  name: string;
+  description: string;
+  plugin_id: string;
+  service: string;
+  risk: ToolRisk;
+  needs_approval: boolean;
+  connections: ToolConnection[];
+  policy_notes: string[];
+}
+
+export interface ToolDetail extends ToolCatalogItem {
+  input_schema: Record<string, unknown>;
+}
+
+export interface ToolRunResult {
+  tool: string;
+  untrusted: boolean;
+  data: Record<string, unknown>;
+  truncated: boolean;
+  screening: { flags: string[] };
+  source_id: string | null;
+}
+
+export interface ToolCall {
+  id: string;
+  plugin_id: string;
+  tool_name: string;
+  risk: ToolRisk;
+  connection_id: string;
+  staged_action_id: string;
+  status: string;
+  http_status: number | null;
+  error: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface StagedAction {
+  id: string;
+  created_by_kind: string;
+  tool_name: string;
+  plugin_id: string;
+  risk: ToolRisk | "";
+  payload_sha256: string;
+  connection_id: string;
+  account_alias: string;
+  payload: Record<string, unknown>;
+  status: string;
+  result_urn: string;
+  error: string;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ToolGrant {
+  id: string;
+  credential_id: string;
+  credential_name: string;
+  connection_id: string;
+  connection_alias: string;
+  tool_name: string;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export type WebhookFormat = "brain" | "github";
+
+export interface WebhookTrigger {
+  id: string;
+  name: string;
+  channel: string;
+  format: WebhookFormat;
+  status: string;
+  last_event_at: string | null;
+  created_at: string;
+}
+
+export interface CreatedWebhook extends WebhookTrigger {
+  url: string;
+  secret: string;
+}
+
+export type McpToolStatus =
+  | "pending_review"
+  | "enabled"
+  | "disabled"
+  | "changed";
+
+export interface McpServerTool {
+  id: string;
+  remote_name: string;
+  name: string;
+  description: string;
+  screening_flags: string[];
+  risk: ToolRisk;
+  risk_source: "annotation" | "default" | "admin";
+  status: McpToolStatus;
+  definition_sha256: string;
+}
+
+export interface McpServer {
+  id: string;
+  plugin_id: string;
+  slug: string;
+  name: string;
+  url: string;
+  host: string;
+  auth_type: "none" | "token" | "oauth";
+  status: "active" | "disabled";
+  created_at: string;
+  tools_refreshed_at: string | null;
+  tools: McpServerTool[];
+}
+
+export interface ToolPolicy {
+  id: string;
+  name: string;
+  tool_pattern: string;
+  effect: "deny" | "owner_admin_approval";
+  recipient_domains: string[] | null;
+  applies_to: "all" | "agent_keys";
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ToolPolicyCreate {
+  name: string;
+  tool_pattern: string;
+  effect: ToolPolicy["effect"];
+  recipient_domains?: string[] | null;
+  applies_to?: ToolPolicy["applies_to"];
+  enabled?: boolean;
+}
+
+export interface VaultStatus {
+  active_kid: string;
+  keys: string[];
+  entries_by_kid: Record<string, number>;
+  legacy_entries: number;
+}
+
 export class BrainClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
+  private readonly workspaceId?: string;
   private readonly fetchFn: typeof globalThis.fetch;
 
   constructor(options: BrainClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    this.workspaceId = options.workspaceId;
     this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
@@ -127,6 +353,9 @@ export class BrainClient {
     };
     if (this.apiKey) {
       headers["X-Brain-Token"] = this.apiKey;
+    }
+    if (this.workspaceId) {
+      headers["X-Brain-Workspace"] = this.workspaceId;
     }
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -222,5 +451,252 @@ export class BrainClient {
   /** Execute reviewed source deletion (fails with 409 if canonical knowledge depends on it). */
   async deleteSource(sourceId: string): Promise<DeletionResult> {
     return this.request<DeletionResult>("DELETE", `/api/v1/sources/${sourceId}`);
+  }
+
+  async plugins(): Promise<Plugin[]> {
+    return this.request<Plugin[]>("GET", "/api/v1/plugins");
+  }
+
+  async setPlugin(pluginId: string, change: { enabled?: boolean; services?: string[] }): Promise<Plugin> {
+    return this.request<Plugin>("PATCH", `/api/v1/plugins/${encodeURIComponent(pluginId)}`, change);
+  }
+
+  async connections(pluginId: string): Promise<PluginConnection[]> {
+    return this.request<PluginConnection[]>(
+      "GET",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/connections`,
+    );
+  }
+
+  async connectToken(pluginId: string, alias: string, token: string): Promise<PluginConnection> {
+    return this.request<PluginConnection>(
+      "POST",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/connections`,
+      { alias, access_token: token },
+    );
+  }
+
+  async startOAuth(pluginId: string, alias: string): Promise<{ authorize_url: string }> {
+    return this.request<{ authorize_url: string }>(
+      "POST",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth/start`,
+      { alias },
+    );
+  }
+
+  async revokeConnection(pluginId: string, connectionId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/connections/${encodeURIComponent(connectionId)}`,
+    );
+  }
+
+  async syncJobs(): Promise<SyncJob[]> {
+    return this.request<SyncJob[]>("GET", "/api/v1/sync-jobs");
+  }
+
+  async createSyncJob(payload: {
+    connection_id: string;
+    service: string;
+    sensitivity?: string;
+    interval_minutes?: number;
+  }): Promise<SyncJob> {
+    return this.request<SyncJob>("POST", "/api/v1/sync-jobs", payload);
+  }
+
+  async runSyncJob(jobId: string): Promise<SyncJob> {
+    return this.request<SyncJob>(
+      "POST",
+      `/api/v1/sync-jobs/${encodeURIComponent(jobId)}/run`,
+    );
+  }
+
+  async deleteSyncJob(jobId: string): Promise<void> {
+    return this.request<void>("DELETE", `/api/v1/sync-jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  async startPush(jobId: string): Promise<SyncJob> {
+    return this.request<SyncJob>(
+      "POST",
+      `/api/v1/sync-jobs/${encodeURIComponent(jobId)}/push`,
+    );
+  }
+
+  async stopPush(jobId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/sync-jobs/${encodeURIComponent(jobId)}/push`,
+    );
+  }
+
+  async triggers(): Promise<WatchChannel[]> {
+    return this.request<WatchChannel[]>("GET", "/api/v1/triggers");
+  }
+
+  async findTools(query: string = "", plugin: string = ""): Promise<ToolCatalogItem[]> {
+    return this.request<ToolCatalogItem[]>("GET", "/api/v1/tools", undefined, {
+      query,
+      plugin,
+    });
+  }
+
+  async toolSchema(name: string): Promise<ToolDetail> {
+    return this.request<ToolDetail>("GET", `/api/v1/tools/${encodeURIComponent(name)}`);
+  }
+
+  async runTool(
+    name: string,
+    connectionId: string,
+    arguments_: Record<string, unknown>,
+  ): Promise<ToolRunResult | StagedAction> {
+    const detail = await this.toolSchema(name);
+    if (detail.risk === "read") {
+      return this.request<ToolRunResult>(
+        "POST",
+        `/api/v1/tools/${encodeURIComponent(name)}/run`,
+        { connection_id: connectionId, arguments: arguments_ },
+      );
+    }
+    return this.request<StagedAction>("POST", "/api/v1/staged-actions", {
+      tool_name: name,
+      connection_id: connectionId,
+      payload: arguments_,
+    });
+  }
+
+  async toolCalls(limit: number = 50): Promise<ToolCall[]> {
+    const rows = await this.request<ToolCall[]>("GET", "/api/v1/tool-calls");
+    return rows.slice(0, Math.max(0, limit));
+  }
+
+  async stagedActions(status?: string): Promise<StagedAction[]> {
+    const rows = await this.request<StagedAction[]>("GET", "/api/v1/staged-actions");
+    if (status === undefined) return rows;
+    return rows.filter((row) => row.status.toUpperCase() === status.toUpperCase());
+  }
+
+  async approveAction(actionId: string, payloadSha256?: string): Promise<StagedAction> {
+    return this.request<StagedAction>(
+      "POST",
+      `/api/v1/staged-actions/${encodeURIComponent(actionId)}/approve`,
+      payloadSha256 === undefined ? undefined : { payload_sha256: payloadSha256 },
+    );
+  }
+
+  async rejectAction(actionId: string): Promise<StagedAction> {
+    return this.request<StagedAction>(
+      "POST",
+      `/api/v1/staged-actions/${encodeURIComponent(actionId)}/reject`,
+    );
+  }
+
+  async toolGrants(): Promise<ToolGrant[]> {
+    return this.request<ToolGrant[]>("GET", "/api/v1/tool-grants");
+  }
+
+  async grantTools(
+    credentialId: string,
+    connectionId: string,
+    toolNames: string[],
+  ): Promise<ToolGrant[]> {
+    return this.request<ToolGrant[]>("POST", "/api/v1/tool-grants", {
+      credential_id: credentialId,
+      connection_id: connectionId,
+      tools: toolNames,
+    });
+  }
+
+  async revokeGrant(grantId: string): Promise<void> {
+    return this.request<void>("DELETE", `/api/v1/tool-grants/${encodeURIComponent(grantId)}`);
+  }
+
+  async webhooks(): Promise<WebhookTrigger[]> {
+    return this.request<WebhookTrigger[]>("GET", "/api/v1/webhooks");
+  }
+
+  async createWebhook(
+    name: string,
+    channel: string,
+    format: WebhookFormat = "brain",
+  ): Promise<CreatedWebhook> {
+    return this.request<CreatedWebhook>("POST", "/api/v1/webhooks", {
+      name,
+      channel,
+      format,
+    });
+  }
+
+  async deleteWebhook(webhookId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/webhooks/${encodeURIComponent(webhookId)}`,
+    );
+  }
+
+  async mcpServers(): Promise<McpServer[]> {
+    return this.request<McpServer[]>("GET", "/api/v1/mcp-servers");
+  }
+
+  async addMcpServer(
+    name: string,
+    slug: string,
+    url: string,
+    authType: McpServer["auth_type"],
+  ): Promise<McpServer> {
+    return this.request<McpServer>("POST", "/api/v1/mcp-servers", {
+      name,
+      slug,
+      url,
+      auth_type: authType,
+    });
+  }
+
+  async refreshMcpServer(serverId: string): Promise<McpServer> {
+    return this.request<McpServer>(
+      "POST",
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/refresh`,
+    );
+  }
+
+  async setMcpTool(
+    serverId: string,
+    toolId: string,
+    status?: "enabled" | "disabled",
+    risk?: ToolRisk,
+  ): Promise<McpServerTool> {
+    const change: { status?: "enabled" | "disabled"; risk?: ToolRisk } = {};
+    if (status !== undefined) change.status = status;
+    if (risk !== undefined) change.risk = risk;
+    return this.request<McpServerTool>(
+      "PATCH",
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolId)}`,
+      change,
+    );
+  }
+
+  async deleteMcpServer(serverId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}`,
+    );
+  }
+
+  async toolPolicies(): Promise<ToolPolicy[]> {
+    return this.request<ToolPolicy[]>("GET", "/api/v1/tool-policies");
+  }
+
+  async createToolPolicy(payload: ToolPolicyCreate): Promise<ToolPolicy> {
+    return this.request<ToolPolicy>("POST", "/api/v1/tool-policies", payload);
+  }
+
+  async deleteToolPolicy(policyId: string): Promise<void> {
+    return this.request<void>(
+      "DELETE",
+      `/api/v1/tool-policies/${encodeURIComponent(policyId)}`,
+    );
+  }
+
+  async vaultStatus(): Promise<VaultStatus> {
+    return this.request<VaultStatus>("GET", "/api/v1/admin/vault/status");
   }
 }

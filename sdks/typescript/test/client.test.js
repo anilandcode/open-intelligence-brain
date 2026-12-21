@@ -161,4 +161,249 @@ describe("@openbrain/sdk BrainClient", () => {
       /OpenBrain API error \(403\): Unauthorized: Invalid token/
     );
   });
+
+  it("uses the connected-tool routes and payloads", async () => {
+    const calls = [];
+    const fakeFetch = async (url, options) => {
+      const parsedUrl = new URL(String(url));
+      const body = options.body === undefined ? undefined : JSON.parse(options.body);
+      calls.push({
+        method: options.method,
+        path: parsedUrl.pathname,
+        query: parsedUrl.searchParams.toString(),
+        body,
+        headers: options.headers,
+      });
+
+      let result = {};
+      if (parsedUrl.pathname === "/api/v1/tools/GOOGLE_GMAIL_SEARCH") {
+        result = { risk: "read" };
+      } else if (parsedUrl.pathname === "/api/v1/tools/GOOGLE_GMAIL_SEND") {
+        result = { risk: "external-send" };
+      } else if (parsedUrl.pathname === "/api/v1/tool-calls") {
+        result = [{ id: "call_1" }, { id: "call_2" }];
+      } else if (parsedUrl.pathname === "/api/v1/staged-actions" && options.method === "GET") {
+        result = [
+          { id: "sta_1", status: "PENDING" },
+          { id: "sta_2", status: "EXECUTED" },
+        ];
+      } else if (parsedUrl.pathname === "/api/v1/staged-actions" && options.method === "POST") {
+        result = { id: "sta_3", status: "PENDING" };
+      } else if (parsedUrl.pathname === "/api/v1/tools/GOOGLE_GMAIL_SEARCH/run") {
+        result = { tool: "GOOGLE_GMAIL_SEARCH", untrusted: true, data: {} };
+      } else if (parsedUrl.pathname === "/api/v1/webhooks") {
+        result = { id: "whk_1", secret: "one-time" };
+      } else if (parsedUrl.pathname === "/api/v1/admin/vault/status") {
+        result = { active_kid: "k1", keys: ["k1"], entries_by_kid: {}, legacy_entries: 0 };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => result,
+      };
+    };
+    const client = new BrainClient({
+      baseUrl: "https://brain.example",
+      apiKey: "brain-token",
+      workspaceId: "workspace-1",
+      fetch: fakeFetch,
+    });
+
+    await client.plugins();
+    await client.setPlugin("google", { enabled: true, services: ["gmail"] });
+    await client.connections("google");
+    await client.connectToken("google", "work", "provider-token");
+    await client.startOAuth("google", "work");
+    await client.revokeConnection("google", "con_1");
+    await client.syncJobs();
+    await client.createSyncJob({
+      connection_id: "con_1",
+      service: "gmail",
+      sensitivity: "private",
+      interval_minutes: 30,
+    });
+    await client.runSyncJob("syn_1");
+    await client.deleteSyncJob("syn_1");
+    await client.startPush("syn_1");
+    await client.stopPush("syn_1");
+    await client.triggers();
+    await client.findTools("gmail", "google");
+    await client.toolSchema("GOOGLE_GMAIL_SEARCH");
+    const read = await client.runTool("GOOGLE_GMAIL_SEARCH", "con_1", { query: "in:inbox" });
+    const staged = await client.runTool("GOOGLE_GMAIL_SEND", "con_1", { subject: "Hello" });
+    assert.equal(read.untrusted, true);
+    assert.equal(staged.id, "sta_3");
+    assert.deepEqual(await client.toolCalls(1), [{ id: "call_1" }]);
+    assert.deepEqual(await client.stagedActions("pending"), [{ id: "sta_1", status: "PENDING" }]);
+    await client.approveAction("sta_1", "a".repeat(64));
+    await client.rejectAction("sta_1");
+    await client.toolGrants();
+    await client.grantTools("cred_1", "con_1", ["GOOGLE_GMAIL_SEARCH"]);
+    await client.revokeGrant("tgr_1");
+    await client.webhooks();
+    await client.createWebhook("Deploy", "webhook:deploy", "github");
+    await client.deleteWebhook("whk_1");
+    await client.mcpServers();
+    await client.addMcpServer("GitHub", "github", "https://mcp.example/mcp", "token");
+    await client.refreshMcpServer("mcs_1");
+    await client.setMcpTool("mcs_1", "mct_1", "enabled", "read");
+    await client.deleteMcpServer("mcs_1");
+    await client.toolPolicies();
+    await client.createToolPolicy({
+      name: "MCP_GITHUB_*",
+      tool_pattern: "MCP_GITHUB_*",
+      effect: "deny",
+      recipient_domains: ["example.com"],
+      applies_to: "agent_keys",
+      enabled: true,
+    });
+    await client.deleteToolPolicy("tpl_1");
+    await client.vaultStatus();
+
+    assert.ok(calls.every((call) => call.headers["X-Brain-Workspace"] === "workspace-1"));
+    assert.deepEqual(
+      calls.map(({ method, path, query, body }) => ({ method, path, query, body })),
+      [
+        { method: "GET", path: "/api/v1/plugins", query: "", body: undefined },
+        {
+          method: "PATCH",
+          path: "/api/v1/plugins/google",
+          query: "",
+          body: { enabled: true, services: ["gmail"] },
+        },
+        { method: "GET", path: "/api/v1/plugins/google/connections", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/plugins/google/connections",
+          query: "",
+          body: { alias: "work", access_token: "provider-token" },
+        },
+        {
+          method: "POST",
+          path: "/api/v1/plugins/google/oauth/start",
+          query: "",
+          body: { alias: "work" },
+        },
+        {
+          method: "DELETE",
+          path: "/api/v1/plugins/google/connections/con_1",
+          query: "",
+          body: undefined,
+        },
+        { method: "GET", path: "/api/v1/sync-jobs", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/sync-jobs",
+          query: "",
+          body: {
+            connection_id: "con_1",
+            service: "gmail",
+            sensitivity: "private",
+            interval_minutes: 30,
+          },
+        },
+        { method: "POST", path: "/api/v1/sync-jobs/syn_1/run", query: "", body: undefined },
+        { method: "DELETE", path: "/api/v1/sync-jobs/syn_1", query: "", body: undefined },
+        { method: "POST", path: "/api/v1/sync-jobs/syn_1/push", query: "", body: undefined },
+        { method: "DELETE", path: "/api/v1/sync-jobs/syn_1/push", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/triggers", query: "", body: undefined },
+        {
+          method: "GET",
+          path: "/api/v1/tools",
+          query: "query=gmail&plugin=google",
+          body: undefined,
+        },
+        { method: "GET", path: "/api/v1/tools/GOOGLE_GMAIL_SEARCH", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/tools/GOOGLE_GMAIL_SEARCH", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/tools/GOOGLE_GMAIL_SEARCH/run",
+          query: "",
+          body: { connection_id: "con_1", arguments: { query: "in:inbox" } },
+        },
+        { method: "GET", path: "/api/v1/tools/GOOGLE_GMAIL_SEND", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/staged-actions",
+          query: "",
+          body: {
+            tool_name: "GOOGLE_GMAIL_SEND",
+            connection_id: "con_1",
+            payload: { subject: "Hello" },
+          },
+        },
+        { method: "GET", path: "/api/v1/tool-calls", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/staged-actions", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/staged-actions/sta_1/approve",
+          query: "",
+          body: { payload_sha256: "a".repeat(64) },
+        },
+        {
+          method: "POST",
+          path: "/api/v1/staged-actions/sta_1/reject",
+          query: "",
+          body: undefined,
+        },
+        { method: "GET", path: "/api/v1/tool-grants", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/tool-grants",
+          query: "",
+          body: {
+            credential_id: "cred_1",
+            connection_id: "con_1",
+            tools: ["GOOGLE_GMAIL_SEARCH"],
+          },
+        },
+        { method: "DELETE", path: "/api/v1/tool-grants/tgr_1", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/webhooks", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/webhooks",
+          query: "",
+          body: { name: "Deploy", channel: "webhook:deploy", format: "github" },
+        },
+        { method: "DELETE", path: "/api/v1/webhooks/whk_1", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/mcp-servers", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/mcp-servers",
+          query: "",
+          body: {
+            name: "GitHub",
+            slug: "github",
+            url: "https://mcp.example/mcp",
+            auth_type: "token",
+          },
+        },
+        { method: "POST", path: "/api/v1/mcp-servers/mcs_1/refresh", query: "", body: undefined },
+        {
+          method: "PATCH",
+          path: "/api/v1/mcp-servers/mcs_1/tools/mct_1",
+          query: "",
+          body: { status: "enabled", risk: "read" },
+        },
+        { method: "DELETE", path: "/api/v1/mcp-servers/mcs_1", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/tool-policies", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/tool-policies",
+          query: "",
+          body: {
+            name: "MCP_GITHUB_*",
+            tool_pattern: "MCP_GITHUB_*",
+            effect: "deny",
+            recipient_domains: ["example.com"],
+            applies_to: "agent_keys",
+            enabled: true,
+          },
+        },
+        { method: "DELETE", path: "/api/v1/tool-policies/tpl_1", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/admin/vault/status", query: "", body: undefined },
+      ],
+    );
+  });
 });

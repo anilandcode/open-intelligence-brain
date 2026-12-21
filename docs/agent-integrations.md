@@ -9,6 +9,11 @@ and governance boundary:
 3. **Legacy HTTP adapter** at `/api/v1/mcp/*` — simple JSON tools/call for
    agents that cannot speak Streamable HTTP yet.
 
+For connected provider tools from a terminal, see the
+[Python SDK and CLI connected-tools guide](../sdks/python/README.md#connected-tools).
+It covers plugin connections, untrusted read results, staged writes, and
+per-key tool grants.
+
 ## Safety contract
 
 - MCP tools read approved knowledge, citations, status, and the review queue.

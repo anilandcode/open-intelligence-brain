@@ -86,3 +86,44 @@ with Brain(base_url="http://localhost:8000", api_key="your-token") as brain:
         if not p.get("conflict_with_id"):
             brain.approve(p["id"])
 ```
+
+## Connected tools
+
+The SDK and CLI use the existing plugin, connection, tool, and approval APIs.
+Provider tokens are stored in the server-side vault; they are never printed by
+the CLI. Read results are labelled as untrusted provider content, and writes
+remain staged until the connection owner approves them.
+
+```bash
+# 1. Enable Gmail tools for Google.
+openbrain plugins enable google --service gmail
+
+# 2. Start OAuth and open the printed authorization URL in a browser.
+openbrain connect google --alias work --oauth
+
+# 3. After creating a Gmail sync job in the console or SDK, enable its push watch.
+openbrain sync list
+openbrain sync push on <sync-job-id>
+
+# 4. Discover Gmail search tools and their usable connections.
+openbrain tools find gmail --plugin google
+openbrain connections google
+
+# 5. Run a read tool; provider content is printed under an untrusted-data header.
+openbrain tools run GOOGLE_GMAIL_SEARCH --connection <connection-id> \
+  --args '{"query":"from:alice@example.com"}'
+
+# 6. Grant a machine key access to this specific tool and connection.
+openbrain grants add --key <credential-id> --connection <connection-id> \
+  GOOGLE_GMAIL_SEARCH
+```
+
+Writes appear as staged actions. `openbrain actions approve <id>` displays the
+request summary and digest, then asks for confirmation; use `--yes` only when
+the approval is intentionally non-interactive. `--json` emits the raw API
+response, including a webhook secret exactly once when a webhook is created.
+
+The same routes are available from `Brain`: `plugins()`, `set_plugin()`,
+`connections()`, `find_tools()`, `tool_schema()`, `run_tool()`,
+`staged_actions()`, `approve_action()`, and the sync, grant, webhook, MCP,
+policy, and vault helpers.
