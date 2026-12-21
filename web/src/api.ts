@@ -587,6 +587,7 @@ export type McpServerTool = {
   remote_name: string;
   name: string;
   description: string;
+  screening_flags?: string[];
   risk: ToolRisk;
   risk_source: "annotation" | "default" | "admin";
   status: McpToolStatus;
@@ -671,6 +672,7 @@ export type ToolRunResult = {
   untrusted: boolean;
   data: Record<string, unknown>;
   truncated: boolean;
+  screening?: { flags: string[] };
   source_id?: string | null;
 };
 
@@ -681,7 +683,7 @@ export type ToolCall = {
   risk: ToolRisk;
   connection_id: string;
   staged_action_id: string;
-  status: "ok" | "error" | "unknown" | "provider_error";
+  status: "ok" | "error" | "unknown" | "provider_error" | "blocked" | "staged";
   http_status: number | null;
   error: string;
   duration_ms: number;
@@ -698,6 +700,32 @@ export type ToolGrant = {
   created_at: string;
   revoked_at: string | null;
 };
+
+export type ToolPolicy = {
+  id: string;
+  name: string;
+  tool_pattern: string;
+  effect: "deny" | "owner_admin_approval";
+  recipient_domains: string[] | null;
+  applies_to: "all" | "agent_keys";
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+};
+
+export type ToolPolicyChange = {
+  name?: string;
+  tool_pattern?: string;
+  effect?: ToolPolicy["effect"];
+  recipient_domains?: string[] | null;
+  applies_to?: ToolPolicy["applies_to"];
+  enabled?: boolean;
+};
+
+export type ToolPolicyCreate = Pick<
+  ToolPolicy,
+  "name" | "tool_pattern" | "effect" | "recipient_domains" | "applies_to" | "enabled"
+>;
 
 export type McpConnection = {
   id: string;
@@ -944,6 +972,19 @@ export const api = {
     }),
   toolCalls: () => request<ToolCall[]>("/api/v1/tool-calls"),
   toolGrants: () => request<ToolGrant[]>("/api/v1/tool-grants"),
+  toolPolicies: () => request<ToolPolicy[]>("/api/v1/tool-policies"),
+  createToolPolicy: (payload: ToolPolicyCreate) =>
+    request<ToolPolicy>("/api/v1/tool-policies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateToolPolicy: (id: string, payload: ToolPolicyChange) =>
+    request<ToolPolicy>(`/api/v1/tool-policies/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteToolPolicy: (id: string) =>
+    request<void>(`/api/v1/tool-policies/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createToolGrant: (credentialId: string, connectionId: string, tools: string[]) =>
     request<ToolGrant[]>("/api/v1/tool-grants", {
       method: "POST",

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..access import WorkspaceAccess
 from ..models import new_id
-from . import egress, mcp_client, vault
+from . import egress, mcp_client, screening, vault
 from .models import McpServer, McpServerTool, Plugin, PluginConnection
 from .registry import enabled_services, manifest_for, plugin_row
 from .runtime import connection_owner, oauth_refresher
@@ -369,6 +369,9 @@ def refresh_tools(
         description = item.get("description")
         if not isinstance(input_schema, dict) or not isinstance(description, str):
             continue
+        screened_description = screening.screen(description)
+        description = screened_description.clean_text
+        description_flags = screened_description.flags
         if not isinstance(annotations, dict):
             annotations = {}
         if len(_canonical(input_schema)) > MAX_INPUT_SCHEMA_BYTES:
@@ -412,6 +415,7 @@ def refresh_tools(
                 remote_name=remote_name,
                 name=tool_name,
                 description=description[:300] or f"Remote MCP tool {remote_name}"[:300],
+                screening_flags=json.dumps(description_flags),
                 input_schema=json.dumps(input_schema, sort_keys=True),
                 annotations=json.dumps(annotations, sort_keys=True),
                 risk=risk,
@@ -424,7 +428,10 @@ def refresh_tools(
                 row.status = "changed"
                 row.risk = risk
                 row.risk_source = risk_source
+            if description_flags:
+                row.status = "pending_review"
             row.description = description[:300] or f"Remote MCP tool {remote_name}"[:300]
+            row.screening_flags = json.dumps(description_flags)
             row.input_schema = json.dumps(input_schema, sort_keys=True)
             row.annotations = json.dumps(annotations, sort_keys=True)
             row.definition_sha256 = definition_sha256

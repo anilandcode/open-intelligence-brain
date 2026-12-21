@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolRunResult, TransferPreview } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview } from "./api";
 import { useBrainClient } from "./client";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
@@ -2114,6 +2114,8 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [canManageMcp, setCanManageMcp] = useState(false);
+  const [toolPolicies, setToolPolicies] = useState<ToolPolicy[]>([]);
+  const [canManageToolPolicies, setCanManageToolPolicies] = useState(false);
   const [connections, setConnections] = useState<Record<string, PluginConnection[]>>({});
   const [provider, setProvider] = useState("");
   const [connectionId, setConnectionId] = useState("");
@@ -2132,6 +2134,11 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpAuthType, setMcpAuthType] = useState<McpServer["auth_type"]>("token");
   const [mcpTokens, setMcpTokens] = useState<Record<string, string>>({});
+  const [policyName, setPolicyName] = useState("");
+  const [policyPattern, setPolicyPattern] = useState("");
+  const [policyEffect, setPolicyEffect] = useState<ToolPolicy["effect"]>("deny");
+  const [policyDomains, setPolicyDomains] = useState("");
+  const [policyAgentKeysOnly, setPolicyAgentKeysOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -2149,6 +2156,17 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
       } catch {
         canManage = false;
       }
+      let policies: ToolPolicy[] = [];
+      let canManagePolicies = false;
+      try {
+        const result = await client.toolPolicies();
+        if (Array.isArray(result)) {
+          policies = result;
+          canManagePolicies = true;
+        }
+      } catch {
+        canManagePolicies = false;
+      }
       const rows = plugins.filter((plugin) =>
         plugin.can_ingest || plugin.can_sync || plugin.id.startsWith("mcp-"),
       );
@@ -2158,6 +2176,8 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
       setPlugins(rows);
       setMcpServers(servers);
       setCanManageMcp(canManage);
+      setToolPolicies(policies);
+      setCanManageToolPolicies(canManagePolicies);
       setConnections(Object.fromEntries(on.map((plugin, index) => [plugin.id, lists[index].filter((row) => row.status === "active")])));
       try {
         setToolCalls(await client.toolCalls());
@@ -2355,6 +2375,44 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
     }, "The MCP server could not be deleted.");
   }
 
+  function createToolPolicy(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const recipientDomains = policyDomains
+      .split(",")
+      .map((domain) => domain.trim().toLowerCase())
+      .filter(Boolean);
+    return run(async () => {
+      await client.createToolPolicy({
+        name: policyName,
+        tool_pattern: policyPattern,
+        effect: policyEffect,
+        recipient_domains: recipientDomains.length ? recipientDomains : null,
+        applies_to: policyAgentKeysOnly ? "agent_keys" : "all",
+        enabled: true,
+      });
+      setPolicyName("");
+      setPolicyPattern("");
+      setPolicyDomains("");
+      setPolicyAgentKeysOnly(false);
+      onNotice("Tool rule added.");
+      await load();
+    }, "The tool rule could not be added.");
+  }
+
+  function updateToolPolicy(policy: ToolPolicy, change: ToolPolicyChange) {
+    return run(async () => {
+      await client.updateToolPolicy(policy.id, change);
+      await load();
+    }, "The tool rule could not be updated.");
+  }
+
+  function deleteToolPolicy(policy: ToolPolicy) {
+    return run(async () => {
+      await client.deleteToolPolicy(policy.id);
+      await load();
+    }, "The tool rule could not be deleted.");
+  }
+
   function startSync(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected || !chosenService) return;
@@ -2469,6 +2527,9 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                           <span className="connection-meta">
                             {tool.status === "pending_review" ? "Pending review" : tool.status === "changed" ? "Changed — review" : tool.status}
                           </span>
+                          {tool.screening_flags?.length ? (
+                            <span className="connection-meta">Flagged: {tool.screening_flags.join(", ")}</span>
+                          ) : null}
                           <label>
                             Risk
                             <select aria-label={`Risk for ${tool.name}`} value={tool.risk} disabled={busy} onChange={(event) => void updateMcpTool(server, tool, { risk: event.target.value as McpServerTool["risk"] })}>
@@ -2491,6 +2552,59 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
               })}
             </ul>
           ) : <p>No remote MCP servers imported.</p>}
+        </div>
+      ) : null}
+      {canManageToolPolicies ? (
+        <div className="panel-card">
+          <h2>Tool rules</h2>
+          <p>Rules apply before tools run, when writes are staged, and again at approval. Recipient domains restrict mail and other recipient-address lists.</p>
+          <form className="ingest-form" onSubmit={createToolPolicy}>
+            <div className="form-field">
+              <label htmlFor="tool-policy-name">Rule name</label>
+              <input id="tool-policy-name" value={policyName} onChange={(event) => setPolicyName(event.target.value)} required maxLength={80} />
+            </div>
+            <div className="form-field">
+              <label htmlFor="tool-policy-pattern">Tool pattern</label>
+              <input id="tool-policy-pattern" value={policyPattern} onChange={(event) => setPolicyPattern(event.target.value)} required maxLength={100} placeholder="GOOGLE_GMAIL_SEND_*" />
+            </div>
+            <div className="form-field">
+              <label htmlFor="tool-policy-effect">Effect</label>
+              <select id="tool-policy-effect" value={policyEffect} onChange={(event) => setPolicyEffect(event.target.value as ToolPolicy["effect"])}>
+                <option value="deny">Deny</option>
+                <option value="owner_admin_approval">Require owner/admin approval</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label htmlFor="tool-policy-domains">Allowed recipient domains</label>
+              <input id="tool-policy-domains" value={policyDomains} onChange={(event) => setPolicyDomains(event.target.value)} placeholder="example.com, partner.org" />
+            </div>
+            <label className="form-field">
+              <input type="checkbox" checked={policyAgentKeysOnly} onChange={(event) => setPolicyAgentKeysOnly(event.target.checked)} />
+              Apply to agent keys only
+            </label>
+            <button className="primary-button" disabled={busy}>Add tool rule</button>
+          </form>
+          {toolPolicies.length ? (
+            <ul className="connection-list">
+              {toolPolicies.map((policy) => (
+                <li key={policy.id} className="connection-row">
+                  <span className="connection-alias">{policy.name}</span>
+                  <span className="connection-meta">{policy.tool_pattern}</span>
+                  <span className={`status-pill status-${policy.enabled ? "active" : "disabled"}`}>
+                    {policy.effect === "deny" ? "Deny" : "Owner/admin approval"}
+                  </span>
+                  <span className="connection-meta">
+                    {policy.recipient_domains?.length ? `Recipients: ${policy.recipient_domains.join(", ")}` : "All arguments"}
+                  </span>
+                  <span className="connection-meta">{policy.applies_to === "agent_keys" ? "Agent keys only" : "All callers"}</span>
+                  <button className="text-button" disabled={busy} onClick={() => void updateToolPolicy(policy, { enabled: !policy.enabled })}>
+                    {policy.enabled ? "Disable rule" : "Enable rule"}
+                  </button>
+                  <button className="text-button" disabled={busy} onClick={() => void deleteToolPolicy(policy)}>Delete rule</button>
+                </li>
+              ))}
+            </ul>
+          ) : <p>No tool rules configured.</p>}
         </div>
       ) : null}
       <div className="panel-card">
@@ -2583,6 +2697,9 @@ export function ConnectorsView({ onChanged, onNotice, onError }: { onChanged: ()
                             {toolResults[tool.name] ? (
                               <div>
                                 <strong>Untrusted provider content</strong>
+                                {toolResults[tool.name].screening?.flags.length ? (
+                                  <p>Screening flags: {toolResults[tool.name].screening?.flags.join(", ")}</p>
+                                ) : null}
                                 <pre>{JSON.stringify(toolResults[tool.name].data, null, 2)}</pre>
                                 {toolResults[tool.name].truncated ? <p>Result truncated.</p> : null}
                                 {toolResults[tool.name].source_id ? <p>Saved for review: {toolResults[tool.name].source_id}</p> : null}

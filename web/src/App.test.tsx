@@ -94,6 +94,7 @@ describe("App", () => {
   let currentToolGrants: Array<Record<string, unknown>>;
   let currentWebhooks: Array<Record<string, unknown>>;
   let currentMcpServers: Array<Record<string, unknown>>;
+  let currentToolPolicies: Array<Record<string, unknown>>;
 
   beforeEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
@@ -102,6 +103,7 @@ describe("App", () => {
     currentToolGrants = [];
     currentWebhooks = [];
     currentMcpServers = [];
+    currentToolPolicies = [];
     // The bundle carries no token of its own, so the page meets every visitor —
     // including this test — with the access gate. A presented token is what
     // gets the workspace to render at all.
@@ -154,6 +156,29 @@ describe("App", () => {
         return Promise.resolve({ ok: true, status: 204 } as Response);
       }
       if (url.endsWith("/api/v1/tool-grants")) return mockJson(currentToolGrants);
+      if (url.endsWith("/api/v1/tool-policies") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const created = {
+          id: "tpl_test",
+          created_by: "usr_owner",
+          created_at: "2026-01-02T00:00:00Z",
+          ...body,
+        };
+        currentToolPolicies = [created, ...currentToolPolicies];
+        return mockJson(created);
+      }
+      if (url.includes("/api/v1/tool-policies/") && init?.method === "PATCH") {
+        const policyId = url.split("/").at(-1);
+        currentToolPolicies = currentToolPolicies.map((policy) => policy.id === policyId
+          ? { ...policy, ...JSON.parse(String(init.body)) }
+          : policy);
+        return mockJson(currentToolPolicies.find((policy) => policy.id === policyId));
+      }
+      if (url.includes("/api/v1/tool-policies/") && init?.method === "DELETE") {
+        currentToolPolicies = currentToolPolicies.filter((policy) => policy.id !== url.split("/").at(-1));
+        return Promise.resolve({ ok: true, status: 204 } as Response);
+      }
+      if (url.endsWith("/api/v1/tool-policies")) return mockJson(currentToolPolicies);
       if (url.endsWith("/api/v1/webhooks") && init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as { name: string; channel: string; format: string };
         const created = {
@@ -646,6 +671,7 @@ describe("App", () => {
         remote_name: "search",
         name: "MCP_GITHUB_SEARCH",
         description: "Search GitHub.",
+        screening_flags: [],
         risk: "read",
         risk_source: "annotation",
         status: "pending_review",
@@ -680,6 +706,7 @@ describe("App", () => {
         remote_name: "search",
         name: "MCP_GITHUB_SEARCH",
         description: "Changed definition.",
+        screening_flags: ["instruction_override"],
         risk: "read",
         risk_source: "annotation",
         status: "changed",
@@ -689,7 +716,35 @@ describe("App", () => {
     window.history.replaceState(null, "", "#/console/connectors");
     render(<App />);
     expect(await screen.findByText("Changed — review")).toBeInTheDocument();
+    expect(screen.getByText("Flagged: instruction_override")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Enable reviewed MCP_GITHUB_SEARCH" })).toBeInTheDocument();
+  });
+  it("adds, toggles, and deletes a tool rule", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+    await user.type(await screen.findByLabelText("Rule name"), "Restrict outbound mail");
+    await user.type(screen.getByLabelText("Tool pattern"), "GOOGLE_GMAIL_SEND_*");
+    await user.selectOptions(screen.getByLabelText("Effect"), "deny");
+    await user.type(screen.getByLabelText("Allowed recipient domains"), "example.com, partner.org");
+    await user.click(screen.getByLabelText("Apply to agent keys only"));
+    await user.click(screen.getByRole("button", { name: "Add tool rule" }));
+    expect(await screen.findByText("GOOGLE_GMAIL_SEND_*")).toBeInTheDocument();
+    const [, createInit] = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/tool-policies") && init?.method === "POST",
+    )!;
+    expect(JSON.parse(String(createInit?.body))).toMatchObject({
+      name: "Restrict outbound mail",
+      tool_pattern: "GOOGLE_GMAIL_SEND_*",
+      effect: "deny",
+      recipient_domains: ["example.com", "partner.org"],
+      applies_to: "agent_keys",
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Disable rule" }));
+    await waitFor(() => expect(currentToolPolicies[0].enabled).toBe(false));
+    await user.click(screen.getByRole("button", { name: "Delete rule" }));
+    await waitFor(() => expect(currentToolPolicies).toHaveLength(0));
   });
   it("ingests with a one-time token when no connection is saved", async () => {
     const user = userEvent.setup();
@@ -829,7 +884,7 @@ describe("App", () => {
       }]);
       if (url.endsWith("/api/v1/sync-jobs") || url.endsWith("/api/v1/tool-calls")) return mockJson([]);
       if (url.endsWith("/api/v1/tools/GOOGLE_GMAIL_SEARCH/run")) {
-        return mockJson({ tool: "GOOGLE_GMAIL_SEARCH", untrusted: true, data: { messages: [] }, truncated: false });
+        return mockJson({ tool: "GOOGLE_GMAIL_SEARCH", untrusted: true, data: { messages: [] }, truncated: false, screening: { flags: [] } });
       }
       return original(input, init);
     });

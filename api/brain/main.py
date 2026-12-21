@@ -88,6 +88,7 @@ from .middleware import (
 from .migrate import (
     add_agent_access_columns,
     add_audit_actor_columns,
+    add_content_screening_columns,
     add_engine_link_columns,
     add_grant_scope_and_expiry,
     add_knowledge_embedding,
@@ -100,7 +101,10 @@ from .migrate import (
     add_staged_action_request_columns,
     add_sync_job_columns,
     add_temporal_knowledge_and_conflict_columns,
+    add_tool_call_rate_index,
+    add_vault_envelope_columns,
     add_workspace_columns,
+    apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
     ensure_workspace_policies_table,
 )
@@ -245,6 +249,7 @@ from .services import (
     update_workspace_policy,
 )
 from .studio_api import router as studio_router
+from .tool_policies_api import router as tool_policies_router
 from .transcripts import normalize_transcript
 from .triggers_api import router as triggers_router
 from .unanswered import build_today, list_unanswered, record_answer
@@ -253,6 +258,7 @@ from .unanswered import build_today, list_unanswered, record_answer
 # before lifespan's create_all runs, or usage_events never exists on a fresh
 # database and every /api/v1/usage* route 500s. Do not make this lazy.
 from .usage import UsageEvent, top_used, track_batch, unused_knowledge, usage_summary
+from .vault_admin_api import router as vault_admin_router
 from .vectors import ensure_pgvector
 
 settings = get_settings()
@@ -268,6 +274,19 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(error_msg)
 
     Base.metadata.create_all(engine)
+    vault_columns = add_vault_envelope_columns()
+    if vault_columns:
+        logging.getLogger(__name__).info(
+            "Added vault envelope columns: %s", ", ".join(vault_columns)
+        )
+    screening_columns = add_content_screening_columns()
+    if screening_columns:
+        logging.getLogger(__name__).info(
+            "Added content-screening columns: %s", ", ".join(screening_columns)
+        )
+    rate_index = add_tool_call_rate_index()
+    if rate_index:
+        logging.getLogger(__name__).info("Ensured tool-call rate index: %s", ", ".join(rate_index))
     agent_access_columns = add_agent_access_columns()
     if agent_access_columns:
         logging.getLogger(__name__).info(
@@ -353,6 +372,11 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added knowledge summary/tags columns: %s", ", ".join(tagged)
         )
+    rls_tables = apply_workspace_rls()
+    if rls_tables:
+        logging.getLogger(__name__).info(
+            "Enabled workspace row-level security on: %s", ", ".join(rls_tables)
+        )
     # Build the ranked full-text index for canonical knowledge. The backend
     # depends on the dialect: FTS5 on SQLite, a tsvector GIN index on
     # PostgreSQL. `ensure_fts` picks; we only log which one answered.
@@ -429,6 +453,8 @@ app.include_router(connections_router)
 app.include_router(plugins_router)
 app.include_router(mcp_plugins_router)
 app.include_router(triggers_router)
+app.include_router(tool_policies_router)
+app.include_router(vault_admin_router)
 app.include_router(mem0_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must

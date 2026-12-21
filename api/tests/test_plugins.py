@@ -494,8 +494,8 @@ class TestStagedTools:
 
 
 def test_production_rejects_a_malformed_vault_key():
-    settings = Settings(env="production", owner_token="x" * 40, vault_key="short")
-    assert any("BRAIN_VAULT_KEY" in issue for issue in settings.validate_for_production())
+    with pytest.raises(ValidationError, match="vault key"):
+        Settings(env="production", owner_token="x" * 40, vault_key="short")
 
 
 def _multi_manifest() -> PluginManifest:

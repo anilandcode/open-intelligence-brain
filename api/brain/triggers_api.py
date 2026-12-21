@@ -114,7 +114,7 @@ def create_webhook(
     trigger_id = new_id("whk")
     secret = secrets.token_urlsafe(32)
     try:
-        ciphertext, nonce = vault.seal_secret(
+        ciphertext, nonce, wrapped_dek, kek_id, secret_format = vault.seal_secret(
             secret,
             record_id=trigger_id,
             workspace_id=access.workspace_id,
@@ -129,6 +129,9 @@ def create_webhook(
         channel=body.channel,
         secret_ciphertext=ciphertext,
         secret_nonce=nonce,
+        secret_wrapped_dek=wrapped_dek,
+        secret_kek_id=kek_id,
+        secret_format=secret_format,
         format=body.format,
         status="active",
         created_at=now,
@@ -311,6 +314,9 @@ async def receive_webhook(
             trigger.secret_nonce,
             record_id=trigger.id,
             workspace_id=trigger.workspace_id,
+            wrapped_dek=trigger.secret_wrapped_dek,
+            kek_id=trigger.secret_kek_id,
+            format=trigger.secret_format or 1,
         )
     except (vault.CredentialUnavailable, vault.VaultUnavailable):
         raise HTTPException(401, "invalid_webhook") from None

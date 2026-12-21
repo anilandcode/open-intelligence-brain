@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
@@ -75,7 +75,7 @@ class PluginConnection(Base):
 
 
 class VaultEntry(Base):
-    """A connection's tokens, encrypted with the server's vault key.
+    """A connection's tokens, encrypted with a random DEK wrapped by a vault KEK.
 
     The ciphertext is bound to its workspace, user and connection, so copying
     it onto another row does not decrypt. Nothing reads this table into a
@@ -89,6 +89,9 @@ class VaultEntry(Base):
     user_id: Mapped[str] = mapped_column(String(128), index=True)
     ciphertext: Mapped[str] = mapped_column(Text)
     key_id: Mapped[str] = mapped_column(String(16))
+    wrapped_dek: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kek_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    format: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Bumped on every write so two concurrent refreshes cannot both win.
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -157,6 +160,9 @@ class WebhookTrigger(Base):
     channel: Mapped[str] = mapped_column(String(48))
     secret_ciphertext: Mapped[str] = mapped_column(Text)
     secret_nonce: Mapped[str] = mapped_column(String(32))
+    secret_wrapped_dek: Mapped[str | None] = mapped_column(Text, nullable=True)
+    secret_kek_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    secret_format: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     format: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16), default="active")
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -197,6 +203,9 @@ class ToolCall(Base):
     """A privacy-minimal record of one provider tool execution attempt."""
 
     __tablename__ = "tool_calls"
+    __table_args__ = (
+        Index("ix_tool_calls_workspace_user_created", "workspace_id", "user_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
@@ -210,6 +219,7 @@ class ToolCall(Base):
     staged_action_id: Mapped[str] = mapped_column(String(64), default="")
     args_sha256: Mapped[str] = mapped_column(String(64))
     arg_names: Mapped[str] = mapped_column(Text, default="[]")
+    screening_flags: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str] = mapped_column(String(64), default="")
@@ -235,6 +245,23 @@ class ToolGrant(Base):
     granted_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ToolPolicy(Base):
+    """A workspace rule governing one or more manifest-defined tools."""
+
+    __tablename__ = "tool_policies"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    tool_pattern: Mapped[str] = mapped_column(String(100))
+    effect: Mapped[str] = mapped_column(String(32))
+    recipient_domains: Mapped[str | None] = mapped_column(Text, nullable=True)
+    applies_to: Mapped[str] = mapped_column(String(16), default="all")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
 class OAuthState(Base):
@@ -298,6 +325,7 @@ class McpServerTool(Base):
     remote_name: Mapped[str] = mapped_column(String(256))
     name: Mapped[str] = mapped_column(String(64))
     description: Mapped[str] = mapped_column(String(300))
+    screening_flags: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_schema: Mapped[str] = mapped_column(Text, default="{}")
     annotations: Mapped[str] = mapped_column(Text, default="{}")
     risk: Mapped[str] = mapped_column(String(20), default="write")
