@@ -568,3 +568,25 @@ def add_staged_action_plugin_columns() -> list[str]:
             connection.execute(text(f"ALTER TABLE staged_actions ADD COLUMN {column} {definition}"))
             added.append(f"staged_actions.{column}")
     return added
+
+
+def add_sync_job_columns() -> list[str]:
+    """Scheduling columns for sync jobs. Additive and idempotent."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    if "sync_jobs" not in columns:
+        return []
+    stamp = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+    wanted = [
+        ("interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+        ("items_synced", "INTEGER NOT NULL DEFAULT 0"),
+        ("claimed_by", "VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("claimed_at", f"{stamp} NULL"),
+    ]
+    with engine.begin() as connection:
+        for column, definition in wanted:
+            if column in columns["sync_jobs"]:
+                continue
+            connection.execute(text(f"ALTER TABLE sync_jobs ADD COLUMN {column} {definition}"))
+            added.append(f"sync_jobs.{column}")
+    return added

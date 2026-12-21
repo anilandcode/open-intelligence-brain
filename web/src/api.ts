@@ -562,6 +562,10 @@ export type Plugin = {
   auth_type: "token" | "oauth2" | "bridge";
   enabled: boolean;
   can_ingest: boolean;
+  // Syncs on a schedule through a saved connection.
+  can_sync?: boolean;
+  // An OAuth plugin whose client is configured on the server.
+  oauth_ready?: boolean;
   services: PluginService[];
   tools: PluginTool[];
 };
@@ -578,6 +582,22 @@ export type PluginConnection = {
   expires_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+// A recurring pull of one service through one connection. The cursor stays on the server.
+export type SyncJob = {
+  id: string;
+  plugin_id: string;
+  service: string;
+  connection_id: string;
+  status: "idle" | "running" | "paused" | "error" | string;
+  sensitivity: string;
+  interval_minutes: number;
+  items_synced: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_error: string;
+  created_at: string;
 };
 
 export type StagedAction = {
@@ -820,6 +840,13 @@ export const api = {
     request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
   revokePluginConnection: (pluginId: string, connectionId: string) =>
     request<void>(`/api/v1/plugins/${pluginId}/connections/${connectionId}`, { method: "DELETE" }),
+  startPluginOAuth: (pluginId: string, alias: string) =>
+    request<{ authorize_url: string }>(`/api/v1/plugins/${pluginId}/oauth/start`, { method: "POST", body: JSON.stringify({ alias }) }),
+  syncJobs: () => request<SyncJob[]>("/api/v1/sync-jobs"),
+  createSyncJob: (payload: { connection_id: string; service: string }) =>
+    request<SyncJob>("/api/v1/sync-jobs", { method: "POST", body: JSON.stringify(payload) }),
+  runSyncJob: (id: string) => request<SyncJob>(`/api/v1/sync-jobs/${id}/run`, { method: "POST" }),
+  deleteSyncJob: (id: string) => request<void>(`/api/v1/sync-jobs/${id}`, { method: "DELETE" }),
   rejectStagedAction: (id: string) =>
     request<StagedAction>(`/api/v1/staged-actions/${id}/reject`, { method: "POST" }),
   graph: (includeSuperseded: boolean = false) =>

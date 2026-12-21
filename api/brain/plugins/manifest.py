@@ -18,6 +18,7 @@ Risk = Literal["read", "write", "destructive", "external-send"]
 HANDLERS: dict[str, frozenset[str]] = {
     "connector.fetch_document": frozenset({"read"}),
     "bridge.call_tool": frozenset({"write", "destructive", "external-send"}),
+    "sync.pull": frozenset({"read"}),
 }
 
 _SLUG = r"^[a-z0-9][a-z0-9-]{0,31}$"
@@ -42,11 +43,16 @@ class AuthSpec(_Strict):
     # bridge: accounts held by the optional mcp-auth-bridge broker.
     type: Literal["token", "oauth2", "bridge"]
     token_url: str = ""
+    authorize_url: str = ""
+    # Extra query parameters for the consent URL (e.g. offline access).
+    authorize_params: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _token_url(self) -> AuthSpec:
         if self.type == "oauth2" and not self.token_url.startswith("https://"):
             raise ValueError("oauth2 plugins need an https token_url")
+        if self.authorize_url and not self.authorize_url.startswith("https://"):
+            raise ValueError("authorize_url must be https")
         return self
 
 
@@ -55,7 +61,7 @@ class ToolSpec(_Strict):
     description: str = Field(min_length=1, max_length=300)
     risk: Risk
     service: str = Field(pattern=_SLUG)
-    handler: Literal["connector.fetch_document", "bridge.call_tool"]
+    handler: Literal["connector.fetch_document", "bridge.call_tool", "sync.pull"]
     input_schema: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -94,6 +100,11 @@ class PluginManifest(_Strict):
 
     def tool(self, name: str) -> ToolSpec | None:
         return next((t for t in self.tools if t.name == name), None)
+
+    def sync_tool(self, service_id: str) -> ToolSpec | None:
+        return next(
+            (t for t in self.tools if t.handler == "sync.pull" and t.service == service_id), None
+        )
 
     @property
     def ingest_tool(self) -> ToolSpec | None:

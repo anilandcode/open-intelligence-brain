@@ -267,6 +267,7 @@ class Worker:
         """One sweep: claim pending turns, process them, release leases."""
         db = SessionLocal()
         try:
+            self._sweep_sync(db)
             turns = _claim_pending_turns(db, self.worker_id)
             if not turns:
                 return
@@ -295,6 +296,18 @@ class Worker:
                     _finish_claim(db, turn, self.worker_id, "failed", "worker_error")
         finally:
             db.close()
+
+    def _sweep_sync(self, db: Session) -> None:
+        """Run due plugin sync jobs. A failure here never stops turns."""
+        from .plugins.sync import run_due
+
+        try:
+            landed = run_due(db, self.worker_id)
+            if landed:
+                logger.info("Synced %d item(s)", landed)
+        except Exception as exc:
+            db.rollback()
+            logger.error("Sync sweep failed: %s", exc, exc_info=True)
 
 
 def main() -> None:

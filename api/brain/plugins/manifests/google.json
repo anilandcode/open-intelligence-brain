@@ -1,0 +1,136 @@
+{
+  "id": "google",
+  "name": "Google",
+  "version": "1.0.0",
+  "description": "Sync Gmail, Drive, Calendar, Docs, Sheets, Slides, Contacts and Tasks into the review queue. Read-only; each service is switched on separately.",
+  "auth": {
+    "type": "oauth2",
+    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "authorize_params": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "true"
+    }
+  },
+  "services": [
+    {
+      "id": "gmail",
+      "name": "Gmail",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.readonly"
+      ]
+    },
+    {
+      "id": "drive",
+      "name": "Drive",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.readonly"
+      ]
+    },
+    {
+      "id": "calendar",
+      "name": "Calendar",
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.readonly"
+      ]
+    },
+    {
+      "id": "docs",
+      "name": "Docs",
+      "scopes": [
+        "https://www.googleapis.com/auth/documents.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly"
+      ]
+    },
+    {
+      "id": "sheets",
+      "name": "Sheets",
+      "scopes": [
+        "https://www.googleapis.com/auth/spreadsheets.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly"
+      ]
+    },
+    {
+      "id": "slides",
+      "name": "Slides",
+      "scopes": [
+        "https://www.googleapis.com/auth/presentations.readonly",
+        "https://www.googleapis.com/auth/drive.metadata.readonly"
+      ]
+    },
+    {
+      "id": "contacts",
+      "name": "Contacts",
+      "scopes": [
+        "https://www.googleapis.com/auth/contacts.readonly"
+      ]
+    },
+    {
+      "id": "tasks",
+      "name": "Tasks",
+      "scopes": [
+        "https://www.googleapis.com/auth/tasks.readonly"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "GOOGLE_GMAIL_SYNC",
+      "description": "Pull new Gmail messages into the review queue.",
+      "risk": "read",
+      "service": "gmail",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_DRIVE_SYNC",
+      "description": "Pull changed plain-text Drive files. Docs, Sheets and Slides have their own switches.",
+      "risk": "read",
+      "service": "drive",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_CALENDAR_SYNC",
+      "description": "Pull changed events from the primary calendar.",
+      "risk": "read",
+      "service": "calendar",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_DOCS_SYNC",
+      "description": "Pull changed Google Docs.",
+      "risk": "read",
+      "service": "docs",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_SHEETS_SYNC",
+      "description": "Pull changed Google Sheets.",
+      "risk": "read",
+      "service": "sheets",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_SLIDES_SYNC",
+      "description": "Pull changed Google Slides.",
+      "risk": "read",
+      "service": "slides",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_CONTACTS_SYNC",
+      "description": "Pull changed contacts.",
+      "risk": "read",
+      "service": "contacts",
+      "handler": "sync.pull"
+    },
+    {
+      "name": "GOOGLE_TASKS_SYNC",
+      "description": "Pull changed tasks.",
+      "risk": "read",
+      "service": "tasks",
+      "handler": "sync.pull"
+    }
+  ]
+}
+

@@ -112,4 +112,47 @@ class SyncJob(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str] = mapped_column(Text, default="")
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    items_synced: Mapped[int] = mapped_column(Integer, default=0)
+    # The worker holding the job while it runs; a stale claim is reclaimed.
+    claimed_by: Mapped[str] = mapped_column(String(64), default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class SyncedItem(Base):
+    """One provider item a sync job brought in, the source it became, and its change marker.
+
+    `source_id` is not a foreign key, so a reviewer can still delete the source;
+    the item then stays as a tombstone and is not brought back.
+    """
+
+    __tablename__ = "synced_items"
+    __table_args__ = (UniqueConstraint("sync_job_id", "external_id", name="uq_synced_item"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    sync_job_id: Mapped[str] = mapped_column(ForeignKey("sync_jobs.id"), index=True)
+    external_id: Mapped[str] = mapped_column(String(500))
+    source_id: Mapped[str] = mapped_column(String(32), index=True)
+    modified: Mapped[str] = mapped_column(String(64), default="")
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class OAuthState(Base):
+    """A pending OAuth consent: who started it and the PKCE verifier. Single use.
+
+    Keyed by the SHA-256 of the state value, so the table never holds a state a
+    caller could replay.
+    """
+
+    __tablename__ = "oauth_states"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(128))
+    plugin_id: Mapped[str] = mapped_column(String(40))
+    alias: Mapped[str] = mapped_column(String(63))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    scopes: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

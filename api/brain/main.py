@@ -96,6 +96,7 @@ from .migrate import (
     add_proposal_relation,
     add_proposal_summary_tags,
     add_staged_action_plugin_columns,
+    add_sync_job_columns,
     add_temporal_knowledge_and_conflict_columns,
     add_workspace_columns,
     backfill_mcp_oauth_credential_links,
@@ -322,6 +323,9 @@ async def lifespan(app: FastAPI):
     staged = add_staged_action_plugin_columns()
     if staged:
         logging.getLogger(__name__).info("Added staged action columns: %s", ", ".join(staged))
+    sync_columns = add_sync_job_columns()
+    if sync_columns:
+        logging.getLogger(__name__).info("Added sync job columns: %s", ", ".join(sync_columns))
     # Ensure workspace auto-approval policies table exists
     policies = ensure_workspace_policies_table()
     if policies:

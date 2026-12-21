@@ -139,6 +139,17 @@ def store(db: Session, connection: PluginConnection, bundle: TokenBundle) -> Non
         entry.updated_at = now
 
 
+def stored_refresh_token(db: Session, connection: PluginConnection) -> str:
+    """The refresh token already sealed for this connection, or "". Server-side only."""
+    entry = db.get(VaultEntry, connection.id)
+    if entry is None:
+        return ""
+    try:
+        return _open(connection, entry).refresh_token
+    except (CredentialUnavailable, VaultUnavailable):
+        return ""
+
+
 def forget(db: Session, connection: PluginConnection) -> None:
     entry = db.get(VaultEntry, connection.id)
     if entry is not None:

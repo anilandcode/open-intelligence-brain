@@ -73,8 +73,20 @@ owner or admin enables them.
 | Approval → staged payload | Approving one payload and running another | Approval can name the payload's SHA-256 and is refused on mismatch | `api/tests/test_plugins.py::test_approval_naming_another_payload_is_refused` |
 | Plugin content → sources | Fetched content bypassing review | Reads become a source version and proposals only | `api/tests/test_plugins.py::test_connection_ingest_creates_a_source_version_and_proposals_only` |
 
-Sync jobs have a table and a read endpoint but no scheduler yet; Google sync
-(Phase 2) runs them through the same ingest path and adds its own tests.
+## Boundaries Google sync adds
+
+Google is one plugin with eight read-only services, each switched on separately.
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Consent → scopes | Asking Google for more than the user switched on | The consent URL carries only the read-only scopes of switched-on services | `api/tests/test_google_sync.py::test_consent_asks_only_for_switched_on_scopes_with_pkce` |
+| Provider redirect → connection owner | A forged or replayed callback attaching an account to someone else | The callback trusts only a hashed, ten-minute, single-use state row created by the signed-in user; PKCE binds the code to it | `api/tests/test_google_sync.py::test_state_is_single_use` |
+| Expired or denied consent → token endpoint | Completing a stale or declined flow | The state is consumed before any network call; expired, wrong-plugin and denied states never reach Google | `api/tests/test_google_sync.py::test_expired_wrong_plugin_and_denied_states_never_reach_google` |
+| Token exchange → vault and responses | Authorization codes or tokens leaking | Tokens go straight into the vault; no response, redirect or audit row carries a code or token | `api/tests/test_google_sync.py::test_callback_saves_a_vaulted_connection_for_whoever_started` |
+| Sync job → connection | Syncing through an account or scope the user did not grant | Jobs need the caller's own active connection, a switched-on service and its granted scope | `api/tests/test_google_sync.py::test_job_needs_a_switched_on_service_and_a_granted_scope` |
+| Synced content → knowledge | Mail, files or events becoming canonical without review | Pulls create sources with proposals or new source versions, with auto-approval off | `api/tests/test_google_sync.py::test_new_items_land_as_proposals_and_never_as_knowledge` |
+| Switch or revoke → worker | Syncing after the user turned a service off or revoked the account | The worker re-checks enablement and connection before calling Google and pauses the job | `api/tests/test_google_sync.py::test_switching_the_service_off_pauses_without_calling_google` |
+| Two workers → one job | Duplicate pulls and duplicate sources | Jobs are claimed with a compare-and-swap on status; a stale lease is reclaimed | `api/tests/test_google_sync.py::test_two_workers_cannot_claim_the_same_job` |
 
 ## Known gaps
 
