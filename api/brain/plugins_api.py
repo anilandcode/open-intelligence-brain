@@ -39,6 +39,7 @@ from .access import (
     audit_access,
     require_scope,
     resolve_request_access,
+    set_workspace_context,
 )
 from .config import get_settings
 from .database import get_db
@@ -562,6 +563,9 @@ def plugin_oauth_callback(
 ) -> RedirectResponse:
     """The provider's redirect. Carries no Brain credential; only the state row decides
     whose connection this is, and the response never echoes a code or token."""
+    workspace_id = oauth.pending_workspace_id(db, plugin_id, state)
+    if workspace_id is not None:
+        set_workspace_context(db, workspace_id)
     if error:
         # Consume the state so a denied consent cannot be completed later.
         try:

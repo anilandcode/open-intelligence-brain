@@ -7,10 +7,10 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from brain.config import get_settings
-from brain.database import SessionLocal
+from brain.database import SessionLocal, engine
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
     AuditEvent,
@@ -238,6 +238,63 @@ def test_successful_mcp_oauth_callback_refreshes_tools_to_pending_review(client,
     with SessionLocal() as db:
         tool = db.scalar(select(McpServerTool).where(McpServerTool.name == "MCP_NOTION_SEARCH"))
         assert tool is not None
+        assert tool.status == "pending_review"
+
+
+@pytest.mark.skipif(
+    engine.dialect.name != "postgresql",
+    reason="MCP OAuth callback RLS requires PostgreSQL",
+)
+def test_mcp_oauth_callback_sets_workspace_context_before_connection_and_tool_writes(
+    client, monkeypatch
+):
+    if not get_settings().db_rls:
+        pytest.skip("BRAIN_DB_RLS=on is required")
+
+    owner_id, owner_headers = _human_session()
+    started = _connect_catalog(client, owner_headers, monkeypatch)
+    assert started.status_code == 200, started.text
+    monkeypatch.setattr(
+        mcp_plugins.mcp_client,
+        "list_tools",
+        lambda *_args, **_kwargs: [
+            {
+                "name": "search",
+                "description": "Search the workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+                "annotations": {"readOnlyHint": True},
+            }
+        ],
+    )
+
+    callback = _callback(client, owner_headers, started, monkeypatch)
+    assert callback.status_code == 303
+    with SessionLocal() as db:
+        role = db.execute(
+            text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+        ).one()
+        assert role == (False, False)
+        rls = db.execute(
+            text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname IN ('connections', 'mcp_server_tools') ORDER BY relname"
+            )
+        ).all()
+        assert rls == [(True, True), (True, True)]
+        connection = db.scalar(
+            select(PluginConnection).where(PluginConnection.plugin_id == "mcp-notion")
+        )
+        assert connection is not None
+        assert connection.workspace_id == DEFAULT_WORKSPACE_ID
+        assert connection.user_id == f"user:{owner_id}"
+        assert connection.status == "active"
+        tool = db.scalar(select(McpServerTool).where(McpServerTool.name == "MCP_NOTION_SEARCH"))
+        assert tool is not None
+        assert tool.workspace_id == DEFAULT_WORKSPACE_ID
         assert tool.status == "pending_review"
 
 
