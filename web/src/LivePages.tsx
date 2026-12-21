@@ -2528,7 +2528,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The MCP server could not be added.");
   }
 
-  function saveMcpToken(server: McpPersonalTarget, connectionAlias = "default") {
+  function saveMcpToken(server: McpPersonalTarget, connectionAlias: string) {
     const accessToken = mcpTokens[server.id] ?? "";
     if (!accessToken) return;
     return run(async () => {
@@ -2543,11 +2543,35 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     }, "The MCP server connection could not be saved.");
   }
 
-  function connectMcpOAuth(
-    server: McpPersonalTarget,
-    connectionAlias = freshConnectionAlias(server.plugin_id),
-  ) {
+  function connectMcpWithoutAuth(server: McpPersonalTarget, connectionAlias: string) {
+    return run(async () => {
+      await client.savePluginConnection(server.plugin_id, {
+        alias: connectionAlias,
+        account_label: server.name,
+      });
+      onNotice(`Connected ${connectionAlias}. No authentication is required.`);
+      await load();
+    }, "The MCP server connection could not be saved.");
+  }
+
+  function connectMcpOAuth(server: McpPersonalTarget, connectionAlias: string) {
     return startMcpOAuth(server, connectionAlias);
+  }
+
+  function connectMcpOAuthFromAdvanced(server: McpPersonalTarget) {
+    const rows = connections[server.plugin_id] ?? [];
+    const reconnectable = reconnectableConnections(server.plugin_id);
+    if (reconnectable.length === 1) {
+      return connectMcpOAuth(server, reconnectable[0].alias);
+    }
+    if (reconnectable.length > 1) {
+      const app = catalog.find((entry) => entry.slug === server.plugin_id.slice(4));
+      setExpandedApp(app ? `catalog:${app.slug}` : `custom:${server.id}`);
+      setAdvancedOpen(false);
+      return;
+    }
+    if (rows.some((row) => row.status !== "revoked")) return;
+    return connectMcpOAuth(server, freshConnectionAlias(server.plugin_id));
   }
 
   function startMcpOAuth(server: McpPersonalTarget, connectionAlias: string) {
@@ -2995,6 +3019,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
     const rows = connections[server.plugin_id] ?? [];
     const connectionAlias = mcpAliases[server.id] ?? "default";
     const existing = rows.find((row) => row.alias === connectionAlias);
+    const hasActiveAlias = rows.some((row) => row.status === "active");
     return (
       <section className="app-mcp-personal-connections">
         <h5>My connections</h5>
@@ -3008,6 +3033,11 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                   <span className={`status-pill status-${health}`}>{healthLabel(health)}</span>
                   {server.auth_type === "oauth" && reconnectableConnections(server.plugin_id).some((candidate) => candidate.id === row.id) ? (
                     <button className="text-button" disabled={busy} onClick={() => void connectMcpOAuth(server, row.alias)}>
+                      Reconnect
+                    </button>
+                  ) : null}
+                  {server.auth_type === "none" && row.status === "revoked" ? (
+                    <button className="text-button" disabled={busy} onClick={() => void connectMcpWithoutAuth(server, row.alias)}>
                       Reconnect
                     </button>
                   ) : null}
@@ -3060,6 +3090,15 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
               {existing ? "Replace token" : "Save connection"}
             </button>
           </form>
+        ) : null}
+        {server.auth_type === "none" && !hasActiveAlias ? (
+          <button
+            className="primary-button"
+            disabled={busy}
+            onClick={() => void connectMcpWithoutAuth(server, freshConnectionAlias(server.plugin_id))}
+          >
+            Connect
+          </button>
         ) : null}
       </section>
     );
@@ -3536,7 +3575,17 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
           {mcpServers.length ? (
             <ul className="connection-list">
               {mcpServers.map((server) => {
-                const connection = (connections[server.plugin_id] ?? [])[0];
+                const serverConnections = connections[server.plugin_id] ?? [];
+                const activeConnection = serverConnections.find((row) => row.status === "active");
+                const reconnectable = reconnectableConnections(server.plugin_id);
+                const hasNonRevokedConnection = serverConnections.some((row) => row.status !== "revoked");
+                const oauthActionLabel = reconnectable.length > 1
+                  ? "Choose connection"
+                  : reconnectable.length === 1
+                    ? "Reconnect with OAuth"
+                    : hasNonRevokedConnection
+                      ? "Connected"
+                      : "Connect with OAuth";
                 return (
                   <li key={server.id} className="connection-row">
                     <span className="connection-alias">{server.name}</span>
@@ -3547,18 +3596,18 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
                     ) : (
                       <button className="text-button" disabled={busy} onClick={() => void updateMcpServer(server, "active")}>Enable server</button>
                     )}
-                    {server.auth_type === "token" ? (
-                      <form className="ingest-form" onSubmit={(event) => { event.preventDefault(); void saveMcpToken(server); }}>
-                        <label htmlFor={`mcp-token-${server.id}`}>{connection ? "Replace bearer token" : "Bearer token"}</label>
-                        <input id={`mcp-token-${server.id}`} type="password" autoComplete="off" value={mcpTokens[server.id] ?? ""} onChange={(event) => setMcpTokens((previous) => ({ ...previous, [server.id]: event.target.value }))} required maxLength={8192} />
-                        <button className="primary-button" disabled={busy || !(mcpTokens[server.id] ?? "")}>{connection ? "Update connection" : "Connect"}</button>
-                      </form>
-                    ) : server.auth_type === "oauth" ? (
-                      <button className="primary-button" disabled={busy} onClick={() => void connectMcpOAuth(server)}>{connection ? "Reconnect with OAuth" : "Connect with OAuth"}</button>
+                    {server.auth_type === "oauth" ? (
+                      <button
+                        className="primary-button"
+                        disabled={busy || (reconnectable.length === 0 && hasNonRevokedConnection)}
+                        onClick={() => void connectMcpOAuthFromAdvanced(server)}
+                      >
+                        {oauthActionLabel}
+                      </button>
                     ) : (
-                      <span className="connection-meta">No authentication required; an empty connection was created.</span>
+                      <span className="connection-meta">No authentication required; manage aliases in the app details.</span>
                     )}
-                    <button className="text-button" disabled={busy || server.status !== "active" || !connection} onClick={() => void refreshMcpServer(server)}>Refresh tools</button>
+                    <button className="text-button" disabled={busy || server.status !== "active" || !activeConnection} onClick={() => void refreshMcpServer(server)}>Refresh tools</button>
                     <ul className="connection-list">
                       {server.tools.map((tool) => (
                         <li key={tool.id} className="connection-row">

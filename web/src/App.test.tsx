@@ -665,6 +665,83 @@ describe("App", () => {
     expect(JSON.parse(String(request?.body))).toEqual({ alias: "default" });
     go.mockRestore();
   });
+  it("reconnects a revoked no-auth MCP alias through the personal connection endpoint", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let connections = [{
+      id: "con_notion_archive",
+      plugin_id: "mcp-notion",
+      alias: "archive",
+      status: "revoked",
+      health: "expired",
+      scopes: [],
+      account_label: "Notion workspace",
+      credential_state: "missing",
+      expires_at: null,
+      created_at: "2026-12-20T00:00:00Z",
+      updated_at: "2026-12-20T00:00:00Z",
+    }];
+    let savedPayload: Record<string, unknown> | null = null;
+    const mcpPlugin = {
+      id: "mcp-notion",
+      name: "Notion workspace",
+      version: "1.0.0",
+      description: "Notion workspace tools.",
+      auth_type: "none",
+      enabled: true,
+      can_ingest: false,
+      can_sync: false,
+      services: [],
+      tools: [],
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([mcpPlugin]);
+      if (url.endsWith("/api/v1/mcp-catalog")) {
+        return mockJson({
+          entries: [{
+            slug: "notion",
+            name: "Notion",
+            url: "https://mcp.notion.com/mcp",
+            category: "Productivity",
+            description: "Knowledge workspace.",
+            docs_url: "https://developers.notion.com",
+            installed_server_id: "mcs_notion",
+            installed_server_name: "Notion workspace",
+            installed_server_url: "https://private.example/mcp",
+            installed_server_auth_type: "none",
+            connection_health: "not_connected",
+          }],
+        });
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ detail: "admin_required" }),
+        } as Response);
+      }
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections") && init?.method === "POST") {
+        savedPayload = JSON.parse(String(init.body));
+        connections = [{ ...connections[0], ...savedPayload, status: "active", health: "connected" }];
+        return mockJson(connections[0]);
+      }
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) return mockJson(connections);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    const card = await screen.findByRole("heading", { name: "Notion workspace" }).then((heading) => heading.closest("article")!);
+    await user.click(within(card).getByRole("button", { name: "Details" }));
+    const archiveRow = within(card).getByText("archive").closest("li")!;
+    await user.click(within(archiveRow).getByRole("button", { name: "Reconnect" }));
+
+    await waitFor(() => expect(savedPayload).toEqual({
+      alias: "archive",
+      account_label: "Notion workspace",
+    }));
+  });
   it("shows personal token controls for a catalog slug installed as a custom token server", async () => {
     const user = userEvent.setup();
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -770,6 +847,71 @@ describe("App", () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
       String(url).endsWith("/api/v1/plugins/mcp-notion/connections/con_notion_work") && init?.method === "DELETE",
     )).toBe(true));
+  });
+  it("uses the needs-reconnect alias when reconnecting an OAuth MCP server from advanced controls", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const mcpPlugin = {
+      id: "mcp-notion",
+      name: "Notion workspace",
+      version: "1.0.0",
+      description: "Notion workspace tools.",
+      auth_type: "oauth",
+      enabled: true,
+      can_ingest: false,
+      can_sync: false,
+      services: [],
+      tools: [],
+    };
+    const mcpServer = {
+      id: "mcs_notion",
+      plugin_id: "mcp-notion",
+      slug: "notion",
+      name: "Notion workspace",
+      url: "https://mcp.notion.com/mcp",
+      host: "mcp.notion.com",
+      auth_type: "oauth",
+      status: "active",
+      created_at: "2026-12-20T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [],
+    };
+    const connection = {
+      id: "con_notion_work",
+      plugin_id: "mcp-notion",
+      alias: "work",
+      status: "needs_reconnect",
+      health: "needs_reconnect",
+      scopes: [],
+      account_label: "Notion workspace",
+      credential_state: "expired",
+      expires_at: null,
+      created_at: "2026-12-20T00:00:00Z",
+      updated_at: "2026-12-20T00:00:00Z",
+    };
+    const go = vi.spyOn(oauthNavigation, "go").mockImplementation(() => undefined);
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/plugins")) return mockJson([mcpPlugin]);
+      if (url.endsWith("/api/v1/mcp-catalog")) return mockJson({ entries: [] });
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson([mcpServer]);
+      if (url.endsWith("/api/v1/tool-policies")) return mockJson([]);
+      if (url.endsWith("/api/v1/plugins/mcp-notion/connections")) return mockJson([connection]);
+      if (url.endsWith("/api/v1/plugins/mcp-notion/oauth/start") && init?.method === "POST") {
+        return mockJson({ authorize_url: "https://provider.example/authorize" });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Reconnect with OAuth" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("https://provider.example/authorize"));
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/plugins/mcp-notion/oauth/start"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toEqual({ alias: "work" });
+    go.mockRestore();
   });
   it("saves the Google OAuth app secret once and never echoes it", async () => {
     const user = userEvent.setup();

@@ -1057,7 +1057,7 @@ export const api = {
     }),
   revokeToolGrant: (grantId: string) =>
     request<void>(`/api/v1/tool-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
-  savePluginConnection: (pluginId: string, payload: { alias: string; access_token: string; account_label?: string }) =>
+  savePluginConnection: (pluginId: string, payload: { alias: string; access_token?: string; account_label?: string }) =>
     request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
   revokePluginConnection: (pluginId: string, connectionId: string) =>
     request<void>(`/api/v1/plugins/${pluginId}/connections/${connectionId}`, { method: "DELETE" }),
