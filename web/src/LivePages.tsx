@@ -2454,11 +2454,18 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
   function enableMcpTools(server: McpServer, scope: "read" | "all") {
     return run(async () => {
       const result = await client.enableMcpServerTools(server.id, scope);
-      onNotice(
-        `Enabled ${result.enabled} ${scope === "read" ? "read" : "reviewed-safe"} tools. ` +
-          `${result.skipped_screened} flagged, ${result.skipped_out_of_scope} out-of-scope, and ` +
-          `${result.skipped_changed ?? 0} changed tools stayed disabled.`,
-      );
+      const skipped: string[] = [];
+      if (result.skipped_screened > 0) skipped.push(`${result.skipped_screened} flagged`);
+      if (result.skipped_out_of_scope > 0) skipped.push(`${result.skipped_out_of_scope} out of scope`);
+      if ((result.skipped_changed ?? 0) > 0) {
+        skipped.push(`${result.skipped_changed} changed while enabling`);
+      }
+      const messages = [`Enabled ${result.enabled} ${scope === "read" ? "read" : "reviewed-safe"} tools.`];
+      if (skipped.length) messages.push(`${skipped.join(", ")} stayed disabled.`);
+      if (server.tools.some((tool) => tool.status === "changed")) {
+        messages.push("Tools marked Changed need review before they can be enabled.");
+      }
+      onNotice(messages.join(" "));
       await load();
     }, "MCP tools could not be enabled.");
   }

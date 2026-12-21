@@ -996,7 +996,57 @@ describe("App", () => {
       String(url).endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST",
     )!;
     expect(JSON.parse(String(request?.body))).toEqual({ scope: "read" });
-    expect(await screen.findByText(/Enabled 2 read tools/)).toBeInTheDocument();
+    expect(await screen.findByText(
+      "Enabled 2 read tools. 1 flagged, 1 out of scope stayed disabled.",
+    )).toBeInTheDocument();
+  });
+  it("warns that an existing changed MCP tool still needs review when bulk enable has no skips", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    currentMcpServers = [{
+      id: "mcs_test",
+      plugin_id: "mcp-github",
+      slug: "github",
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      host: "api.githubcopilot.com",
+      auth_type: "none",
+      status: "active",
+      created_at: "2026-01-02T00:00:00Z",
+      tools_refreshed_at: null,
+      tools: [{
+        id: "mct_search",
+        remote_name: "search",
+        name: "MCP_GITHUB_SEARCH",
+        description: "Changed definition.",
+        screening_flags: [],
+        risk: "read",
+        risk_source: "annotation",
+        status: "changed",
+        definition_sha256: "b".repeat(64),
+      }],
+    }];
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/mcp-servers/mcs_test/tools/enable") && init?.method === "POST") {
+        return mockJson({
+          scope: "read",
+          enabled: 2,
+          skipped_screened: 0,
+          skipped_out_of_scope: 0,
+          skipped_changed: 0,
+        });
+      }
+      if (url.endsWith("/api/v1/mcp-servers")) return mockJson(currentMcpServers);
+      return original(input, init);
+    });
+    window.history.replaceState(null, "", "#/console/connectors");
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Turn on read tools" }));
+    expect(await screen.findByText(
+      "Enabled 2 read tools. Tools marked Changed need review before they can be enabled.",
+    )).toBeInTheDocument();
   });
   it("keeps content plugins off and never asks for a token until one is switched on", async () => {
     window.history.replaceState(null, "", "#/console/connectors");
