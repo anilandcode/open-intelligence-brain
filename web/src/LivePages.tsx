@@ -1,9 +1,13 @@
 import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, Lock, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
+import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
 import { useBrainClient } from "./client";
+import vellum from "./assets/optimism/vellum.webp";
+import { BrainField } from "./motion/BrainField";
+import { MotionToggle } from "./motion/MotionToggle";
+import { prefersReducedMotion } from "./motion/preference";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
 import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
@@ -20,7 +24,6 @@ import { LayoutGroup } from "motion/react";
 import type { View } from "./routes";
 import { Badge } from "@/components/arc/badge/badge";
 import { plainText } from "./text";
-import { BrandMark } from "./shell/BrandMark";
 
 type BrainSort = "recent" | "revisions" | "attention" | "alpha";
 
@@ -166,37 +169,36 @@ export function OverviewView({
 
   return (
     <div className="ob-home">
-      <section className="ob-home-hero">
-        <p className="ob-home-kicker"><Lock size={15} aria-hidden="true"/>Workspace</p>
-        <h1>Personal Brain</h1>
-        <p className="ob-home-stats" aria-label="Workspace statistics">
-          <span><strong>{overview.canonical}</strong> approved {overview.canonical === 1 ? "fact" : "facts"}</span>
-          <span aria-hidden="true">{" · "}</span>
-          <span><strong>{overview.sources}</strong> {overview.sources === 1 ? "source" : "sources"}</span>
-          <span aria-hidden="true">{" · "}</span>
-          <span className="ob-home-review-count"><span className="ob-home-marker" aria-hidden="true"/><strong>{overview.pending_reviews}</strong> to review</span>
-          {attentionCount > 0 && (
-            <button type="button" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" })}>
-              <span className="ob-home-marker" aria-hidden="true"/><strong>{attentionCount}</strong> need attention
+      <section className="ob-home-hero" style={{ backgroundImage: `linear-gradient(90deg, var(--ob-color-hero-shade), var(--ob-color-hero-veil)), url("${vellum}")` }}>
+        <div className="ob-home-hero__words">
+          <h1>Personal Brain</h1>
+          <p className="ob-home-stats" aria-label="Workspace statistics">
+            <span className="ob-home-stat"><span className="ob-mark ob-mark--fact" aria-hidden="true"/><strong>{overview.canonical}</strong> approved {overview.canonical === 1 ? "fact" : "facts"}</span>
+            <button type="button" className="ob-home-stat" onClick={() => onNavigate("inbox")}><span className="ob-mark ob-mark--held" aria-hidden="true"/><strong>{overview.pending_reviews}</strong> to review</button>
+            <button type="button" className="ob-home-stat" onClick={() => onNavigate("sources")}><strong>{overview.sources}</strong> {overview.sources === 1 ? "source" : "sources"}</button>
+            {attentionCount > 0 && (
+              <button type="button" className="ob-home-stat" aria-controls="gardening" onClick={() => document.getElementById("gardening")?.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "start" })}>
+                <strong>{attentionCount}</strong> need attention
+              </button>
+            )}
+          </p>
+          <form className="ob-home-ask" onSubmit={(event) => { event.preventDefault(); if (question.trim()) onAsk(question.trim()); }}>
+            <label className="sr-only" htmlFor="home-question">Ask a question about anything you've saved</label>
+            <input
+              id="home-question"
+              type="text"
+              value={question}
+              onChange={(event) => setQuestion(event.target.value)}
+              placeholder="Ask your Brain…"
+            />
+            <button className="ob-home-ask-submit" type="submit" aria-label="Ask" disabled={!question.trim()}>
+              <span className="ob-home-ask-label">Ask</span><ArrowUp size={17} aria-hidden="true"/>
             </button>
-          )}
-        </p>
+          </form>
+        </div>
+        <BrainField approved={overview.canonical} held={overview.pending_reviews}/>
+        <MotionToggle/>
       </section>
-
-      <form className="ob-home-ask" onSubmit={(event) => { event.preventDefault(); if (question.trim()) onAsk(question.trim()); }}>
-        <BrandMark/>
-        <label className="sr-only" htmlFor="home-question">Ask a question about anything you've saved</label>
-        <input
-          id="home-question"
-          type="text"
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          placeholder="Ask your Brain…"
-        />
-        <button className="ob-home-ask-submit" type="submit" aria-label="Ask" disabled={!question.trim()}>
-          <span className="ob-home-ask-label">Ask</span><ArrowUp size={17} aria-hidden="true"/>
-        </button>
-      </form>
 
       <Operations compact onNavigate={onNavigate}/>
       <TodayPanel onNavigate={onNavigate}/>
@@ -627,6 +629,13 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
   const [reviewBy, setReviewBy] = useState(proposal.time_sensitive ? dateInput(addDays(90)) : "");
   const [asOf, setAsOf] = useState("");
   const detailsId = `details-${proposal.id}`;
+  const [outcome, setOutcome] = useState<"approved" | "rejected">();
+
+  /** Shows the recorded decision before the next proposal takes its place. */
+  async function settle(result: "approved" | "rejected") {
+    setOutcome(result);
+    if (!prefersReducedMotion()) await new Promise((done) => window.setTimeout(done, 260));
+  }
 
   async function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -652,10 +661,11 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
           onNotice("Proposal approved and added to canonical knowledge.");
         }
       }
+      await settle("approved");
       await onChanged();
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Approval failed.");
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setOutcome(undefined); }
   }
 
   async function reject() {
@@ -664,14 +674,15 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
     try {
       await client.rejectProposal(proposal.id, rejectReason.trim());
       onNotice("Proposal rejected. The source remains unchanged.");
+      await settle("rejected");
       await onChanged();
     } catch (requestError) {
       onError(requestError instanceof Error ? requestError.message : "Rejection failed.");
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setOutcome(undefined); }
   }
 
   return (
-    <article className="ob-review-editor">
+    <article className="ob-review-editor" data-outcome={outcome}>
       <form className="ob-review-form" onSubmit={approve}>
         <header className="ob-review-kicker">
           <span className="ob-review-kicker__label"><CircleDashed size={15} aria-hidden="true"/>Proposed {proposal.type.charAt(0).toUpperCase() + proposal.type.slice(1)}</span>
@@ -1998,7 +2009,7 @@ export function AnalyticsPreview({ overview, knowledge, integrity }: { overview:
 
       <section className="analytics-grid">
         <article className="panel-card coverage-card">
-          <div className="card-heading"><div><span className="section-kicker">Source to canon</span><h2>Knowledge coverage</h2><p className="section-sub">How much captured material has passed human review, by stage.</p></div></div>
+          <div className="card-heading"><div><h2>Knowledge coverage</h2><p className="section-sub">How much captured material has passed human review, by stage.</p></div></div>
           <table className="table">
             <thead><tr>
               <SortHeader label="Stage" sortKey="label" sort={stageRows.sort} onSort={stageRows.toggle} />
@@ -2026,7 +2037,7 @@ export function AnalyticsPreview({ overview, knowledge, integrity }: { overview:
         </article>
 
         <article className="panel-card">
-          <div className="card-heading"><div><span className="section-kicker">Approved knowledge</span><h2>Canon by type</h2><p className="section-sub">Counted from the live canon, not projected.</p></div></div>
+          <div className="card-heading"><div><h2>Canon by type</h2><p className="section-sub">Counted from the live canon, not projected.</p></div></div>
           {byType.length ? (
             <table className="table">
               <thead><tr>
@@ -2070,14 +2081,9 @@ export function AuditView({ overview, integrity }: { overview: Overview; integri
   const selectedEvent = overview.recent_activity.find(event => event.id === selectedId);
   return (
     <div className="audit-layout">
-      {integrity ? <details className="integrity-card panel-card">
-        <summary><ShieldCheck size={18} /> Integrity · {integrity.stale_count} stale · {integrity.conflict_count} conflicts</summary>
-        {integrity?.issues.length ? <ul className="issue-list">{integrity.issues.map((issue, index) => <li key={`${issue.knowledge_id}-${index}`}><TriangleAlert size={16} /><span><strong>{issue.kind.replaceAll("_", " ")}</strong>{issue.detail}<a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/brain?record=${encodeURIComponent(issue.knowledge_id)}`}>Inspect knowledge</a></span></li>)}</ul> : <div className="all-clear"><CheckCircle2 size={18} className="verified-icon" /><span><strong>All clear</strong>No stale or conflicting knowledge detected.</span></div>}
-      </details> : <p role="status">Integrity checks unavailable.</p>}
       <section className="timeline-card panel-card">
         <div className="card-heading">
           <div>
-            <span className="section-kicker">Domain events</span>
             <h2>Recent activity</h2>
             <p className="section-sub">{events.length} of {overview.recent_activity.length} recorded events</p>
           </div>
@@ -2089,6 +2095,10 @@ export function AuditView({ overview, integrity }: { overview: Overview; integri
           {overview.recent_activity.length > 0 && events.length === 0 && <li className="timeline-empty"><Clock3 size={16} aria-hidden="true" /><div><strong>Nothing in this window</strong><p>Choose All to see older activity.</p></div></li>}
         </ol>
       </section>
+      {integrity ? <details open={integrity.issues.length > 0 || undefined} className="integrity-card panel-card">
+        <summary><ShieldCheck size={18} /> Integrity · {integrity.stale_count} stale · {integrity.conflict_count} conflicts</summary>
+        {integrity?.issues.length ? <ul className="issue-list">{integrity.issues.map((issue, index) => <li key={`${issue.knowledge_id}-${index}`}><TriangleAlert size={16} /><span><strong>{issue.kind.replaceAll("_", " ")}</strong>{issue.detail}<a href={`#/${window.location.hash.startsWith("#/demo/") ? "demo" : "console"}/brain?record=${encodeURIComponent(issue.knowledge_id)}`}>Inspect knowledge</a></span></li>)}</ul> : <div className="all-clear"><CheckCircle2 size={18} className="verified-icon" /><span><strong>All clear</strong>No stale or conflicting knowledge detected.</span></div>}
+      </details> : <p role="status">Integrity checks unavailable.</p>}
       {selectedEvent && <Detail title={selectedEvent.action.replaceAll(".", " ")} onClose={() => setSelectedId(null)}><p>{selectedEvent.detail}</p><div className="detail-stat"><span>Recorded</span><strong>{new Date(selectedEvent.created_at).toLocaleString()}</strong></div><div className="detail-stat"><span>Event ID</span><code>{selectedEvent.id}</code></div></Detail>}
     </div>
   );
@@ -2155,7 +2165,7 @@ function AppCardSection({
 }) {
   return (
     <section className="app-catalog-section" aria-label={title}>
-      <div className="section-heading"><h3>{title}</h3><span>{cards.length}</span></div>
+      <div className="section-heading"><h3>{title} <span className="ob-count">{cards.length}</span></h3></div>
       {cards.length ? (
         <div className="app-catalog-grid">
           {cards.map((card) => (
@@ -3565,7 +3575,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
         </div>
         {vaultStatus?.key_source === "file" ? (
           <p role="note" className="vault-backup-notice">
-            Back up {vaultStatus.key_file_path} — without it saved connections can&apos;t be read.
+            Back up {vaultStatus.key_file_path}. Without it, saved connections can&apos;t be read.
           </p>
         ) : vaultStatus?.key_source === "none" ? (
           <p role="note" className="vault-backup-notice">Vault not configured. Saved connections cannot be protected until a vault key is set up.</p>
@@ -4659,7 +4669,6 @@ export function AgentAccessView({
       <section className="panel-card">
         <div className="card-heading">
           <div>
-            <span className="section-kicker">Credentials</span>
             <h2>Agent keys</h2>
             <p className="section-sub">Keys are shown only once. Each key can read no more than its role and privacy ceiling allow.</p>
           </div>
@@ -4819,7 +4828,6 @@ export function AgentAccessView({
       <section className="panel-card">
         <div className="card-heading">
           <div>
-            <span className="section-kicker">Least privilege</span>
             <h2>Connect an agent</h2>
             <p className="section-sub">Start with approved-knowledge reads. Provider access is per-key and per-tool; notes and staged writes still need human review.</p>
           </div>
@@ -4870,7 +4878,6 @@ export function AgentAccessView({
       <section className="panel-card" aria-labelledby="agent-activity-title">
         <div className="card-heading">
           <div>
-            <span className="section-kicker">Read audit</span>
             <h2 id="agent-activity-title">What agents read</h2>
             <p className="section-sub">Recent searches and cited knowledge, scoped to what this credential may see.</p>
           </div>
@@ -4952,7 +4959,6 @@ export function AgentsView({ connections }: { connections: McpConnection[] }) {
     <div className="panel-card">
       <div className="card-heading">
         <div>
-          <span className="section-kicker">Connected apps</span>
           <h2>MCP clients</h2>
           <p className="section-sub">Agents that have reached this Brain. Tools are read-only. Approval stays here in the console.</p>
         </div>

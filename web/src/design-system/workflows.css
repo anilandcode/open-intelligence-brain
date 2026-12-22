@@ -205,7 +205,7 @@
     margin: 16px 0;
     padding-inline-start: 16px;
     white-space: pre-wrap;
-    font: 400 18px/1.55 var(--ob-font-serif);
+    font: 400 18px/1.55 var(--ob-font-sans);
   }
   & .evidence-citation code { display: block; color: var(--ob-color-muted); font-size: 12px; }
   & .evidence-citation a { display: inline-block; margin: 12px 16px 8px 0; color: var(--ob-color-focus); }

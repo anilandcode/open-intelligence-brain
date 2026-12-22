@@ -45,8 +45,8 @@
 
 :root[data-surface="console"] .ob-gate-motto {
   margin: auto 0 22px;
-  font-family: var(--ob-font-display);
-  font-size: clamp(48px, 5.2vw, 76px);
+  font-family: var(--ob-font-sans);
+  font-size: clamp(40px, 4.4vw, 64px);
   font-weight: 400;
   letter-spacing: -0.055em;
   line-height: 1.06;

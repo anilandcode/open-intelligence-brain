@@ -89,7 +89,8 @@ git update-ref -d "$release_ref" "$commit"
 release_ref_created=0
 mv -- "$source_dir/web/dist" "$payload_dir/dist"
 
-tar -cf - -C "$payload_dir" release.bundle dist |
+# macOS tar would add `._dist` metadata files, which the server refuses.
+COPYFILE_DISABLE=1 tar -cf - -C "$payload_dir" release.bundle dist |
     ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ORACLE_SSH_KNOWN_HOSTS_FILE" \
         -i "$ORACLE_SSH_KEY_FILE" -- "$ORACLE_SSH_TARGET" \

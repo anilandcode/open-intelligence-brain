@@ -405,7 +405,7 @@
 
 :root[data-surface="console"] .app-shell #main-content :is(.ob-evidence-panel blockquote, .knowledge-evidence blockquote, .citations blockquote, .revision-list blockquote, .source-version-list blockquote, .history-disclosure blockquote, .version-disclosure blockquote, .evidence-copy blockquote, .draft-content blockquote) {
   color: var(--ob-color-text);
-  font-family: var(--ob-font-serif);
+  font-family: var(--ob-font-sans);
   font-size: 17px;
   line-height: 1.55;
 }

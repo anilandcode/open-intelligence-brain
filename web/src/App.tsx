@@ -1,6 +1,6 @@
 import { Operations, Proactivity } from "./Operations";
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
@@ -9,10 +9,6 @@ import { Alert } from "@/components/arc/alert/alert";
 import { Button } from "@/components/arc/button/button";
 import { Input } from "@/components/arc/input/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/arc/tabs/tabs";
-import ArchitecturePage from "./ArchitecturePage";
-import LandingPage from "./LandingPage";
-import { PreviewPage } from "./PreviewPages";
-import { GraphMap } from "./GraphMap";
 import vellum from "./assets/optimism/vellum.webp";
 import { PeopleView } from "./People";
 import { WorkingMemoryView } from "./WorkingMemory";
@@ -22,7 +18,15 @@ import { TopNav } from "./shell/TopNav";
 import type { NavItem } from "./shell/navigation";
 import { useMediaQuery } from "./shell/useMediaQuery";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
+import { BrainField } from "./motion/BrainField";
+import { useWebMcp } from "./webmcp/useWebMcp";
 import { api, Draft, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+
+// Screens most visits never open load when they are first needed.
+const ArchitecturePage = lazy(() => import("./ArchitecturePage"));
+const LandingPage = lazy(() => import("./LandingPage"));
+const PreviewPage = lazy(() => import("./PreviewPages").then((module) => ({ default: module.PreviewPage })));
+const GraphMap = lazy(() => import("./GraphMap").then((module) => ({ default: module.GraphMap })));
 
 const primaryNav: NavItem[] = [
   { id: "overview", label: "Home", icon: Home },
@@ -116,7 +120,12 @@ const titleMap: Record<View, { title: string; description: string }> = {
 };
 
 function readTheme(): "light" | "dark" {
-  try { return localStorage.getItem("brain.theme") === "light" ? "light" : "dark"; } catch { return "dark"; }
+  // Paper first, like trulyagentic.io, unless this person or their system chose dark.
+  const system = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  try {
+    const saved = localStorage.getItem("brain.theme");
+    return saved === "light" || saved === "dark" ? saved : system;
+  } catch { return system; }
 }
 
 type PaletteItem = {
@@ -290,8 +299,8 @@ function GateFrame({
         style={{ backgroundImage: `linear-gradient(180deg, var(--ob-color-scrim) 0%, transparent 26%, var(--ob-color-scrim) 100%), url("${vellum}")` }}
       >
         <div className="ob-gate-plate-brand"><BrandMark/><span>Truly Agentic</span></div>
-        <p className="ob-gate-motto">Your knowledge,<br/><em>in your hands.</em></p>
-        <p className="ob-gate-caption"><span aria-hidden="true"/>Personal intelligence</p>
+        <BrainField approved={0} held={0}/>
+        <p className="ob-gate-motto">Your knowledge,<br/>in your hands.</p>
       </section>
       <div className="ob-gate-door">
         <button
@@ -721,6 +730,10 @@ export default function App() {
     navigate("ask");
   }
 
+  const workspaceOpen = ["console", "demo"].includes(route.screen) && loadedClient === client
+    && (route.screen === "demo" || !tokenRequired);
+  useWebMcp(client, workspaceOpen, { navigate, refresh });
+
   const current = titleMap[view];
   const navigation = visibleNav(route.screen === "demo");
   const proposalCount = loadedClient === client ? proposals.length : 0;
@@ -739,9 +752,9 @@ export default function App() {
   const capture = () => route.screen === "demo" ? navigate("import") : setShowCapture(true);
 
   // Console-first builds keep the public site off unless VITE_SHOW_LANDING=true.
-  if (route.screen === "landing") return SHOW_LANDING ? <LandingPage /> : <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
+  if (route.screen === "landing") return SHOW_LANDING ? <Suspense fallback={null}><LandingPage /></Suspense> : <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
   // Architecture is always public (no credential) so the live site can document the trust model.
-  if (route.screen === "architecture") return <ArchitecturePage />;
+  if (route.screen === "architecture") return <Suspense fallback={null}><ArchitecturePage /></Suspense>;
   if (route.screen === "login" || (route.screen === "console" && tokenRequired)) return <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
   if (route.screen === "console" && needsMembership) return <ClaimGate onClaimed={() => { setNeedsMembership(false); setLoading(true); }} theme={theme} onThemeChange={changeTheme} />;
 
@@ -824,7 +837,7 @@ export default function App() {
 
           {route.screen === "demo" && ["overview", "inbox", "brain", "sources", "ask", "studio", "activate", "analytics", "audit", "turns", "proactivity"].includes(view) && <div className="preview-banner"><Sparkles size={16}/><strong>Demo workspace</strong><span>Sample data only. No live services.</span></div>}
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
-            <>
+            <Suspense fallback={<LoadingState />}>
               {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
               {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} total={overview?.canonical} onChanged={refresh} onNotice={setNotice} onError={setError} />}
@@ -843,7 +856,7 @@ export default function App() {
               {view === "turns" && <Operations key={route.screen} record={route.record} onNavigate={navigate} />}
               {view === "proactivity" && <Proactivity key={route.screen} />}
               {(["import", "workspaces", "requests", "insights", "settings"].includes(view) || (view === "api-keys" && route.screen === "demo")) && <PreviewPage key={view} view={view} demo={route.screen === "demo"} onNavigate={navigate} onImported={refresh} theme={theme} onTheme={changeTheme} settingsSection={settingsSection} />}
-            </>
+            </Suspense>
           )}
         </main>
       </div>

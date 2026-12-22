@@ -109,12 +109,12 @@ function renderHome(overrides: Partial<HomeProps> = {}, client = createDemoClien
 describe("Home overview", () => {
   it("shows singular labels for one fact and one source", () => {
     renderHome();
-    expect(screen.getByLabelText("Workspace statistics")).toHaveTextContent(/1 approved fact · 1 source · 1 to review/);
+    expect(screen.getByLabelText("Workspace statistics")).toHaveTextContent(/1 approved fact\s*1 to review\s*1 source$/);
   });
 
   it("pluralizes fact and source counts", () => {
     renderHome({ overview: { ...overview, canonical: 2, sources: 3, pending_reviews: 0 } });
-    expect(screen.getByLabelText("Workspace statistics")).toHaveTextContent(/2 approved facts · 3 sources · 0 to review/);
+    expect(screen.getByLabelText("Workspace statistics")).toHaveTextContent(/2 approved facts\s*0 to review\s*3 sources$/);
   });
 
   it("shows the gardening report total as the attention count", async () => {

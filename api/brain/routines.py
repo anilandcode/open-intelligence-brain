@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from .access import ReadScope
 from .models import Knowledge, Proposal, Source
-from .services import integrity_snapshot, knowledge_is_stale
+from .services import integrity_snapshot, stale_knowledge_ids
 
 logger = logging.getLogger("brain.routines")
 
@@ -114,7 +114,7 @@ def build_digest(db: Session, scope: ReadScope, since_hours: int = 24) -> Routin
             scope.apply(select(Knowledge).where(Knowledge.status == "canonical"), Knowledge)
         ).all()
     )
-    stale = sum(1 for item in items if knowledge_is_stale(db, item))
+    stale = len(stale_knowledge_ids(db, items))
 
     # Conflicts
     integrity = integrity_snapshot(db, scope)

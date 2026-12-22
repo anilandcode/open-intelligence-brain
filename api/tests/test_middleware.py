@@ -99,3 +99,56 @@ def test_access_log_middleware_passes():
     client = TestClient(app)
     resp = client.get("/test")
     assert resp.status_code == 200
+
+
+def _limited(**limits):
+    app = Starlette(
+        routes=[Route("/api/v1/sources", _hello, methods=["GET", "POST"])],
+        middleware=[Middleware(RateLimitMiddleware, **limits)],
+    )
+    return TestClient(app)
+
+
+def test_agents_with_the_same_key_scheme_do_not_share_a_limit():
+    """Every API key starts with `brn_live_`; one busy agent must not stop the rest."""
+    client = _limited(read_limit=2)
+    first = {"X-Brain-Token": "brn_live_aaaa_secret"}
+    second = {"X-Brain-Token": "brn_live_bbbb_secret"}
+    codes = [client.get("/api/v1/sources", headers=first).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+    assert client.get("/api/v1/sources", headers=second).status_code == 200
+
+
+def test_bearer_credentials_are_limited_per_caller():
+    client = _limited(write_limit=1)
+    one = {"Authorization": "Bearer one"}
+    assert client.post("/api/v1/sources", headers=one).status_code == 200
+    assert client.post("/api/v1/sources", headers=one).status_code == 429
+    two = {"Authorization": "Bearer two"}
+    assert client.post("/api/v1/sources", headers=two).status_code == 200
+
+
+def test_inventing_credentials_does_not_escape_the_address_ceiling():
+    client = _limited(read_limit=2)
+    codes = [
+        client.get("/api/v1/sources", headers={"X-Brain-Token": f"guess-{n}"}).status_code
+        for n in range(9)
+    ]
+    assert codes == [200] * 8 + [429]
+
+
+def test_rate_limit_memory_is_bounded(monkeypatch):
+    limiter = RateLimitMiddleware(Starlette(), read_limit=5)
+    monkeypatch.setattr(limiter, "MAX_KEYS", 50)
+    for n in range(500):
+        assert limiter._retry_after({f"caller-{n}": 5}, now=float(n) / 100) is None
+    assert len(limiter._windows) <= 50
+
+
+def test_access_log_names_the_caller_without_its_secret(caplog):
+    app = Starlette(routes=[Route("/test", _hello)], middleware=[Middleware(AccessLogMiddleware)])
+    secret = "brn_live_abcd_topsecret"
+    with caplog.at_level("INFO", logger="brain.access"):
+        TestClient(app).get("/test", headers={"X-Brain-Token": secret})
+    assert "token:" in caplog.text
+    assert secret not in caplog.text and "topsecret" not in caplog.text

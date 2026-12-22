@@ -14,6 +14,11 @@
   --ob-color-accent-soft: #ececea;
   --ob-color-brand: #e03c28;
   --ob-color-on-image: #fafaf9;
+  --ob-color-image-ink: #111111;
+  --ob-color-image-line: #fafaf947;
+  --ob-color-image-wash: #fafaf91f;
+  --ob-color-hero-shade: #0c1213e0;
+  --ob-color-hero-veil: #0c121338;
   --ob-color-success: #1d6b45;
   --ob-color-success-soft: #e6f2ea;
   --ob-color-danger: #b42318;
@@ -25,17 +30,16 @@
   --ob-color-scrim: #1111117a;
 
   --ob-font-sans: "Inter", system-ui, sans-serif;
-  --ob-font-serif: "Source Serif 4", Georgia, serif;
   --ob-font-mono: "IBM Plex Mono", monospace;
-  --ob-font-display: "Playfair Display", Georgia, serif;
   --ob-text-xs: 12px;
   --ob-text-sm: 13px;
   --ob-text-md: 14px;
   --ob-text-base: 15px;
   --ob-text-lg: 19px;
   --ob-text-xl: 23px;
-  --ob-text-2xl: 30px;
-  --ob-text-display: 44px;
+  --ob-text-2xl: 28px;
+  --ob-text-title: clamp(32px, 3.4vw, 46px);
+  --ob-text-display: clamp(40px, 4.6vw, 64px);
   --ob-weight-regular: 400;
   --ob-weight-medium: 500;
 
@@ -72,7 +76,7 @@
   --ob-nav-height: 72px;
   --ob-nav-height-compact: 56px;
   --ob-bottom-nav-height: 64px;
-  --ob-content-max: 1312px;
+  --ob-content-max: 1408px;
 
   --canvas: var(--ob-color-canvas);
   --surface: var(--ob-color-surface);
@@ -147,6 +151,11 @@
   --ob-color-accent-soft: #2a2a28;
   --ob-color-brand: #ef5a46;
   --ob-color-on-image: #fafaf9;
+  --ob-color-image-ink: #111111;
+  --ob-color-image-line: #fafaf947;
+  --ob-color-image-wash: #fafaf91f;
+  --ob-color-hero-shade: #0c1213e0;
+  --ob-color-hero-veil: #0c121338;
   --ob-color-success: #7fd3a6;
   --ob-color-success-soft: #1c3327;
   --ob-color-danger: #ff989a;

@@ -1,5 +1,7 @@
 # Open Brain — current design system
 
+> The console sections below describe the October design. Since December 2026 the console follows [the console design system](design-system.md); this page still applies to the public website.
+
 Updated 1 October 2026. This is the authoritative visual specification. Read it with [design structure](design-structure.md), [handoff](design-handoff.md), [capability matrix](interface.md) and [validation](ui-validation.md). Current source and these specifications supersede the older AgenticX, wallpaper/inset-console and square-console experiments.
 
 ## Accepted direction

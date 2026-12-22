@@ -674,7 +674,7 @@
 :root[data-surface="console"] .ob-evidence-panel blockquote {
   margin: var(--ob-space-6) 0;
   color: var(--ob-color-ink);
-  font-family: var(--ob-font-serif);
+  font-family: var(--ob-font-sans);
   font-size: var(--ob-text-xl);
   font-weight: var(--ob-weight-regular);
   line-height: 1.55;
@@ -775,7 +775,7 @@
 
 :root[data-surface="console"] .ob-source-evidence-content {
   color: var(--ob-color-ink);
-  font-family: var(--ob-font-serif);
+  font-family: var(--ob-font-sans);
   font-size: var(--ob-text-lg);
   line-height: 1.6;
   overflow-wrap: anywhere;
