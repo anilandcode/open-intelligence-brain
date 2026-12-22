@@ -29,6 +29,13 @@ export class Unauthorized extends Error {
   }
 }
 
+export class Forbidden extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Forbidden";
+  }
+}
+
 // Storage can be unavailable (private mode, blocked storage), in which case the
 // credential still works for the life of the page but is never persisted.
 let memoryToken = "";
@@ -453,7 +460,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({ detail: response.statusText }));
-    throw new Error(payload.detail ?? "The Brain could not complete that request.");
+    const message = payload.detail ?? "The Brain could not complete that request.";
+    if (response.status === 403) throw new Forbidden(message);
+    throw new Error(message);
   }
   if (response.status === 204) {
     return undefined as T;

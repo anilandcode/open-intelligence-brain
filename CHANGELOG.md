@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Members who aren't admins can load the console when admin-only MCP connection telemetry is forbidden.
+
 ## 2.11.0 — One-click Connectors (2026-12-22)
 
 - **One-click Connectors catalog**: Curated hosted MCP apps connect through provider OAuth registration; workspace OAuth apps are managed in the console, connection health exposes reconnect actions, and bulk enable is limited to safe pending-review tools.

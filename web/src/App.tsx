@@ -22,7 +22,14 @@ import { TopNav } from "./shell/TopNav";
 import type { NavItem } from "./shell/navigation";
 import { useMediaQuery } from "./shell/useMediaQuery";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
-import { api, Draft, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+import { api, Draft, Forbidden, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+
+function loadMcpConnections(client: Pick<typeof api, "mcpConnections">) {
+  return client.mcpConnections().catch((error: unknown) => {
+    if (error instanceof Forbidden) return [];
+    throw error;
+  });
+}
 
 const primaryNav: NavItem[] = [
   { id: "overview", label: "Home", icon: Home },
@@ -571,7 +578,7 @@ export default function App() {
     try {
       setError("");
       const [overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData] = await Promise.all([
-        client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections(),
+        client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), loadMcpConnections(client),
       ]);
       setOverview(overviewData);
       setSources(sourceData);
@@ -651,7 +658,7 @@ export default function App() {
     if ((tokenRequired && route.screen !== "demo") || !["console", "demo"].includes(route.screen)) return;
     let active = true;
     const loadWorkspace = () => {
-      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections()])
+      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), loadMcpConnections(client)])
         .then(([overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData]) => {
           if (!active) return;
           setOverview(overviewData);
