@@ -70,8 +70,30 @@ class PluginConnectionRead(BaseModel):
     # "stored", "expired" or "none". Never the token.
     credential_state: str
     expires_at: datetime | None = None
+    health: Literal["connected", "needs_reconnect", "expired"]
     created_at: datetime
     updated_at: datetime
+
+
+class PluginOAuthAppSetupLink(BaseModel):
+    label: str
+    url: str
+
+
+class PluginOAuthAppSetup(BaseModel):
+    console_url: str
+    steps: list[str]
+    links: list[PluginOAuthAppSetupLink]
+    apis: list[str]
+
+
+class PluginOAuthAppRead(BaseModel):
+    source: Literal["console", "server", "none"]
+    client_id: str | None
+    has_secret: bool
+    redirect_uri: str
+    scopes: list[str]
+    setup: PluginOAuthAppSetup | None = None
 
 
 class PushStatusRead(BaseModel):
@@ -184,6 +206,49 @@ class McpServerToolUpdate(BaseModel):
     risk: Literal["read", "write", "destructive", "external-send"] | None = None
 
 
+class McpServerToolsEnable(BaseModel):
+    scope: Literal["read", "all"]
+
+
+class McpServerToolsEnableRead(BaseModel):
+    scope: Literal["read", "all"]
+    enabled: int
+    skipped_screened: int
+    skipped_out_of_scope: int
+    skipped_changed: int
+
+
+class McpCatalogEntryRead(BaseModel):
+    slug: str
+    name: str
+    url: str
+    category: str
+    description: str
+    docs_url: str
+    installed_server_id: str | None = None
+    installed_server_name: str | None = None
+    installed_server_url: str | None = None
+    installed_server_auth_type: Literal["none", "token", "oauth"] | None = None
+    connection_health: Literal["connected", "needs_reconnect", "expired", "not_connected"] = (
+        "not_connected"
+    )
+
+
+class McpCatalogRead(BaseModel):
+    entries: list[McpCatalogEntryRead]
+
+
+class McpCatalogConnectRequest(BaseModel):
+    alias: str = Field(
+        default="default", min_length=1, max_length=63, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$"
+    )
+
+
+class McpCatalogConnectRead(BaseModel):
+    authorization_url: str
+    server_id: str
+
+
 class SyncJobCreate(BaseModel):
     connection_id: str = Field(min_length=1, max_length=32)
     service: str = Field(min_length=1, max_length=40)
@@ -224,6 +289,8 @@ class ToolConnectionRead(BaseModel):
     id: str
     alias: str
     account_label: str
+    health: Literal["connected", "needs_reconnect", "expired"] = "connected"
+    connect_url: str | None = None
 
 
 class ToolCatalogRead(BaseModel):
@@ -235,6 +302,10 @@ class ToolCatalogRead(BaseModel):
     needs_approval: bool
     connections: list[ToolConnectionRead]
     policy_notes: list[str] = Field(default_factory=list)
+    connection_status: Literal["connected", "needs_reconnect", "expired", "not_connected"] = (
+        "connected"
+    )
+    connect_url: str | None = None
 
 
 class ToolDetailRead(ToolCatalogRead):

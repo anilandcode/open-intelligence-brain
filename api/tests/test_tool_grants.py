@@ -14,6 +14,7 @@ from brain.credentials import create_api_credential
 from brain.database import SessionLocal
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
+    AuditEvent,
     User,
     Workspace,
     WorkspaceMember,
@@ -145,6 +146,8 @@ def test_owner_grants_are_scoped_to_key_connection_and_tool(client, google_conne
                 "id": google_connection["connection_id"],
                 "alias": "owner-google",
                 "account_label": "owner@example.com",
+                "health": "connected",
+                "connect_url": None,
             }
         ]
         for row in listing.json()
@@ -425,3 +428,101 @@ def test_owner_grant_listing_includes_revoked_grants(client, google_connection):
     assert row["credential_name"] == "reader"
     assert row["connection_alias"] == "owner-google"
     assert row["revoked_at"] is not None
+
+
+def test_connection_revoke_keeps_grants_revoked_after_same_alias_is_saved(
+    client, google_connection
+):
+    credential = _credential(client)
+    connection_id = google_connection["connection_id"]
+    granted = _grant(
+        client,
+        google_connection["owner_headers"],
+        credential["id"],
+        connection_id,
+        ["GOOGLE_GMAIL_SEARCH"],
+    )
+    assert granted.status_code == 201, granted.text
+    grant_id = granted.json()[0]["id"]
+    key_headers = {"X-Brain-Token": credential["principal"]}
+    assert client.get("/api/v1/tools/GOOGLE_GMAIL_SEARCH", headers=key_headers).status_code == 200
+
+    revoked = client.delete(
+        f"/api/v1/plugins/google/connections/{connection_id}",
+        headers=google_connection["owner_headers"],
+    )
+    assert revoked.status_code == 204
+    with SessionLocal() as db:
+        grant = db.get(ToolGrant, grant_id)
+        assert grant is not None and grant.revoked_at is not None
+        audit_event = db.scalar(
+            select(AuditEvent)
+            .where(AuditEvent.action == "tool_grants.revoked_for_connection")
+            .order_by(AuditEvent.created_at.desc())
+        )
+        assert audit_event is not None and "1 grants" in audit_event.detail
+
+    saved = client.post(
+        "/api/v1/plugins/google/connections",
+        headers=google_connection["owner_headers"],
+        json={
+            "alias": "owner-google",
+            "access_token": ACCESS,
+            "account_label": "owner@example.com",
+        },
+    )
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["id"] == connection_id
+    denied = client.get("/api/v1/tools/GOOGLE_GMAIL_SEARCH", headers=key_headers)
+    assert denied.status_code == 404
+
+    regranted = _grant(
+        client,
+        google_connection["owner_headers"],
+        credential["id"],
+        connection_id,
+        ["GOOGLE_GMAIL_SEARCH"],
+    )
+    assert regranted.status_code == 201, regranted.text
+    assert regranted.json()[0]["id"] == grant_id
+    assert regranted.json()[0]["revoked_at"] is None
+    assert client.get("/api/v1/tools/GOOGLE_GMAIL_SEARCH", headers=key_headers).status_code == 200
+
+
+def test_needs_reconnect_preserves_grants_after_reauthorization(client, google_connection):
+    credential = _credential(client)
+    connection_id = google_connection["connection_id"]
+    granted = _grant(
+        client,
+        google_connection["owner_headers"],
+        credential["id"],
+        connection_id,
+        ["GOOGLE_GMAIL_SEARCH"],
+    )
+    assert granted.status_code == 201, granted.text
+    with SessionLocal() as db:
+        connection = db.get(PluginConnection, connection_id)
+        assert connection is not None
+        connection.status = "needs_reconnect"
+        db.commit()
+
+    saved = client.post(
+        "/api/v1/plugins/google/connections",
+        headers=google_connection["owner_headers"],
+        json={
+            "alias": "owner-google",
+            "access_token": ACCESS,
+            "account_label": "owner@example.com",
+        },
+    )
+    assert saved.status_code == 201, saved.text
+    assert (
+        client.get(
+            "/api/v1/tools/GOOGLE_GMAIL_SEARCH",
+            headers={"X-Brain-Token": credential["principal"]},
+        ).status_code
+        == 200
+    )
+    with SessionLocal() as db:
+        grant = db.scalar(select(ToolGrant).where(ToolGrant.connection_id == connection_id))
+        assert grant is not None and grant.revoked_at is None

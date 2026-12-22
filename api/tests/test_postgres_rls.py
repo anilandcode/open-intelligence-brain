@@ -10,7 +10,7 @@ from brain.config import get_settings
 from brain.database import SessionLocal, engine
 from brain.migrate import apply_workspace_rls
 from brain.models import Workspace, new_id
-from brain.plugins.models import PluginConnection, ToolGrant, VaultEntry
+from brain.plugins.models import PluginConnection, PluginOAuthApp, ToolGrant, VaultEntry
 
 pytestmark = pytest.mark.skipif(
     engine.dialect.name != "postgresql",
@@ -74,18 +74,28 @@ def _workspaces(db):
         )
         for workspace, connection in zip((workspace_a, workspace_b), connections, strict=True)
     ]
-    db.add_all([*grants, *entries])
+    oauth_apps = [
+        PluginOAuthApp(
+            id=new_id("poa"),
+            workspace_id=workspace.id,
+            plugin_id="google",
+            client_id=f"rls-client-{workspace.id}",
+            secret_ciphertext="sealed",
+        )
+        for workspace in (workspace_a, workspace_b)
+    ]
+    db.add_all([*grants, *entries, *oauth_apps])
     db.commit()
-    return workspace_a, workspace_b, grants[1], entries[1]
+    return workspace_a, workspace_b, grants[1], entries[1], oauth_apps[1]
 
 
 def test_workspace_rls_blocks_cross_workspace_grant_and_vault_reads_and_updates(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "db_rls", True)
-    assert "tool_grants" in apply_workspace_rls()
+    assert "plugin_oauth_apps" in apply_workspace_rls()
 
     with SessionLocal() as db:
-        workspace_a, _workspace_b, grant_b, entry_b = _workspaces(db)
+        workspace_a, _workspace_b, grant_b, entry_b, oauth_app_b = _workspaces(db)
         set_workspace_context(db, workspace_a.id)
         assert (
             db.execute(
@@ -115,6 +125,20 @@ def test_workspace_rls_blocks_cross_workspace_grant_and_vault_reads_and_updates(
             ).rowcount
             == 0
         )
+        assert (
+            db.execute(
+                text("SELECT id FROM plugin_oauth_apps WHERE id = :id"),
+                {"id": oauth_app_b.id},
+            ).all()
+            == []
+        )
+        assert (
+            db.execute(
+                text("UPDATE plugin_oauth_apps SET client_id = 'changed' WHERE id = :id"),
+                {"id": oauth_app_b.id},
+            ).rowcount
+            == 0
+        )
         db.commit()
         assert (
             db.execute(text("SELECT current_setting('brain.workspace_id', true)")).scalar()
@@ -132,6 +156,7 @@ def test_unset_workspace_context_sees_both_workspaces(monkeypatch):
         assert db.execute(text("SELECT current_setting('brain.workspace_id', true)")).scalar() == ""
         assert db.execute(text("SELECT count(*) FROM tool_grants")).scalar() == 2
         assert db.execute(text("SELECT count(*) FROM vault_entries")).scalar() == 2
+        assert db.execute(text("SELECT count(*) FROM plugin_oauth_apps")).scalar() == 2
 
 
 def test_pooled_connection_resets_workspace_context_on_checkin(monkeypatch):
@@ -155,7 +180,7 @@ def test_pooled_connection_resets_workspace_context_on_checkin(monkeypatch):
     event.listen(engine.pool, "checkin", record_workspace_context)
     try:
         with SessionLocal() as db:
-            workspace_a, _workspace_b, _grant_b, _entry_b = _workspaces(db)
+            workspace_a, _workspace_b, _grant_b, _entry_b, _oauth_app_b = _workspaces(db)
             set_workspace_context(db, workspace_a.id)
             db.commit()
             backend_pid = db.execute(text("SELECT pg_backend_pid()")).scalar()

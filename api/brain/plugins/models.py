@@ -74,6 +74,28 @@ class PluginConnection(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class PluginOAuthApp(Base):
+    """A workspace's OAuth client credentials for a built-in plugin."""
+
+    __tablename__ = "plugin_oauth_apps"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "plugin_id", name="uq_plugin_oauth_app_workspace"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    plugin_id: Mapped[str] = mapped_column(String(40))
+    client_id: Mapped[str] = mapped_column(String(500))
+    secret_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    secret_nonce: Mapped[str | None] = mapped_column(Text, nullable=True)
+    secret_wrapped_dek: Mapped[str | None] = mapped_column(Text, nullable=True)
+    secret_kek_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    secret_format: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_by_kind: Mapped[str] = mapped_column(String(16), default="system")
+    updated_by_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
 class VaultEntry(Base):
     """A connection's tokens, encrypted with a random DEK wrapped by a vault KEK.
 
@@ -114,6 +136,7 @@ class SyncJob(Base):
     sensitivity: Mapped[str] = mapped_column(String(40), default="private")
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pause_reason: Mapped[str] = mapped_column(String(32), default="")
     last_error: Mapped[str] = mapped_column(Text, default="")
     interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
     items_synced: Mapped[int] = mapped_column(Integer, default=0)

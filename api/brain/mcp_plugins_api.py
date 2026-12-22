@@ -6,17 +6,17 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .access import WorkspaceAccess, audit_access, require_scope, resolve_request_access
 from .database import get_db
 from .plugins import egress, mcp_plugins, vault
+from .plugins import tools as tool_runtime
 from .plugins.models import (
     McpServer,
     McpServerTool,
     PluginConnection,
-    ToolGrant,
 )
 from .plugins.registry import plugin_row
 from .plugins.runtime import connection_owner
@@ -24,6 +24,8 @@ from .plugins_schemas import (
     McpServerCreate,
     McpServerRead,
     McpServerToolRead,
+    McpServerToolsEnable,
+    McpServerToolsEnableRead,
     McpServerToolUpdate,
     McpServerUpdate,
 )
@@ -97,6 +99,40 @@ def _server_or_404(db: Session, access: WorkspaceAccess, server_id: str) -> McpS
     return row
 
 
+def _compare_and_set_enable_tool(
+    db: Session,
+    *,
+    workspace_id: str,
+    server_id: str,
+    tool_id: str,
+    definition_sha256: str,
+    screening_flags: str | None,
+    risk: str,
+    scope: str,
+) -> bool:
+    conditions = [
+        McpServerTool.id == tool_id,
+        McpServerTool.workspace_id == workspace_id,
+        McpServerTool.server_id == server_id,
+        McpServerTool.status == "pending_review",
+        McpServerTool.definition_sha256 == definition_sha256,
+        (
+            McpServerTool.screening_flags.is_(None)
+            if screening_flags is None
+            else McpServerTool.screening_flags == screening_flags
+        ),
+    ]
+    if scope == "read":
+        conditions.append(McpServerTool.risk == risk)
+    result = db.execute(
+        update(McpServerTool)
+        .where(*conditions)
+        .values(status="enabled")
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
+
+
 def _raise_plugin_error(exc: Exception) -> None:
     if isinstance(exc, mcp_plugins.McpPluginError):
         code = exc.code
@@ -112,6 +148,7 @@ def _raise_plugin_error(exc: Exception) -> None:
         elif code in {
             "mcp_server_slug_exists",
             "mcp_oauth_needs_registration",
+            "mcp_oauth_registration_refused",
             "mcp_server_disabled",
             "plugin_not_enabled",
             "no_credential",
@@ -220,23 +257,22 @@ def delete_mcp_server(
     ).all():
         tool.status = "disabled"
     connections = db.scalars(
-        select(PluginConnection).where(
+        select(PluginConnection)
+        .where(
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.plugin_id == f"mcp-{row.slug}",
         )
+        .order_by(PluginConnection.id)
+        .with_for_update()
     ).all()
+    revoked_grants = 0
     for connection in connections:
         vault.forget(db, connection)
         connection.status = "revoked"
         connection.updated_at = now
-        for grant in db.scalars(
-            select(ToolGrant).where(
-                ToolGrant.workspace_id == access.workspace_id,
-                ToolGrant.connection_id == connection.id,
-                ToolGrant.revoked_at.is_(None),
-            )
-        ).all():
-            grant.revoked_at = now
+        revoked_grants += tool_runtime.revoke_connection_tool_grants(
+            db, access.workspace_id, connection.id, now
+        )
     plugin = plugin_row(db, access.workspace_id, f"mcp-{row.slug}")
     if plugin is not None:
         plugin.enabled = False
@@ -244,6 +280,12 @@ def delete_mcp_server(
         plugin.updated_by_kind = access.actor_kind
         plugin.updated_by_id = access.actor_id
         plugin.updated_at = now
+    audit_access(
+        db,
+        access,
+        "tool_grants.revoked_for_server",
+        f"{revoked_grants} grants for {row.name}",
+    )
     audit_access(db, access, "mcp_server.deleted", f"{row.name} at {row.host}")
     db.commit()
     return Response(status_code=204)
@@ -329,4 +371,77 @@ def update_mcp_server_tool(
         risk_source=tool.risk_source,
         status=tool.status,
         definition_sha256=tool.definition_sha256,
+    )
+
+
+@router.post(
+    "/{server_id}/tools/enable",
+    response_model=McpServerToolsEnableRead,
+)
+def enable_reviewed_mcp_tools(
+    server_id: str,
+    body: McpServerToolsEnable,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> McpServerToolsEnableRead:
+    _require_admin(access)
+    server = _server_or_404(db, access, server_id)
+    if server.status != "active":
+        raise HTTPException(409, "mcp_server_disabled")
+    pending = db.scalars(
+        select(McpServerTool).where(
+            McpServerTool.server_id == server.id,
+            McpServerTool.workspace_id == access.workspace_id,
+            McpServerTool.status == "pending_review",
+        )
+    ).all()
+    enabled = 0
+    skipped_screened = 0
+    skipped_out_of_scope = 0
+    skipped_changed = 0
+    for tool in pending:
+        definition_sha256 = tool.definition_sha256
+        screening_flags = tool.screening_flags
+        risk = tool.risk
+        try:
+            flags = json.loads(screening_flags or "[]")
+        except ValueError:
+            flags = ["invalid_screening_data"]
+        if not isinstance(flags, list) or flags:
+            skipped_screened += 1
+            continue
+        if body.scope == "read" and risk != "read":
+            skipped_out_of_scope += 1
+            continue
+        if _compare_and_set_enable_tool(
+            db,
+            workspace_id=access.workspace_id,
+            server_id=server.id,
+            tool_id=tool.id,
+            definition_sha256=definition_sha256,
+            screening_flags=screening_flags,
+            risk=risk,
+            scope=body.scope,
+        ):
+            enabled += 1
+        else:
+            skipped_changed += 1
+    audit_access(
+        db,
+        access,
+        "mcp_server.tools_bulk_enabled",
+        (
+            f"{server.name}: scope={body.scope}; enabled={enabled}; "
+            f"skipped_screened={skipped_screened}; "
+            f"skipped_out_of_scope={skipped_out_of_scope}; "
+            f"skipped_changed={skipped_changed}"
+        ),
+    )
+    db.commit()
+    return McpServerToolsEnableRead(
+        scope=body.scope,
+        enabled=enabled,
+        skipped_screened=skipped_screened,
+        skipped_out_of_scope=skipped_out_of_scope,
+        skipped_changed=skipped_changed,
     )

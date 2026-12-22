@@ -8,18 +8,20 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Protocol
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from .models import PluginConnection, VaultEntry, WebhookTrigger
+from .models import PluginConnection, PluginOAuthApp, VaultEntry, WebhookTrigger
 
 REFRESH_MARGIN = timedelta(seconds=60)
 
@@ -143,7 +145,41 @@ def _parse_local_keys() -> list[LocalKey]:
     if settings.vault_key:
         key = parse_key(settings.vault_key)
         return [LocalKey(hashlib.sha256(key).hexdigest()[:12], key)]
-    return []
+    if settings.vault_oci_key_ocid and settings.vault_oci_crypto_endpoint:
+        return []
+    if not settings.vault_key_file:
+        return []
+
+    path = Path(settings.vault_key_file).expanduser()
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise VaultUnavailable("vault_key_file_unavailable") from exc
+    else:
+        try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as key_file:
+                key_file.write(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii") + "\n")
+                key_file.flush()
+                os.fsync(key_file.fileno())
+        except OSError as exc:
+            raise VaultUnavailable("vault_key_file_unavailable") from exc
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "r", encoding="ascii") as key_file:
+            file_stat = os.fstat(key_file.fileno())
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise VaultUnavailable("vault_key_file_invalid")
+            if stat.S_IMODE(file_stat.st_mode) & 0o077:
+                raise VaultUnavailable("vault_key_file_permissions")
+            key = parse_key(key_file.read())
+    except VaultUnavailable:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise VaultUnavailable("vault_key_file_unavailable") from exc
+    return [LocalKey(hashlib.sha256(key).hexdigest()[:12], key)]
 
 
 def _make_oci_key(key_ocid: str, endpoint: str) -> OciKmsKey:
@@ -360,6 +396,7 @@ def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[
     counts: dict[str, int | bool] = {
         "vault_entries": 0,
         "webhook_secrets": 0,
+        "plugin_oauth_secrets": 0,
         "rotated": 0,
         "conflicts": 0,
         "unreadable": 0,
@@ -485,11 +522,91 @@ def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[
                 counts["conflicts"] = int(counts["conflicts"]) + 1
         db.commit()
         db.expire_all()
+
+    pending_oauth_secrets = and_(
+        PluginOAuthApp.secret_ciphertext.is_not(None),
+        or_(
+            PluginOAuthApp.secret_format.is_(None),
+            PluginOAuthApp.secret_format != 2,
+            PluginOAuthApp.secret_kek_id.is_(None),
+            PluginOAuthApp.secret_kek_id != active.kid,
+        ),
+    )
+    last_id = ""
+    while True:
+        rows = db.scalars(
+            select(PluginOAuthApp)
+            .where(PluginOAuthApp.id > last_id, pending_oauth_secrets)
+            .order_by(PluginOAuthApp.id)
+            .limit(batch)
+        ).all()
+        if not rows:
+            break
+        last_id = rows[-1].id
+        counts["plugin_oauth_secrets"] = int(counts["plugin_oauth_secrets"]) + len(rows)
+        for row in rows:
+            if dry_run:
+                continue
+            if not row.secret_nonce:
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            try:
+                secret = open_secret(
+                    row.secret_ciphertext,
+                    row.secret_nonce,
+                    record_id=row.plugin_id,
+                    workspace_id=row.workspace_id,
+                    wrapped_dek=row.secret_wrapped_dek,
+                    kek_id=row.secret_kek_id,
+                    format=row.secret_format or 1,
+                )
+                ciphertext, nonce, wrapped_dek, key_id, secret_format = seal_secret(
+                    secret,
+                    record_id=row.plugin_id,
+                    workspace_id=row.workspace_id,
+                )
+            except (CredentialUnavailable, VaultUnavailable):
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            result = db.execute(
+                update(PluginOAuthApp)
+                .where(
+                    PluginOAuthApp.id == row.id,
+                    PluginOAuthApp.secret_ciphertext == row.secret_ciphertext,
+                    PluginOAuthApp.secret_nonce == row.secret_nonce,
+                    PluginOAuthApp.secret_wrapped_dek == row.secret_wrapped_dek,
+                    PluginOAuthApp.secret_kek_id == row.secret_kek_id,
+                    PluginOAuthApp.secret_format == row.secret_format,
+                )
+                .values(
+                    secret_ciphertext=ciphertext,
+                    secret_nonce=nonce,
+                    secret_wrapped_dek=wrapped_dek,
+                    secret_kek_id=key_id,
+                    secret_format=secret_format,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                counts["rotated"] = int(counts["rotated"]) + 1
+            else:
+                counts["conflicts"] = int(counts["conflicts"]) + 1
+        db.commit()
+        db.expire_all()
     return counts
 
 
 def key_status(db: Session) -> dict:
     """Return key identifiers and counts, never key material."""
+    settings = get_settings()
+    if settings.vault_oci_key_ocid and settings.vault_oci_crypto_endpoint:
+        key_source = "oci"
+    elif settings.vault_keys or settings.vault_key:
+        key_source = "env"
+    elif settings.vault_key_file:
+        key_source = "file"
+    else:
+        key_source = "none"
     try:
         active, _, _, key_ids = _keyring()
         active_kid: str | None = active.kid
@@ -522,12 +639,29 @@ def key_status(db: Session) -> dict:
             legacy_entries += count
         label = kek_id if secret_format == 2 else (kek_id or "legacy")
         entries_by_kid[label] = entries_by_kid.get(label, 0) + count
-    return {
+    for secret_format, kek_id, count in db.execute(
+        select(
+            PluginOAuthApp.secret_format,
+            PluginOAuthApp.secret_kek_id,
+            func.count(),
+        )
+        .where(PluginOAuthApp.secret_ciphertext.is_not(None))
+        .group_by(PluginOAuthApp.secret_format, PluginOAuthApp.secret_kek_id)
+    ):
+        if secret_format != 2:
+            legacy_entries += count
+        label = kek_id if secret_format == 2 else (kek_id or "legacy")
+        entries_by_kid[label] = entries_by_kid.get(label, 0) + count
+    result = {
         "active_kid": active_kid,
         "keys": key_ids,
         "entries_by_kid": entries_by_kid,
         "legacy_entries": legacy_entries,
+        "key_source": key_source,
     }
+    if key_source == "file":
+        result["key_file_path"] = str(Path(settings.vault_key_file).expanduser())
+    return result
 
 
 def stored_refresh_token(db: Session, connection: PluginConnection) -> str:
@@ -545,6 +679,32 @@ def forget(db: Session, connection: PluginConnection) -> None:
     entry = db.get(VaultEntry, connection.id)
     if entry is not None:
         db.delete(entry)
+
+
+def mark_needs_reconnect(connection: PluginConnection) -> None:
+    connection.status = "needs_reconnect"
+    connection.updated_at = datetime.now(UTC)
+
+
+def _mark_needs_reconnect_after_rejected_refresh(
+    db: Session, connection: PluginConnection, seen_version: int
+) -> None:
+    db.execute(
+        update(PluginConnection)
+        .where(
+            PluginConnection.id == connection.id,
+            PluginConnection.status == "active",
+            exists(
+                select(VaultEntry.connection_id).where(
+                    VaultEntry.connection_id == connection.id,
+                    VaultEntry.version == seen_version,
+                )
+            ),
+        )
+        .values(status="needs_reconnect", updated_at=datetime.now(UTC))
+    )
+    db.commit()
+    db.refresh(connection)
 
 
 def credential_state(db: Session, connection: PluginConnection) -> tuple[str, datetime | None]:
@@ -582,7 +742,12 @@ def access_token(
         raise CredentialUnavailable("credential_expired")
     seen_version = entry.version
     db.commit()
-    fresh = refresher(bundle)
+    try:
+        fresh = refresher(bundle)
+    except CredentialUnavailable as exc:
+        if str(exc) == "refresh_rejected":
+            _mark_needs_reconnect_after_rejected_refresh(db, connection, seen_version)
+        raise
     if not fresh.refresh_token:
         fresh = TokenBundle(fresh.access_token, bundle.refresh_token, fresh.expires_at)
     key_id, ciphertext, wrapped_dek = _seal(connection, fresh)
@@ -600,6 +765,15 @@ def access_token(
             updated_at=datetime.now(UTC),
         )
     )
+    if swapped.rowcount == 1:
+        db.execute(
+            update(PluginConnection)
+            .where(
+                PluginConnection.id == connection.id,
+                PluginConnection.status == "needs_reconnect",
+            )
+            .values(status="active", updated_at=datetime.now(UTC))
+        )
     db.commit()
     if swapped.rowcount == 1:
         return fresh.access_token

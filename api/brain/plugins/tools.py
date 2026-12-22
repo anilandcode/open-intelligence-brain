@@ -48,6 +48,15 @@ class ToolDefinitionChanged(ToolArgumentError):
     pass
 
 
+def connectors_url(plugin_id: str) -> str:
+    public = get_settings().public_base_url.rstrip("/")
+    return f"{public}/#/console/connectors?plugin={quote(plugin_id, safe='')}"
+
+
+def connection_action_detail(plugin_id: str, status: str) -> str:
+    return f"{status}; open Connectors to connect or reconnect: {connectors_url(plugin_id)}"
+
+
 @dataclass(frozen=True)
 class RenderedRequest:
     method: str
@@ -409,12 +418,32 @@ def usable_connection(
             PluginConnection.id == connection_id,
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.plugin_id == manifest_id,
-            PluginConnection.status == "active",
         )
     )
-    if connection is None or not _connection_is_usable(db, access, connection, tool_name):
+    if connection is None:
+        raise HTTPException(409, connection_action_detail(manifest_id, "not_connected"))
+    if not _connection_is_usable(db, access, connection, tool_name):
         raise HTTPException(404, "connection_not_found")
+    if connection.status == "needs_reconnect":
+        raise HTTPException(409, connection_action_detail(manifest_id, "needs_reconnect"))
+    if connection.status != "active":
+        raise HTTPException(409, connection_action_detail(manifest_id, "expired"))
     return connection
+
+
+def connection_health(db: Session, connection: PluginConnection, manifest: PluginManifest) -> str:
+    if connection.status == "needs_reconnect":
+        return "needs_reconnect"
+    if connection.status != "active":
+        return "expired"
+    if manifest.mcp_auth_type == "none":
+        return "connected"
+    state, _ = vault.credential_state(db, connection)
+    if state == "none":
+        return "expired"
+    if state == "expired" and not vault.stored_refresh_token(db, connection):
+        return "expired"
+    return "connected"
 
 
 def _tool_item(
@@ -424,6 +453,7 @@ def _tool_item(
     spec: ToolSpec,
     *,
     include_schema: bool,
+    include_unconnected: bool = False,
 ) -> dict | None:
     manifest = manifest_for(db, access.workspace_id, manifest_id)
     if manifest is None:
@@ -449,17 +479,34 @@ def _tool_item(
         .where(
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.plugin_id == manifest_id,
-            PluginConnection.status == "active",
         )
         .order_by(PluginConnection.alias, PluginConnection.id)
     ).all()
-    usable = [
-        {"id": row.id, "alias": row.alias, "account_label": row.account_label}
-        for row in connections
-        if _connection_is_usable(db, access, row, spec.name)
-    ]
-    if not usable:
+    visible_connections = []
+    for row in connections:
+        if not _connection_is_usable(db, access, row, spec.name):
+            continue
+        health = connection_health(db, row, manifest)
+        visible_connections.append(
+            {
+                "id": row.id,
+                "alias": row.alias,
+                "account_label": row.account_label,
+                "health": health,
+                "connect_url": None if health == "connected" else connectors_url(manifest_id),
+            }
+        )
+    if not visible_connections and not include_unconnected:
         return None
+    health_states = {row["health"] for row in visible_connections}
+    if "connected" in health_states:
+        connection_status = "connected"
+    elif "needs_reconnect" in health_states:
+        connection_status = "needs_reconnect"
+    elif "expired" in health_states:
+        connection_status = "expired"
+    else:
+        connection_status = "not_connected"
     item = {
         "name": spec.name,
         "description": spec.description,
@@ -467,7 +514,9 @@ def _tool_item(
         "service": spec.service,
         "risk": spec.risk,
         "needs_approval": spec.risk != "read",
-        "connections": usable,
+        "connections": visible_connections,
+        "connection_status": connection_status,
+        "connect_url": (None if connection_status == "connected" else connectors_url(manifest_id)),
         "policy_notes": policy.notes,
     }
     if include_schema:
@@ -476,7 +525,12 @@ def _tool_item(
 
 
 def list_available_tools(
-    db: Session, access: WorkspaceAccess, *, query: str = "", plugin: str = ""
+    db: Session,
+    access: WorkspaceAccess,
+    *,
+    query: str = "",
+    plugin: str = "",
+    include_unconnected: bool = False,
 ) -> list[dict]:
     terms = query.casefold().split()
     matched: list[tuple[tuple[int, int, str], dict]] = []
@@ -490,7 +544,14 @@ def list_available_tools(
                 or spec.service not in services
             ):
                 continue
-            item = _tool_item(db, access, manifest.id, spec, include_schema=False)
+            item = _tool_item(
+                db,
+                access,
+                manifest.id,
+                spec,
+                include_schema=False,
+                include_unconnected=include_unconnected,
+            )
             if item is None:
                 continue
             name = spec.name.casefold()
@@ -505,7 +566,13 @@ def list_available_tools(
     return [item for _, item in matched[:25]]
 
 
-def available_tool_schema(db: Session, access: WorkspaceAccess, tool_name: str) -> dict:
+def available_tool_schema(
+    db: Session,
+    access: WorkspaceAccess,
+    tool_name: str,
+    *,
+    include_unconnected: bool = False,
+) -> dict:
     try:
         resolved = resolve_tool(db, access.workspace_id, tool_name)
     except ToolUnavailable:
@@ -516,6 +583,7 @@ def available_tool_schema(db: Session, access: WorkspaceAccess, tool_name: str) 
         resolved.manifest.id,
         resolved.spec,
         include_schema=True,
+        include_unconnected=include_unconnected,
     )
     if item is None:
         raise HTTPException(404, "tool_not_found")
@@ -532,11 +600,13 @@ def create_tool_grants(
     if access.actor_kind != "user" or not access.actor_id:
         raise HTTPException(403, "only_a_person_can_grant")
     connection = db.scalar(
-        select(PluginConnection).where(
+        select(PluginConnection)
+        .where(
             PluginConnection.id == connection_id,
             PluginConnection.workspace_id == access.workspace_id,
             PluginConnection.status == "active",
         )
+        .with_for_update()
     )
     if connection is None or connection.user_id != connection_owner(access):
         raise HTTPException(404, "connection_not_found")
@@ -579,6 +649,32 @@ def create_tool_grants(
         grants.append(grant)
     db.flush()
     return connection, credential, grants
+
+
+def mark_tool_grant_revoked(grant: ToolGrant, revoked_at: datetime | None = None) -> bool:
+    if grant.revoked_at is not None:
+        return False
+    grant.revoked_at = revoked_at or datetime.now(UTC)
+    return True
+
+
+def revoke_connection_tool_grants(
+    db: Session,
+    workspace_id: str,
+    connection_id: str,
+    revoked_at: datetime | None = None,
+) -> int:
+    grants = db.scalars(
+        select(ToolGrant)
+        .where(
+            ToolGrant.workspace_id == workspace_id,
+            ToolGrant.connection_id == connection_id,
+            ToolGrant.revoked_at.is_(None),
+        )
+        .order_by(ToolGrant.id)
+        .with_for_update()
+    ).all()
+    return sum(mark_tool_grant_revoked(grant, revoked_at) for grant in grants)
 
 
 def owned_connection_ids(db: Session, access: WorkspaceAccess):
@@ -701,9 +797,14 @@ def run_read(
     token = None
     if manifest.mcp_auth_type != "none":
         try:
-            token = vault.access_token(db, connection, refresher=oauth_refresher(manifest))
+            token = vault.access_token(
+                db, connection, refresher=oauth_refresher(db, connection.workspace_id, manifest)
+            )
         except vault.CredentialUnavailable as exc:
-            raise HTTPException(409, str(exc)) from None
+            status = "needs_reconnect" if connection.status == "needs_reconnect" else "expired"
+            raise HTTPException(
+                409, f"{str(exc)}; {connection_action_detail(manifest.id, status)}"
+            ) from None
 
     started = time.monotonic()
     try:
@@ -773,6 +874,8 @@ def run_read(
         raise HTTPException(502, exc.code) from None
     except mcp_client.McpError as exc:
         status = "error" if exc.code == "unauthorized" else "provider_error"
+        if exc.code == "unauthorized":
+            vault.mark_needs_reconnect(connection)
         _record_failure(
             db,
             access,
@@ -785,7 +888,10 @@ def run_read(
             error=exc.code,
             http_status=exc.status_code,
         )
-        raise HTTPException(409 if exc.code == "unauthorized" else 502, exc.code) from None
+        if exc.code == "unauthorized":
+            detail = connection_action_detail(manifest.id, "needs_reconnect")
+            raise HTTPException(409, f"unauthorized; {detail}") from None
+        raise HTTPException(502, exc.code) from None
 
     duration = int((time.monotonic() - started) * 1000)
     provider_error = spec.handler == "mcp.call_tool" and bool(data.get("isError"))

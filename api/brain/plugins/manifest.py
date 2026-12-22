@@ -77,6 +77,30 @@ class ProxySpec(_Strict):
     )
 
 
+class SetupLink(_Strict):
+    label: str = Field(min_length=1, max_length=100)
+    url: str = Field(min_length=8, max_length=500)
+
+    @model_validator(mode="after")
+    def _https(self) -> SetupLink:
+        if not self.url.startswith("https://"):
+            raise ValueError("setup links must use https")
+        return self
+
+
+class SetupSpec(_Strict):
+    console_url: str = Field(default="", max_length=500)
+    steps: tuple[str, ...] = Field(default=(), max_length=20)
+    links: tuple[SetupLink, ...] = Field(default=(), max_length=20)
+    apis: tuple[str, ...] = Field(default=(), max_length=50)
+
+    @model_validator(mode="after")
+    def _console_url(self) -> SetupSpec:
+        if self.console_url and not self.console_url.startswith("https://"):
+            raise ValueError("setup console_url must use https")
+        return self
+
+
 class RequestSpec(_Strict):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     url: str
@@ -126,6 +150,7 @@ class PluginManifest(_Strict):
     services: tuple[ServiceSpec, ...] = Field(min_length=1)
     tools: tuple[ToolSpec, ...] = ()
     proxy: ProxySpec | None = None
+    setup: SetupSpec | None = None
     mcp_url: str = ""
     mcp_server_id: str = ""
     mcp_auth_type: str = ""

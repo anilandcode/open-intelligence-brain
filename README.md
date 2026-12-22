@@ -95,6 +95,21 @@ the same local data directory.
 ```bash
 docker compose up --build
 ```
+
+Compose stores the vault key at `/app/data/vault.key` on the persistent
+`brain_data` volume. If upgrading an existing Compose install that already has
+saved connections, copy its current key into that volume **before** recreating
+the API container:
+
+```bash
+docker compose exec api sh -c 'install -m 600 "${BRAIN_VAULT_KEY_FILE:-$HOME/.brain-vault-key}" /app/data/vault.key'
+```
+
+Do this only when the existing install uses the file-backed key; an explicitly
+configured `BRAIN_VAULT_KEY`, keyring, or OCI KMS key remains authoritative.
+Every API and worker process that shares a database must use the same vault key
+or keyring.
+
 - API & Docs: [http://localhost:8000/docs](http://localhost:8000/docs)
 - Interactive Review Workbench: [http://localhost:5173](http://localhost:5173)
 

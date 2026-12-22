@@ -116,6 +116,15 @@ def add_vault_envelope_columns() -> list[str]:
     return added
 
 
+def ensure_plugin_oauth_apps_table() -> list[str]:
+    """Create the workspace OAuth-app table on existing and fresh databases."""
+    from .plugins.models import PluginOAuthApp
+
+    existed = "plugin_oauth_apps" in _existing_columns(engine)
+    PluginOAuthApp.__table__.create(engine, checkfirst=True)
+    return [] if existed else ["plugin_oauth_apps"]
+
+
 def add_content_screening_columns() -> list[str]:
     """Store only content-screening flag codes for tool calls and MCP tools."""
     columns = _existing_columns(engine)
@@ -166,6 +175,7 @@ def apply_workspace_rls() -> list[str]:
         "mcp_servers",
         "mcp_server_tools",
         "tool_policies",
+        "plugin_oauth_apps",
     )
     applied: list[str] = []
     with engine.begin() as connection:
@@ -702,6 +712,7 @@ def add_sync_job_columns() -> list[str]:
         ("items_synced", "INTEGER NOT NULL DEFAULT 0"),
         ("claimed_by", "VARCHAR(64) NOT NULL DEFAULT ''"),
         ("claimed_at", f"{stamp} NULL"),
+        ("pause_reason", "VARCHAR(32) NOT NULL DEFAULT ''"),
     ]
     with engine.begin() as connection:
         for column, definition in wanted:

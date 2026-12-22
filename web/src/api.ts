@@ -568,7 +568,7 @@ export type Plugin = {
   name: string;
   version: string;
   description: string;
-  auth_type: "none" | "token" | "oauth2" | "bridge";
+  auth_type: "none" | "token" | "oauth2" | "oauth" | "bridge";
   enabled: boolean;
   can_ingest: boolean;
   // Syncs on a schedule through a saved connection.
@@ -607,6 +607,43 @@ export type McpServer = {
   tools: McpServerTool[];
 };
 
+export type McpCatalogEntry = {
+  slug: string;
+  name: string;
+  url: string;
+  category: string;
+  description: string;
+  docs_url: string;
+  installed_server_id: string | null;
+  installed_server_name: string | null;
+  installed_server_url: string | null;
+  installed_server_auth_type: "none" | "token" | "oauth" | null;
+  connection_health: "connected" | "needs_reconnect" | "expired" | "not_connected";
+};
+export type McpCatalog = { entries: McpCatalogEntry[] };
+export type PluginOAuthAppSetup = {
+  console_url: string;
+  steps: string[];
+  links: { label: string; url: string }[];
+  apis: string[];
+};
+export type PluginOAuthApp = {
+  source: "console" | "server" | "none";
+  client_id: string | null;
+  has_secret: boolean;
+  redirect_uri: string;
+  scopes: string[];
+  setup: PluginOAuthAppSetup | null;
+};
+export type VaultStatus = {
+  active_kid: string | null;
+  keys: string[];
+  entries_by_kid: Record<string, number>;
+  legacy_entries: number;
+  key_source: "env" | "file" | "oci" | "none";
+  key_file_path?: string;
+};
+
 // A saved provider account. The token stays in the server's vault; only its state is visible.
 export type PluginConnection = {
   id: string;
@@ -616,6 +653,7 @@ export type PluginConnection = {
   scopes: string[];
   account_label: string;
   credential_state: "stored" | "expired" | "none";
+  health: "connected" | "needs_reconnect" | "expired";
   expires_at: string | null;
   created_at: string;
   updated_at: string;
@@ -943,8 +981,24 @@ export const api = {
     request<StagedAction>(`/api/v1/staged-actions/${id}/approve`, {
       method: "POST",
       ...(payloadSha256 ? { body: JSON.stringify({ payload_sha256: payloadSha256 }) } : {}),
-    }),
+  }),
   plugins: () => request<Plugin[]>("/api/v1/plugins"),
+  mcpCatalog: () => request<McpCatalog>("/api/v1/mcp-catalog"),
+  connectMcpCatalog: (slug: string, alias = "default") =>
+    request<{ authorization_url: string; server_id: string }>(`/api/v1/mcp-catalog/${encodeURIComponent(slug)}/connect`, {
+      method: "POST",
+      body: JSON.stringify({ alias }),
+    }),
+  pluginOAuthApp: (pluginId: string) =>
+    request<PluginOAuthApp>(`/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`),
+  savePluginOAuthApp: (pluginId: string, payload: { client_id: string; client_secret?: string }) =>
+    request<PluginOAuthApp>(`/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deletePluginOAuthApp: (pluginId: string) =>
+    request<void>(`/api/v1/plugins/${encodeURIComponent(pluginId)}/oauth-app`, { method: "DELETE" }),
+  vaultStatus: () => request<VaultStatus>("/api/v1/admin/vault/status"),
   mcpServers: () => request<McpServer[]>("/api/v1/mcp-servers"),
   createMcpServer: (payload: { name: string; slug: string; url: string; auth_type: McpServer["auth_type"] }) =>
     request<McpServer>("/api/v1/mcp-servers", { method: "POST", body: JSON.stringify(payload) }),
@@ -961,6 +1015,17 @@ export const api = {
     request<McpServerTool>(
       `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolId)}`,
       { method: "PATCH", body: JSON.stringify(change) },
+    ),
+  enableMcpServerTools: (serverId: string, scope: "read" | "all") =>
+    request<{
+      scope: "read" | "all";
+      enabled: number;
+      skipped_screened: number;
+      skipped_out_of_scope: number;
+      skipped_changed: number;
+    }>(
+      `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/enable`,
+      { method: "POST", body: JSON.stringify({ scope }) },
     ),
   updatePlugin: (pluginId: string, change: { enabled?: boolean; services?: string[] }) =>
     request<Plugin>(`/api/v1/plugins/${pluginId}`, { method: "PATCH", body: JSON.stringify(change) }),
@@ -992,7 +1057,7 @@ export const api = {
     }),
   revokeToolGrant: (grantId: string) =>
     request<void>(`/api/v1/tool-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
-  savePluginConnection: (pluginId: string, payload: { alias: string; access_token: string; account_label?: string }) =>
+  savePluginConnection: (pluginId: string, payload: { alias: string; access_token?: string; account_label?: string }) =>
     request<PluginConnection>(`/api/v1/plugins/${pluginId}/connections`, { method: "POST", body: JSON.stringify(payload) }),
   revokePluginConnection: (pluginId: string, connectionId: string) =>
     request<void>(`/api/v1/plugins/${pluginId}/connections/${connectionId}`, { method: "DELETE" }),

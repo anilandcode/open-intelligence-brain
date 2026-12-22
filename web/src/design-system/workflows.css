@@ -12,6 +12,73 @@
   & .ob-connections .connection-meta { color: var(--ob-color-muted); }
   & .ob-connections .connection-row { flex-wrap: wrap; }
   & .ob-connections > .panel-card > *, & .eval-panel > * { padding-inline: 0; }
+  & .apps-catalog-page > .apps-catalog {
+    display: grid;
+    gap: 22px;
+    padding: clamp(16px, 2vw, 24px);
+  }
+  & .apps-catalog .section-heading { align-items: flex-end; gap: 16px; }
+  & .apps-catalog .section-heading p { margin: 6px 0 0; }
+  & .apps-catalog .search-field { flex: 1 1 240px; max-width: 360px; }
+  & .app-catalog-section { display: grid; gap: 12px; }
+  & .app-catalog-section > .section-heading { margin: 0; }
+  & .app-catalog-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+    gap: 12px;
+  }
+  & .app-catalog-card {
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--ob-color-line);
+    border-radius: var(--ob-radius-lg);
+    background: var(--ob-color-surface);
+    display: grid;
+    align-content: start;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+  & .app-catalog-card-heading, & .app-catalog-card-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  & .app-catalog-card-heading h4 { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
+  & .app-catalog-card > p { margin: 0; }
+  & .app-catalog-card-actions { justify-content: flex-start; }
+  & .app-category { color: var(--ob-color-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  & .app-catalog-card-details {
+    display: grid;
+    gap: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--ob-color-line);
+  }
+  & .app-catalog-card-details h5 { margin: 0 0 8px; font-size: 15px; }
+  & .app-service-list, & .oauth-setup-links { list-style: none; padding: 0; margin: 0; }
+  & .app-service-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 8px; }
+  & .app-service-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  & .app-service-list label { display: flex; align-items: center; gap: 8px; }
+  & .oauth-setup-panel { display: grid; gap: 12px; }
+  & .oauth-setup-panel ol, & .oauth-setup-panel ul { margin: 0; padding-left: 20px; }
+  & .oauth-setup-panel li { margin-block: 4px; }
+  & .copy-value-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  & .copy-value-row label { grid-column: 1 / -1; }
+  & .copy-value-row input, & .copy-value-row textarea { min-width: 0; width: 100%; }
+  & .copy-value-row textarea { min-height: 78px; resize: vertical; }
+  & .vault-backup-notice { padding: 12px 14px; border: 1px solid var(--ob-color-line); border-radius: var(--ob-radius-md); background: var(--ob-color-surface-sunken); }
+  & .connector-advanced, & .bridge-app-controls {
+    border: 1px solid var(--ob-color-line);
+    border-radius: var(--ob-radius-lg);
+    padding: clamp(16px, 2vw, 24px);
+    background: var(--ob-color-surface);
+  }
+  & .connector-advanced > summary, & .bridge-app-controls > summary { cursor: pointer; font-size: 18px; font-weight: 600; }
+  & .connector-advanced-content { display: grid; gap: 16px; padding-top: 18px; }
+  & .bridge-app-controls { display: grid; gap: 16px; }
+  & .bridge-app-controls > .ob-connections { padding-top: 8px; }
+  & .bridge-app-controls > .ob-connections > .panel-card { padding: 16px; }
   & .eval-panel, & .studio-layout { grid-template-columns: minmax(0, 1fr); }
   & .eval-run, & .eval-run input { min-width: 0; max-width: 100%; }
   & .ob-studio-list .studio-grid {
@@ -215,6 +282,11 @@
     & .analytics-grid .share-cell .bar { flex: 1; }
     & .ask-actions, & .answer-save { flex-wrap: wrap; gap: 12px; }
     & .ob-connections .ingest-form { display: grid; grid-template-columns: minmax(0, 1fr); }
+    & .apps-catalog .section-heading { align-items: stretch; }
+    & .apps-catalog .search-field { max-width: none; }
+    & .app-catalog-card-heading { align-items: flex-start; }
+    & .copy-value-row { grid-template-columns: minmax(0, 1fr); }
+    & .copy-value-row label { grid-column: 1; }
     & dialog.detail-drawer > header, & dialog.detail-drawer > .detail-body { padding: 16px; }
   }
 }

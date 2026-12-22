@@ -1,7 +1,7 @@
 import { Operations, Proactivity } from "./Operations";
-import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, ConnectionsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
+import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, Link2, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -41,7 +41,6 @@ const moreNav: NavItem[] = [
   { id: "activate", label: "Activate", icon: Sparkles },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "connectors", label: "Connectors", icon: Boxes },
-  { id: "connections", label: "Connections", icon: Link2 },
   { id: "agents", label: "MCP setup", icon: Brain },
   { id: "audit", label: "Audit", icon: Activity },
   { id: "workspaces", label: "Workspaces", icon: Boxes, future: true },
@@ -105,8 +104,8 @@ const titleMap: Record<View, { title: string; description: string }> = {
   workspaces: { title: "Workspaces", description: "Browse spaces for different teams and projects." },
   "working-memory": { title: "Working Memory", description: "Agents' expiring notes, and a search through source text nobody has reviewed yet." },
   graph: { title: "Graph", description: "Your sources grouped by area. Click one to see what it taught the Brain." },
-  connectors: { title: "Connectors", description: "See providers that may bring content into the Brain." },
-  connections: { title: "Connections", description: "Connected LinkedIn and X accounts, with staged actions awaiting approval." },
+  connectors: { title: "Connectors", description: "Connect apps, review permissions, and keep actions governed." },
+  connections: { title: "Connectors", description: "Connect apps, review permissions, and keep actions governed." },
   "api-keys": { title: "Agent access", description: "Create scoped agent keys and review what they read." },
   agents: { title: "Agents & MCP", description: "Connect coding tools to your own Brain deployment." },
   requests: { title: "Requests", description: "Inspect API operations and latency separately from domain events." },
@@ -838,9 +837,8 @@ export default function App() {
               {view === "agents" && <AgentsView connections={mcpConnections} />}
               {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} onOpenSource={id => navigate("sources", id)} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
-              {view === "connectors" && <ConnectorsView onChanged={refresh} onNotice={setNotice} onError={setError} />}
+              {(view === "connectors" || view === "connections") && <ConnectorsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
-              {view === "connections" && <ConnectionsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "api-keys" && route.screen === "console" && <AgentAccessView onNotice={setNotice} onError={setError} />}
               {view === "turns" && <Operations key={route.screen} record={route.record} onNavigate={navigate} />}
               {view === "proactivity" && <Proactivity key={route.screen} />}

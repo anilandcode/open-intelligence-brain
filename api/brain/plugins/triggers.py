@@ -64,7 +64,9 @@ def _context(db: Session, job: SyncJob):
     ):
         raise TriggerError("connection_unavailable")
     try:
-        token = vault.access_token(db, connection, refresher=oauth_refresher(manifest))
+        token = vault.access_token(
+            db, connection, refresher=oauth_refresher(db, connection.workspace_id, manifest)
+        )
     except (vault.CredentialUnavailable, vault.VaultUnavailable) as exc:
         raise TriggerError(str(exc)) from None
     return manifest, connection, token
@@ -301,7 +303,9 @@ def _context_for_channel(db: Session, channel: WatchChannel):
     ):
         raise TriggerError("connection_unavailable")
     try:
-        token = vault.access_token(db, connection, refresher=oauth_refresher(manifest))
+        token = vault.access_token(
+            db, connection, refresher=oauth_refresher(db, connection.workspace_id, manifest)
+        )
     except (vault.CredentialUnavailable, vault.VaultUnavailable) as exc:
         raise TriggerError(str(exc)) from None
     return manifest, connection, token

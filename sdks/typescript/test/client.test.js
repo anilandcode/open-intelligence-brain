@@ -42,6 +42,29 @@ describe("@openbrain/sdk BrainClient", () => {
     assert.equal(body.kind, "note");
   });
 
+  it("sends a human session instead of a token and rejects both", async () => {
+    let capturedOptions = {};
+    const client = new BrainClient({
+      session: "human-session",
+      fetch: async (_url, options) => {
+        capturedOptions = options;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "src_1" }),
+        };
+      },
+    });
+
+    await client.add({ content: "Session-authenticated request" });
+    assert.equal(capturedOptions.headers["X-Brain-Session"], "human-session");
+    assert.equal("X-Brain-Token" in capturedOptions.headers, false);
+    assert.throws(
+      () => new BrainClient({ apiKey: "agent-token", session: "human-session" }),
+      /mutually exclusive/,
+    );
+  });
+
   it("handles search queries with bi-temporal as_of parameters", async () => {
     let capturedUrl = "";
 
@@ -245,9 +268,17 @@ describe("@openbrain/sdk BrainClient", () => {
     await client.createWebhook("Deploy", "webhook:deploy", "github");
     await client.deleteWebhook("whk_1");
     await client.mcpServers();
+    await client.mcpCatalog();
+    await client.connectMcpCatalog("notion", "work");
+    await client.connectMcpCatalog("linear");
+    await client.pluginOAuthApp("google");
+    await client.setPluginOAuthApp("google", "client-id", "client-secret");
+    await client.setPluginOAuthApp("google", "client-id");
+    await client.deletePluginOAuthApp("google");
     await client.addMcpServer("GitHub", "github", "https://mcp.example/mcp", "token");
     await client.refreshMcpServer("mcs_1");
     await client.setMcpTool("mcs_1", "mct_1", "enabled", "read");
+    await client.enableMcpServerTools("mcs_1", "read");
     await client.deleteMcpServer("mcs_1");
     await client.toolPolicies();
     await client.createToolPolicy({
@@ -368,6 +399,43 @@ describe("@openbrain/sdk BrainClient", () => {
         },
         { method: "DELETE", path: "/api/v1/webhooks/whk_1", query: "", body: undefined },
         { method: "GET", path: "/api/v1/mcp-servers", query: "", body: undefined },
+        { method: "GET", path: "/api/v1/mcp-catalog", query: "", body: undefined },
+        {
+          method: "POST",
+          path: "/api/v1/mcp-catalog/notion/connect",
+          query: "",
+          body: { alias: "work" },
+        },
+        {
+          method: "POST",
+          path: "/api/v1/mcp-catalog/linear/connect",
+          query: "",
+          body: {},
+        },
+        {
+          method: "GET",
+          path: "/api/v1/plugins/google/oauth-app",
+          query: "",
+          body: undefined,
+        },
+        {
+          method: "PUT",
+          path: "/api/v1/plugins/google/oauth-app",
+          query: "",
+          body: { client_id: "client-id", client_secret: "client-secret" },
+        },
+        {
+          method: "PUT",
+          path: "/api/v1/plugins/google/oauth-app",
+          query: "",
+          body: { client_id: "client-id" },
+        },
+        {
+          method: "DELETE",
+          path: "/api/v1/plugins/google/oauth-app",
+          query: "",
+          body: undefined,
+        },
         {
           method: "POST",
           path: "/api/v1/mcp-servers",
@@ -385,6 +453,12 @@ describe("@openbrain/sdk BrainClient", () => {
           path: "/api/v1/mcp-servers/mcs_1/tools/mct_1",
           query: "",
           body: { status: "enabled", risk: "read" },
+        },
+        {
+          method: "POST",
+          path: "/api/v1/mcp-servers/mcs_1/tools/enable",
+          query: "",
+          body: { scope: "read" },
         },
         { method: "DELETE", path: "/api/v1/mcp-servers/mcs_1", query: "", body: undefined },
         { method: "GET", path: "/api/v1/tool-policies", query: "", body: undefined },

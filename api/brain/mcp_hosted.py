@@ -23,7 +23,6 @@ import html
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
-from urllib.parse import quote
 
 from fastapi import HTTPException
 from mcp.server import MCPServer
@@ -595,10 +594,51 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     def connect_link(plugin: Annotated[str, Field(min_length=1, max_length=40)]) -> Any:
         """Open the Connectors page so a person can connect an account and grant this key."""
         with SessionLocal() as db:
-            _caller_access(db)
+            access = _caller_access(db)
+            from .plugins.models import PluginConnection, ToolGrant
+            from .plugins.registry import manifest_for
+            from .plugins.runtime import connection_owner
+
+            if access.credential_id:
+                connections = db.scalars(
+                    select(PluginConnection)
+                    .join(ToolGrant, ToolGrant.connection_id == PluginConnection.id)
+                    .where(
+                        PluginConnection.workspace_id == access.workspace_id,
+                        PluginConnection.plugin_id == plugin,
+                        ToolGrant.credential_id == access.credential_id,
+                        ToolGrant.revoked_at.is_(None),
+                    )
+                    .order_by(PluginConnection.updated_at.desc())
+                ).all()
+            else:
+                connections = db.scalars(
+                    select(PluginConnection)
+                    .where(
+                        PluginConnection.workspace_id == access.workspace_id,
+                        PluginConnection.plugin_id == plugin,
+                        PluginConnection.user_id == connection_owner(access),
+                    )
+                    .order_by(PluginConnection.updated_at.desc())
+                ).all()
+            manifest = manifest_for(db, access.workspace_id, plugin)
+            if connections and manifest is not None:
+                status = tool_runtime.connection_health(db, connections[0], manifest)
+            else:
+                status = "not_connected"
+            url = tool_runtime.connectors_url(plugin)
+        if status == "needs_reconnect":
+            message = "This connection needs reconnect. Open Connectors to reconnect it."
+        elif status == "expired":
+            message = "This connection is expired. Reconnect it in Connectors."
+        elif status == "not_connected":
+            message = "No connection is available. Open Connectors to connect an account."
+        else:
+            message = "Manage this app's connection and grants in Connectors."
         return {
-            "url": f"{public}/#/console/connectors?plugin={quote(plugin)}",
-            "message": "Ask the account owner to connect it and grant this key access.",
+            "url": url,
+            "status": status,
+            "message": f"{message} {url}",
         }
 
     @server.custom_route("/mcp/consent", methods=["GET", "POST"])

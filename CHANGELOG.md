@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **One-click Connectors catalog**: Curated hosted MCP apps connect through provider OAuth registration; workspace OAuth apps are managed in the console, connection health exposes reconnect actions, and bulk enable is limited to safe pending-review tools.
+- **Generated vault key and SDK coverage**: The server can create its private local vault key file automatically; Python and TypeScript SDKs expose catalog, OAuth-app, and bulk MCP enable routes, with CLI OAuth secrets read only from stdin.
+- **Session-based connector administration**: Both SDKs accept a human session instead of an API token for person-only routes. Members can manage their own MCP connection aliases and token credentials; server lifecycle and shared tool review remain admin-only. Catalog installs using token or no authentication appear as custom servers.
+- **Alias-safe recovery and tool review**: OAuth reconnects target one eligible alias and omit revoked connections. Transient refresh failures leave connections active; successful OAuth resumes only reconnect-paused sync jobs. MCP tool detail matches human discovery, while bulk enable uses compare-and-set on tool definitions and screening state and reports raced updates as skipped.
+- Disconnecting an account removes its agent tool grants.
+
 ## 2.10.0 — Connected tools (2026-12-21)
 
 - **Connected-tools SDKs and CLI**: the Python and TypeScript SDKs now wrap provider plugin connections, sync and push triggers, tool discovery and execution, staged approvals, grants, webhooks, reviewed MCP servers, tool policies, and vault status. The Python CLI exposes the same workflows with stdin-only provider token input, untrusted-result labels, digest-pinned approval prompts, and JSON output.

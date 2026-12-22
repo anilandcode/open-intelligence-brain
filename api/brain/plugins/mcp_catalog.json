@@ -1,0 +1,154 @@
+[
+  {
+    "slug": "notion",
+    "name": "Notion",
+    "url": "https://mcp.notion.com/mcp",
+    "category": "Productivity",
+    "description": "Search and work with Notion pages and databases.",
+    "docs_url": "https://developers.notion.com/"
+  },
+  {
+    "slug": "linear",
+    "name": "Linear",
+    "url": "https://mcp.linear.app/mcp",
+    "category": "Project management",
+    "description": "Work with Linear issues, projects, and teams.",
+    "docs_url": "https://linear.app/developers"
+  },
+  {
+    "slug": "atlassian",
+    "name": "Atlassian",
+    "url": "https://mcp.atlassian.com/v1/mcp",
+    "category": "Project management",
+    "description": "Connect Atlassian cloud products and project data.",
+    "docs_url": "https://developer.atlassian.com/"
+  },
+  {
+    "slug": "sentry",
+    "name": "Sentry",
+    "url": "https://mcp.sentry.dev/mcp",
+    "category": "Developer tools",
+    "description": "Inspect Sentry issues and error-monitoring data.",
+    "docs_url": "https://docs.sentry.io/"
+  },
+  {
+    "slug": "stripe",
+    "name": "Stripe",
+    "url": "https://mcp.stripe.com",
+    "category": "Payments",
+    "description": "Explore Stripe customers, payments, and account data.",
+    "docs_url": "https://docs.stripe.com/"
+  },
+  {
+    "slug": "vercel",
+    "name": "Vercel",
+    "url": "https://mcp.vercel.com",
+    "category": "Developer tools",
+    "description": "Inspect Vercel projects, deployments, and domains.",
+    "docs_url": "https://vercel.com/docs"
+  },
+  {
+    "slug": "canva",
+    "name": "Canva",
+    "url": "https://mcp.canva.com/mcp",
+    "category": "Design",
+    "description": "Find and work with designs in Canva.",
+    "docs_url": "https://www.canva.dev/docs/"
+  },
+  {
+    "slug": "intercom",
+    "name": "Intercom",
+    "url": "https://mcp.intercom.com/mcp",
+    "category": "Customer support",
+    "description": "Search Intercom conversations and customer records.",
+    "docs_url": "https://developers.intercom.com/"
+  },
+  {
+    "slug": "clickup",
+    "name": "ClickUp",
+    "url": "https://mcp.clickup.com/mcp",
+    "category": "Project management",
+    "description": "Work with ClickUp tasks, lists, and projects.",
+    "docs_url": "https://clickup.com/api"
+  },
+  {
+    "slug": "webflow",
+    "name": "Webflow",
+    "url": "https://mcp.webflow.com/mcp",
+    "category": "Content",
+    "description": "Inspect and manage Webflow sites and content.",
+    "docs_url": "https://developers.webflow.com/"
+  },
+  {
+    "slug": "airtable",
+    "name": "Airtable",
+    "url": "https://mcp.airtable.com/mcp",
+    "category": "Productivity",
+    "description": "Find and manage Airtable bases, tables, and records.",
+    "docs_url": "https://airtable.com/developers/web/api/introduction"
+  },
+  {
+    "slug": "figma",
+    "name": "Figma",
+    "url": "https://mcp.figma.com/mcp",
+    "category": "Design",
+    "description": "Search and inspect Figma files, projects, and comments.",
+    "docs_url": "https://www.figma.com/developers/api"
+  },
+  {
+    "slug": "todoist",
+    "name": "Todoist",
+    "url": "https://ai.todoist.net/mcp",
+    "category": "Productivity",
+    "description": "Work with Todoist tasks and projects.",
+    "docs_url": "https://developer.todoist.com/"
+  },
+  {
+    "slug": "monday",
+    "name": "monday.com",
+    "url": "https://mcp.monday.com/mcp",
+    "category": "Project management",
+    "description": "Inspect monday.com boards and items.",
+    "docs_url": "https://developer.monday.com/"
+  },
+  {
+    "slug": "square",
+    "name": "Square",
+    "url": "https://mcp.squareup.com/mcp",
+    "category": "Payments",
+    "description": "Explore Square customers, orders, and payments.",
+    "docs_url": "https://developer.squareup.com/"
+  },
+  {
+    "slug": "paypal",
+    "name": "PayPal",
+    "url": "https://mcp.paypal.com/mcp",
+    "category": "Payments",
+    "description": "Inspect PayPal transactions and account information.",
+    "docs_url": "https://developer.paypal.com/"
+  },
+  {
+    "slug": "zapier",
+    "name": "Zapier",
+    "url": "https://mcp.zapier.com/api/mcp/mcp",
+    "category": "Automation",
+    "description": "Connect automations and actions available in Zapier.",
+    "docs_url": "https://docs.zapier.com/"
+  },
+  {
+    "slug": "granola",
+    "name": "Granola",
+    "url": "https://mcp.granola.ai/mcp",
+    "category": "Productivity",
+    "description": "Search and use meeting notes from Granola.",
+    "docs_url": "https://www.granola.ai/"
+  },
+  {
+    "slug": "huggingface",
+    "name": "Hugging Face",
+    "url": "https://huggingface.co/mcp",
+    "category": "AI",
+    "description": "Explore Hugging Face models, datasets, and spaces.",
+    "docs_url": "https://huggingface.co/docs"
+  }
+]

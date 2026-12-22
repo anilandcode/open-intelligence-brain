@@ -69,6 +69,7 @@ from .entities import (
     update_entity,
 )
 from .harness import Turn as TurnRow
+from .mcp_catalog_api import router as mcp_catalog_router
 from .mcp_hosted import install_hosted_mcp_routes
 from .mcp_http import router as mcp_http_router
 from .mcp_oauth import (  # noqa: F401 — register OAuth tables on Base.metadata
@@ -106,6 +107,7 @@ from .migrate import (
     add_workspace_columns,
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
+    ensure_plugin_oauth_apps_table,
     ensure_workspace_policies_table,
 )
 from .models import (
@@ -125,6 +127,7 @@ from .models import (
     WorkspaceGrant,
     new_id,
 )
+from .plugin_oauth_apps_api import router as plugin_oauth_apps_router
 from .plugins.registry import backfill_enablement, get_manifest, service_enabled, sync_tools
 from .plugins.runtime import fetch_document, owned_connection
 from .plugins_api import router as plugins_router
@@ -274,6 +277,11 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(error_msg)
 
     Base.metadata.create_all(engine)
+    oauth_app_tables = ensure_plugin_oauth_apps_table()
+    if oauth_app_tables:
+        logging.getLogger(__name__).info(
+            "Ensured plugin OAuth app tables: %s", ", ".join(oauth_app_tables)
+        )
     vault_columns = add_vault_envelope_columns()
     if vault_columns:
         logging.getLogger(__name__).info(
@@ -451,7 +459,9 @@ app.include_router(studio_router)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(plugins_router)
+app.include_router(plugin_oauth_apps_router)
 app.include_router(mcp_plugins_router)
+app.include_router(mcp_catalog_router)
 app.include_router(triggers_router)
 app.include_router(tool_policies_router)
 app.include_router(vault_admin_router)

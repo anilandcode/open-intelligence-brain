@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 import brain.connectors as connectors
-from brain.access import grant_workspace
+from brain.access import ensure_default_workspace, grant_workspace
 from brain.config import Settings, get_settings
 from brain.connections import StagedAction
 from brain.database import SessionLocal
@@ -550,7 +550,7 @@ def test_backfill_enables_every_service_already_in_use(client, monkeypatch):
         assert json.loads(row.services) == ["alpha", "beta"]
 
 
-def test_refresh_answer_that_is_not_json_is_a_rejection(monkeypatch):
+def test_refresh_answer_that_is_not_json_is_transient(monkeypatch):
     import brain.plugins.runtime as runtime
 
     manifest = PluginManifest.model_validate(
@@ -574,7 +574,9 @@ def test_refresh_answer_that_is_not_json_is_a_rejection(monkeypatch):
             raise ValueError("not json")
 
     monkeypatch.setattr(runtime.httpx, "post", lambda *args, **kwargs: NotJson())
-    refresher = runtime.oauth_refresher(manifest)
-    assert refresher is not None
-    with pytest.raises(vault.CredentialUnavailable, match="refresh_rejected"):
-        refresher(vault.TokenBundle(TOKEN, "1//refresh"))
+    with SessionLocal() as db:
+        workspace = ensure_default_workspace(db)
+        refresher = runtime.oauth_refresher(db, workspace.id, manifest)
+        assert refresher is not None
+        with pytest.raises(vault.CredentialUnavailable, match="refresh_failed"):
+            refresher(vault.TokenBundle(TOKEN, "1//refresh"))

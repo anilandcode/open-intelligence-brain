@@ -17,7 +17,16 @@ from brain.config import get_settings
 from brain.connections import StagedAction
 from brain.database import SessionLocal
 from brain.migrate import add_staged_action_request_columns
-from brain.models import DEFAULT_WORKSPACE_ID, Knowledge, Proposal, Source, Workspace
+from brain.models import (
+    DEFAULT_WORKSPACE_ID,
+    Knowledge,
+    Proposal,
+    Source,
+    User,
+    Workspace,
+    WorkspaceMember,
+    new_id,
+)
 from brain.plugins import egress, oauth
 from brain.plugins.builders import BUILDERS
 from brain.plugins.builders import ToolArgumentError as BuilderArgumentError
@@ -25,6 +34,7 @@ from brain.plugins.manifest import PluginManifest
 from brain.plugins.models import PluginConnection, ToolCall, ToolPolicy
 from brain.plugins.registry import ResolvedTool, load_manifests
 from brain.plugins.tools import render, request_digest
+from brain.sessions import create_session
 
 OWNER = {"X-Brain-Token": "test-token"}
 MEMBER = {"X-Brain-Token": "member-token"}
@@ -241,6 +251,36 @@ def test_run_read_requires_caller_owned_connection(client, google_ready, monkeyp
     assert response.json()["detail"] == "connection_not_found"
 
 
+def test_tool_discovery_exposes_connect_and_reconnect_health(client, google_ready, monkeypatch):
+    _enable(client, ["gmail"])
+    discovery = client.get("/api/v1/tools?plugin=google", headers=OWNER)
+    assert discovery.status_code == 200
+    item = next(row for row in discovery.json() if row["name"] == "GOOGLE_GMAIL_SEARCH")
+    assert item["connection_status"] == "not_connected"
+    assert item["connections"] == []
+    assert item["connect_url"].endswith("/#/console/connectors?plugin=google")
+
+    connection = _connect(client, monkeypatch, "gmail")
+    with SessionLocal() as db:
+        row = db.get(PluginConnection, connection["id"])
+        row.status = "needs_reconnect"
+        db.commit()
+
+    item = next(
+        row
+        for row in client.get("/api/v1/tools?plugin=google", headers=OWNER).json()
+        if row["name"] == "GOOGLE_GMAIL_SEARCH"
+    )
+    assert item["connection_status"] == "needs_reconnect"
+    assert item["connections"][0]["health"] == "needs_reconnect"
+    assert item["connections"][0]["connect_url"].endswith("/#/console/connectors?plugin=google")
+
+    response = _run_tool(client, connection, {"query": "launch", "max_results": 5})
+    assert response.status_code == 409
+    assert "needs_reconnect" in response.json()["detail"]
+    assert "/#/console/connectors?plugin=google" in response.json()["detail"]
+
+
 def test_run_read_validates_scope_schema_and_enabled_service(client, google_ready, monkeypatch):
     connection = _connect(client, monkeypatch, "gmail")
     assert (
@@ -335,6 +375,42 @@ def test_pattern_policy_blocks_run_and_hides_tool_discovery(client, google_ready
         call = db.scalars(select(ToolCall)).one()
         assert call.status == "blocked"
         assert json.loads(call.arg_names) == ["max_results", "query"]
+
+
+def test_human_tool_detail_matches_unconnected_tool_discovery(client, google_ready):
+    _enable(client, ["gmail"])
+    with SessionLocal() as db:
+        workspace = db.get(Workspace, DEFAULT_WORKSPACE_ID)
+        user = User(
+            id=new_id("usr"),
+            provider="test",
+            provider_subject=new_id("subject"),
+            display_name="Human tool reader",
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            WorkspaceMember(
+                id=new_id("wm"),
+                workspace_id=workspace.id,
+                user_id=user.id,
+                role="owner",
+            )
+        )
+        session, _ = create_session(db, user)
+        db.commit()
+    headers = {"X-Brain-Session": session}
+
+    discovery = client.get("/api/v1/tools?plugin=google", headers=headers)
+    assert discovery.status_code == 200, discovery.text
+    discovered = next(row for row in discovery.json() if row["name"] == "GOOGLE_GMAIL_SEARCH")
+
+    detail = client.get("/api/v1/tools/GOOGLE_GMAIL_SEARCH", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["input_schema"]["type"] == "object"
+    assert detail.json()["connections"] == discovered["connections"]
+    assert detail.json()["connect_url"] == discovered["connect_url"]
+    assert detail.json()["connect_url"]
 
 
 def test_recipient_policy_blocks_write_stage_and_approval_rechecks_new_rules(

@@ -54,6 +54,19 @@ if (pending.length > 0) {
 }
 ```
 
+For person-only connector administration, provide a human session instead of
+`apiKey`:
+
+```typescript
+const brain = new BrainClient({ baseUrl: "http://localhost:8000", session: humanSession });
+```
+
+After console sign-in, `POST /api/v1/auth/login` returns the session that the
+console stores in tab `sessionStorage` under `brain.session`. In Chrome or
+Chromium DevTools Console, copy it with
+`copy(sessionStorage.getItem("brain.session"))`. The client sends
+`X-Brain-Session`; `apiKey` and `session` are mutually exclusive.
+
 ## Connected tools
 
 The SDK wraps the existing plugin and tool routes. Provider credentials stay in
@@ -77,13 +90,29 @@ if ("untrusted" in result && result.untrusted) {
 } else if ("payload_sha256" in result) {
   console.log("Waiting for owner approval:", result.id);
 }
+
+const catalog = await brain.mcpCatalog();
+const notion = catalog.entries.find((app) => app.slug === "notion");
+if (notion) {
+  const { authorization_url } = await brain.connectMcpCatalog(notion.slug, "work");
+  // Redirect the owner to authorization_url.
+}
+
+const oauthApp = await brain.pluginOAuthApp("google");
+console.log(oauthApp.client_id, oauthApp.has_secret); // Secret material is never returned.
+await brain.setPluginOAuthApp("google", googleClientId, googleClientSecret);
+await brain.enableMcpServerTools(serverId, "read");
 ```
 
 Other methods cover OAuth and token connections, sync jobs and push triggers,
 tool grants, staged-action decisions, webhooks, reviewed MCP servers, tool
-policies, and vault status. `approveAction(id, payloadSha256)` pins the staged
-payload digest; callers should obtain the digest from `stagedActions()` and
-present the rendered request to a human before approving.
+policies, and vault status. Workspace OAuth app secrets are write-only in
+responses and should be supplied from a secure secret store. Bulk MCP enable
+only turns on eligible pending-review definitions; flagged definitions remain
+disabled for individual review, and writes still require approval.
+`approveAction(id, payloadSha256)` pins the staged payload digest; callers
+should obtain the digest from `stagedActions()` and present the rendered
+request to a human before approving.
 
 ## License
 

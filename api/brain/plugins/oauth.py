@@ -57,7 +57,7 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
     """Remember who asked and return the provider's consent URL."""
     if manifest.auth.type != "oauth2":
         raise OAuthError("not_an_oauth_plugin")
-    client = oauth_client_for(manifest)
+    client = oauth_client_for(db, access.workspace_id, manifest)
     if client is None:
         raise OAuthError("oauth_client_not_configured")
     if not vault.is_configured():
@@ -100,6 +100,18 @@ def start(db: Session, access: WorkspaceAccess, manifest: PluginManifest, alias:
         params["resource"] = str(manifest.mcp_oauth_metadata.get("resource") or manifest.mcp_url)
     separator = "&" if "?" in manifest.auth.authorize_url else "?"
     return f"{manifest.auth.authorize_url}{separator}{urlencode(params)}"
+
+
+def pending_identity(db: Session, plugin_id: str, state: str) -> tuple[str, str] | None:
+    row = db.get(OAuthState, _digest(state)) if state else None
+    if row is None or row.plugin_id != plugin_id:
+        return None
+    return row.workspace_id, row.user_id
+
+
+def pending_workspace_id(db: Session, plugin_id: str, state: str) -> str | None:
+    identity = pending_identity(db, plugin_id, state)
+    return identity[0] if identity is not None else None
 
 
 def _post_token(manifest: PluginManifest, data: dict[str, str]) -> dict:
@@ -170,7 +182,9 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
     if pending["expires_at"] <= datetime.now(UTC):
         raise OAuthError("state_expired")
     manifest = manifest_for(db, pending["workspace_id"], plugin_id)
-    client = oauth_client_for(manifest) if manifest is not None else None
+    client = (
+        oauth_client_for(db, pending["workspace_id"], manifest) if manifest is not None else None
+    )
     if manifest is None or client is None:
         raise OAuthError("oauth_client_not_configured")
     if not enabled_services(plugin_row(db, pending["workspace_id"], plugin_id)):
@@ -232,6 +246,9 @@ def complete(db: Session, plugin_id: str, state: str, code: str) -> PluginConnec
         connection.id,
         f"{manifest.name} connection {connection.alias} through OAuth",
     )
+    from .sync import resume_reconnect_jobs
+
+    resume_reconnect_jobs(db, connection.id, now=now)
     db.commit()
     db.refresh(connection)
     return connection

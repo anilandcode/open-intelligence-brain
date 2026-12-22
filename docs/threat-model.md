@@ -13,7 +13,7 @@ named here still exists. Read with [architecture](architecture.md) and the
 | Canonical knowledge | Answers, agents and exports treat it as true. A forged or silently changed item misleads every reader. |
 | Raw sources and source versions | Private company text, and the evidence every citation points back to. |
 | Approval, revision and audit history | The record of who decided what and why. It must be append-only and attributed. |
-| Credentials | Owner token, hashed API keys, human sessions, OAuth rows, provider keys in server configuration. |
+| Credentials | Owner token, hashed API keys, human sessions, provider tokens, workspace OAuth client secrets and vault key files. |
 | Workspace policy | Approval, sensitivity and channel settings that decide what agents may do. |
 | Backups and exports | A complete copy of a workspace outside the database. |
 | External accounts | Accounts that staged actions write to (posts, messages). A write cannot be recalled. |
@@ -154,6 +154,21 @@ them.
 | MCP OAuth → provider connection | Token is exposed or sent to a different resource | Public PKCE client with S256; tokens stay in the workspace/user/connection-bound vault; authorization, token and refresh requests include the MCP server’s RFC 8707 resource | `api/tests/test_mcp_plugins.py::test_oauth_requests_use_pkce_resource_and_vault` |
 | Optional proxy → provider host | Arbitrary hosts, methods, or unapproved writes are reached | Only opted-in static manifests synthesize a separate off-by-default service; hosts/methods are allowlisted, requests are bounded, custom headers are unavailable, and writes are staged | `api/tests/test_mcp_plugins.py::test_proxy_is_off_by_default_and_enforces_hosts_methods` |
 
+## Boundaries one-click connections add
+
+The app catalog keeps provider installation, OAuth setup, user connections, and
+tool review separate. Catalog hosts are curated HTTPS URLs; tests mock provider
+egress rather than contacting providers.
+
+| Boundary | Threat | Control | Test |
+| --- | --- | --- | --- |
+| Vault key file → saved connections | A default deployment cannot decrypt saved credentials after restart, or another local user reads the key | Create the key exclusively with mode `0600`; reject loose permissions; explicit environment keys and OCI take precedence; back up the file separately from the database | `api/tests/test_vault_key_file.py::test_vault_key_file_is_created_with_private_permissions_and_reused`, `api/tests/test_vault_key_file.py::test_vault_key_file_refuses_group_or_world_readable_permissions`, `api/tests/test_vault_key_file.py::test_environment_key_takes_precedence_over_vault_key_file` |
+| Workspace OAuth app → client secret | A workspace's client secret is exposed by API reads, audit text, or another workspace | Owner/admin person-only management; AES-GCM secret with workspace/plugin-bound AAD; metadata returns only `has_secret`; console setting precedes server environment fallback | `api/tests/test_plugin_oauth_apps.py::test_oauth_app_api_is_person_admin_only_and_returns_setup_without_secret`, `api/tests/test_plugin_oauth_apps.py::test_oauth_app_secret_is_write_only_and_client_change_marks_connections`, `api/tests/test_plugin_oauth_apps.py::test_oauth_app_secret_aad_binds_workspace_and_plugin`, `api/tests/test_plugin_oauth_apps.py::test_console_oauth_clients_are_isolated_by_workspace` |
+| Catalog connect → provider registration | An untrusted caller installs arbitrary servers or a provider receives credentials through an unsafe redirect | Curated HTTPS entries; first installation requires an admin and only a person can connect; provider OAuth uses PKCE/S256 and bounded egress; registration refusal is surfaced without creating a server | `api/tests/test_mcp_catalog.py::test_curated_catalog_is_validated_and_all_entries_are_https`, `api/tests/test_mcp_catalog.py::test_catalog_listing_connect_permissions_and_member_oauth`, `api/tests/test_mcp_catalog.py::test_catalog_reports_registration_refusal_without_creating_server` |
+| OAuth callback → MCP tools | A failed refresh breaks consent, or new tools become runnable without review | Tool refresh is best-effort after consent; returned definitions remain pending review; failures do not fail the callback | `api/tests/test_mcp_catalog.py::test_successful_mcp_oauth_callback_refreshes_tools_to_pending_review`, `api/tests/test_mcp_catalog.py::test_mcp_oauth_callback_succeeds_when_best_effort_tool_refresh_fails` |
+| Bulk tool enable → screened definitions | Bulk approval enables changed or flagged provider tools | Enable only pending-review tools with no screening flags, scope by risk, audit counts; writes continue to stage per call | `api/tests/test_mcp_catalog.py::test_bulk_enable_only_enables_pending_unflagged_tools_and_keeps_writes_staged` |
+| Reconnect → existing connection alias | Refresh rejection leaves a connection appearing healthy or creates duplicate vault entries | Track connected/reconnect/expired health; reconnect replaces the same workspace/user/plugin/alias entry; MCP unauthorized responses mark reconnect | `api/tests/test_google_sync.py::test_rejected_refresh_marks_connection_for_reconnect`, `api/tests/test_google_sync.py::test_reconnect_reactivates_and_replaces_the_same_alias_connection`, `api/tests/test_mcp_plugins.py::test_unauthorized_mcp_write_approval_marks_connection_for_reconnect` |
+
 ## Boundaries hardening adds
 
 | Boundary | Threat | Control | Test |
@@ -168,6 +183,6 @@ them.
 
 - With `BRAIN_DB_RLS` off (the default), isolation is enforced in the application. Optional RLS covers the listed operational tables, not every workspace-owned table.
 - Source text and the database are not encrypted at rest; the host operator can read them.
-- Local vault keys live in server configuration; anyone with host access and the key can decrypt stored provider tokens. OCI KMS is optional and has only been tested with a fake client, not a live OCI service.
+- Local vault keys are available on the host through environment configuration or the private `~/.brain-vault-key` file; anyone with host access to the key and database can decrypt stored provider tokens. Back up the file separately from the database. OCI KMS is optional and has only been tested with a fake client, not a live OCI service.
 - Prompt-injection screening is heuristic and advisory for provider results; a clean result is not proof that its content is safe.
 - DNS rebinding can occur in the window between public-address validation and the HTTP client's connection lookup. Egress validates on every request and disables redirects, but a resolver/connector that pins the validated address is needed to close that residual window.
