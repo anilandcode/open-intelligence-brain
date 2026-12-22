@@ -100,6 +100,6 @@ for (const width of [320, 1440]) {
     const provider = page.getByLabel("Provider", { exact: true });
     await expect(provider).toBeVisible();
     expect(await gap(page.locator('label[for="connector-provider"]'), provider)).toBe(8);
-    expect(await gap(provider, page.locator('label[for="connector-doc"]'))).toBe(16);
+    expect(await gap(page.locator('label[for="connector-doc"]'), page.locator("#connector-doc"))).toBe(8);
   });
 }

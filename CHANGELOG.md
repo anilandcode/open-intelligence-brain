@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Truly Agentic design**: the console and sign-in use the trulyagentic.io look in light and dark. Home opens with a brain drawn from the workspace's own approved facts and waiting proposals. New visitors get light, or their system setting, instead of always dark; a saved choice is kept.
+- **Every page in both themes**: the architecture page gains light and dark. Forms, tables, the audit list and phone layouts are aligned, no text is smaller than 12px, and a loading page shows plain rows.
+- **WebMCP**: an open workspace offers browser agents five tools: search approved knowledge, ask, list pending reviews, save a source and open a view. None can approve, reject or delete.
+- **Faster lists**: sources, knowledge, search, integrity, gardening, today and digest run a fixed number of queries however many rows there are.
+- **Rate limits per caller**: limits now key on the whole credential, so agents whose keys share the `brn_live_` prefix no longer share one allowance, and invented credentials meet a limit per address. Settings are `BRAIN_RATE_LIMIT_AUTH_PER_MINUTE`, `BRAIN_RATE_LIMIT_WRITE_PER_MINUTE` and `BRAIN_RATE_LIMIT_READ_PER_MINUTE`; the earlier `MAX_REQUESTS` and `WINDOW` settings were never read.
+- **Honest missing pages**: unknown API, health and asset addresses return 404 instead of the console page with status 200. The console page is revalidated on every load and has a content security policy; hashed assets are cached for a year.
+- **Releases from a Mac**: the release archive no longer includes macOS metadata files.
+
 ## 2.11.0 — One-click Connectors (2026-12-22)
 
 - **One-click Connectors catalog**: Curated hosted MCP apps connect through provider OAuth registration; workspace OAuth apps are managed in the console, connection health exposes reconnect actions, and bulk enable is limited to safe pending-review tools.

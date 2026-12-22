@@ -42,10 +42,11 @@ from .services import (
     is_due_for_review,
     is_expired,
     knowledge_is_stale,
-    knowledge_revision_count,
+    knowledge_revision_counts,
     overview,
     propose_knowledge_update,
     search_knowledge,
+    stale_knowledge_ids,
 )
 from .unanswered import record_answer
 from .usage import track_batch
@@ -360,7 +361,10 @@ def search_brain_scoped(
 
 
 def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
-    linked = entities_for_items(db, scope, [match.id for match in matches])
+    ids = [match.id for match in matches]
+    linked = entities_for_items(db, scope, ids)
+    revisions = knowledge_revision_counts(db, ids)
+    stale = stale_knowledge_ids(db, matches)
     items = []
     for match in matches:
         source = db.get(Source, match.source_id)
@@ -373,8 +377,8 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
                 source_id=match.source_id,
                 source_title=source.title if source else "",
                 source_excerpt=match.source_excerpt,
-                revision_count=knowledge_revision_count(db, match.id),
-                stale=knowledge_is_stale(db, match),
+                revision_count=revisions.get(match.id, 0),
+                stale=match.id in stale,
                 valid_from=match.valid_from.isoformat() if match.valid_from else None,
                 valid_to=match.valid_to.isoformat() if match.valid_to else None,
                 superseded_by=match.superseded_by,

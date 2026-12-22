@@ -112,7 +112,12 @@ class Settings(BaseSettings):
 
     # Deployment environment: "development", "test", or "production"
     env: str = "development"
+    # Requests per minute for one caller. One address may use four times this,
+    # shared by every caller behind it.
     rate_limit_enabled: bool = True
+    rate_limit_auth_per_minute: int = Field(default=30, ge=1)
+    rate_limit_write_per_minute: int = Field(default=150, ge=1)
+    rate_limit_read_per_minute: int = Field(default=600, ge=1)
     tool_reads_per_minute: int = Field(default=60, ge=1)
     tool_stages_per_hour: int = Field(default=30, ge=1)
     db_rls: bool = False

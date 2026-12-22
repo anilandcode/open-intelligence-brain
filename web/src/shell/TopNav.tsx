@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown, Moon, Plus, Search, Sun } from "lucide-react";
 import type { View } from "../routes";
 import { AccountMenu } from "./AccountMenu";
@@ -79,6 +79,28 @@ export function TopNav({
   const allMoreItems = [...overflowItems, ...moreItems];
   const moreActive = allMoreItems.some((item) => item.id === view);
 
+  const navRef = useRef<HTMLElement>(null);
+  const markerRef = useRef<HTMLSpanElement>(null);
+
+  // One marker slides to the open page, so the eye can follow where it went.
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const marker = markerRef.current;
+    if (!nav || !marker) return;
+    const place = () => {
+      const current = nav.querySelector<HTMLElement>('.ob-nav-link[aria-current="page"], .ob-more-trigger--active');
+      marker.hidden = !current;
+      if (!current) return;
+      const box = current.getBoundingClientRect();
+      marker.style.translate = `${box.left - nav.getBoundingClientRect().left}px 0`;
+      marker.style.width = `${box.width}px`;
+    };
+    place();
+    void document.fonts?.ready.then(place);
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [view, moreActive, medium, proposalCount]);
+
   useEffect(() => {
     if (!moreOpen) return;
     const outside = (event: PointerEvent) => {
@@ -111,7 +133,7 @@ export function TopNav({
           <BrandMark/>
           <span className="ob-brand-name">Open Brain</span>
         </button>
-        <nav className="ob-primary-nav" aria-label="Primary navigation">
+        <nav ref={navRef} className="ob-primary-nav" aria-label="Primary navigation">
           {visiblePrimaryItems.map((item) => {
             const label = item.id === "inbox" && proposalCount > 0 ? `Review ${proposalCount}` : item.future ? `${item.label} Preview` : item.label;
             return (
@@ -154,6 +176,7 @@ export function TopNav({
               </div>
             )}
           </div>
+          <span ref={markerRef} className="ob-nav-marker" aria-hidden="true"/>
         </nav>
         <div className="ob-topnav-actions">
           <button
