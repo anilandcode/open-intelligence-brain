@@ -13,7 +13,26 @@ test.describe("Open Intelligence Brain E2E Suite", () => {
     await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
     await expect(page.getByRole("button", { name: /suggestions to review/i })).toBeVisible();
 
-    await expect(page.getByText(/approved facts? · \d+ sources? · \d+ to review/i)).toBeVisible();
+    await expect(page.getByLabel("Workspace statistics")).toContainText(/\d+ approved facts?\s*\d+ to review\s*\d+ sources?/i);
+  });
+
+  test("the brain on Home stops when paused and never moves under reduced motion", async ({ page }) => {
+    const drawing = () => page.locator(".ob-brain-field").evaluate((canvas) => (canvas as HTMLCanvasElement).toDataURL());
+    const moves = async () => { const first = await drawing(); await page.waitForTimeout(400); return first !== await drawing(); };
+    await expect(page.locator(".ob-brain-field")).toBeVisible();
+    await page.waitForTimeout(1500);
+    expect(await moves()).toBe(true);
+    await page.getByRole("button", { name: "Pause movement" }).click();
+    await page.waitForTimeout(100);
+    expect(await moves()).toBe(false);
+    await page.getByRole("button", { name: "Resume movement" }).click();
+    expect(await moves()).toBe(true);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.reload();
+    await expect(page.locator(".ob-brain-field")).toBeVisible();
+    await expect(page.getByRole("button", { name: /movement/ })).toBeHidden();
+    expect(await moves()).toBe(false);
   });
 
   test("renders Graph with one page heading and switches to its accessible outline", async ({ page }) => {

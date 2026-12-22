@@ -1,6 +1,7 @@
-import { ArrowRight, ArrowUpRight, Brain, FileText, GitBranch, Layers, Menu, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Brain, FileText, GitBranch, Layers, Menu, Moon, ShieldCheck, Sun, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { goTo, openConsole, SHOW_LANDING } from "./routes";
+import { BrandMark } from "./shell/BrandMark";
 
 /**
  * Public architecture page for the marketing site (and any build that ships the SPA).
@@ -71,12 +72,13 @@ const surfaces = [
 function Wordmark() {
   return (
     <a href={SHOW_LANDING ? "#/" : "#/architecture"} className="site-wordmark" aria-label="Open Brain home">
+      <BrandMark />
       <span>Open Brain</span>
     </a>
   );
 }
 
-export default function ArchitecturePage() {
+export default function ArchitecturePage({ theme, onThemeChange }: { theme: "light" | "dark"; onThemeChange: (theme: "light" | "dark") => void }) {
   const [menu, setMenu] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -133,6 +135,14 @@ export default function ArchitecturePage() {
       <header className="site-nav">
         <Wordmark />
         <nav aria-label="Website navigation">{nav}</nav>
+        <button
+          type="button"
+          className="site-theme"
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")}
+        >
+          {theme === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+        </button>
         <button className="site-primary site-nav-cta" onClick={() => openConsole()}>
           Open Brain <ArrowUpRight size={13} />
         </button>
@@ -174,9 +184,6 @@ export default function ArchitecturePage() {
 
       <main id="architecture-main" className="site-docs-main">
         <section className="site-docs-hero site-inner">
-          <p className="site-docs-kicker">
-            <ShieldCheck size={14} aria-hidden="true" /> Architecture
-          </p>
           <h1>How Open Brain keeps knowledge trustworthy.</h1>
           <p>
             A governed knowledge system for people and agents. Sources stay evidence. Proposals stay candidates. Only human

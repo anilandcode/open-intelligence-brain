@@ -4,6 +4,7 @@ import logging
 import os
 import re
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -1627,17 +1628,6 @@ def latest_source_version(db: Session, source_id: str) -> SourceVersion | None:
     )
 
 
-def knowledge_revision_count(db: Session, knowledge_id: str) -> int:
-    return (
-        db.scalar(
-            select(func.count(KnowledgeRevision.id)).where(
-                KnowledgeRevision.knowledge_id == knowledge_id
-            )
-        )
-        or 0
-    )
-
-
 def current_knowledge_filter():
     """Use the same validity window when selecting and verifying research evidence."""
     now = datetime.now(UTC)
@@ -1649,30 +1639,118 @@ def current_knowledge_filter():
     )
 
 
-def knowledge_is_stale(db: Session, item: Knowledge) -> bool:
-    current_revision = db.scalar(
-        select(KnowledgeRevision)
-        .where(KnowledgeRevision.knowledge_id == item.id)
-        .order_by(KnowledgeRevision.revision.desc())
-    )
-    latest = latest_source_version(db, item.source_id)
-    if not (current_revision and latest) or current_revision.source_version_id == latest.id:
-        return False
-    # The source moved on. The fact is only stale if the sentence it rests on
-    # changed: fixing a typo elsewhere in a note must not flag every fact the
-    # note ever produced. A derived fact has no single span, so any new
-    # version still asks for a re-check.
-    if current_revision.source_span_id:
-        evidence = db.get(SourceSpan, current_revision.source_span_id)
-        if evidence is not None:
-            still_present = db.scalar(
-                select(func.count(SourceSpan.id)).where(
-                    SourceSpan.source_version_id == latest.id,
-                    SourceSpan.span_hash == evidence.span_hash,
-                )
+def _chunks(ids: Iterable[str], size: int = 500) -> Iterator[list[str]]:
+    """Bounded IN lists: databases cap the number of bound parameters."""
+    unique = list(dict.fromkeys(ids))
+    for start in range(0, len(unique), size):
+        yield unique[start : start + size]
+
+
+def latest_source_versions(db: Session, source_ids: Iterable[str]) -> dict[str, SourceVersion]:
+    """The newest version of each source, in one query per 500 sources."""
+    found: dict[str, SourceVersion] = {}
+    for ids in _chunks(source_ids):
+        newest = (
+            select(SourceVersion.source_id, func.max(SourceVersion.version).label("version"))
+            .where(SourceVersion.source_id.in_(ids))
+            .group_by(SourceVersion.source_id)
+            .subquery()
+        )
+        rows = db.scalars(
+            select(SourceVersion).join(
+                newest,
+                and_(
+                    SourceVersion.source_id == newest.c.source_id,
+                    SourceVersion.version == newest.c.version,
+                ),
             )
-            return not still_present
-    return True
+        )
+        found.update((row.source_id, row) for row in rows)
+    return found
+
+
+def knowledge_revision_counts(db: Session, knowledge_ids: Iterable[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for ids in _chunks(knowledge_ids):
+        rows = db.execute(
+            select(KnowledgeRevision.knowledge_id, func.count(KnowledgeRevision.id))
+            .where(KnowledgeRevision.knowledge_id.in_(ids))
+            .group_by(KnowledgeRevision.knowledge_id)
+        )
+        counts.update((knowledge_id, count) for knowledge_id, count in rows)
+    return counts
+
+
+def stale_knowledge_ids(db: Session, items: Iterable[Knowledge]) -> set[str]:
+    """Which items rest on a sentence that is gone from the newest source version.
+
+    A newer version alone is not enough: fixing a typo elsewhere in a note must
+    not flag every fact the note ever produced. A derived fact has no single
+    span, so any new version still asks for a re-check.
+    """
+    items = list(items)
+    latest: dict[str, str] = {}
+    for ids in _chunks(item.source_id for item in items):
+        ranked = (
+            select(
+                SourceVersion.id,
+                SourceVersion.source_id,
+                func.row_number()
+                .over(partition_by=SourceVersion.source_id, order_by=SourceVersion.version.desc())
+                .label("position"),
+            )
+            .where(SourceVersion.source_id.in_(ids))
+            .subquery()
+        )
+        rows = db.execute(select(ranked.c.source_id, ranked.c.id).where(ranked.c.position == 1))
+        latest.update((source_id, version_id) for source_id, version_id in rows)
+
+    evidence: dict[str, tuple[str, str | None]] = {}
+    for ids in _chunks(item.id for item in items):
+        ranked = (
+            select(
+                KnowledgeRevision.knowledge_id,
+                KnowledgeRevision.source_version_id,
+                KnowledgeRevision.source_span_id,
+                func.row_number()
+                .over(
+                    partition_by=KnowledgeRevision.knowledge_id,
+                    order_by=KnowledgeRevision.revision.desc(),
+                )
+                .label("position"),
+            )
+            .where(KnowledgeRevision.knowledge_id.in_(ids))
+            .subquery()
+        )
+        rows = db.execute(
+            select(ranked.c.knowledge_id, ranked.c.source_version_id, SourceSpan.span_hash)
+            .outerjoin(SourceSpan, SourceSpan.id == ranked.c.source_span_id)
+            .where(ranked.c.position == 1)
+        )
+        evidence.update((row[0], (row[1], row[2])) for row in rows)
+
+    moved: list[tuple[str, str, str | None]] = []
+    for item in items:
+        newest, current = latest.get(item.source_id), evidence.get(item.id)
+        if newest and current and current[0] != newest:
+            moved.append((item.id, newest, current[1]))
+    present: set[tuple[str, str]] = set()
+    for ids in _chunks(version_id for _, version_id, span_hash in moved if span_hash):
+        rows = db.execute(
+            select(SourceSpan.source_version_id, SourceSpan.span_hash)
+            .where(SourceSpan.source_version_id.in_(ids))
+            .distinct()
+        )
+        present.update((version_id, span_hash) for version_id, span_hash in rows)
+    return {
+        knowledge_id
+        for knowledge_id, version_id, span_hash in moved
+        if not span_hash or (version_id, span_hash) not in present
+    }
+
+
+def knowledge_is_stale(db: Session, item: Knowledge) -> bool:
+    return item.id in stale_knowledge_ids(db, [item])
 
 
 def conflict_map(items: list[Knowledge]) -> dict[str, list[str]]:
@@ -1718,9 +1796,10 @@ def integrity_snapshot(db: Session, scope: ReadScope) -> dict:
         ).all()
     )
     conflicts = conflict_map(items)
+    stale = stale_knowledge_ids(db, items)
     issues = []
     for item in items:
-        if knowledge_is_stale(db, item):
+        if item.id in stale:
             issues.append(
                 {
                     "kind": "stale_source",

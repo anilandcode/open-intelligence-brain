@@ -34,7 +34,7 @@ from .claims import term_overlap
 from .config import get_settings
 from .extraction import statement_terms
 from .models import AuditEvent, Knowledge, Workspace
-from .services import audit, aware_utc, is_due_for_review, is_expired, knowledge_is_stale
+from .services import audit, aware_utc, is_due_for_review, is_expired, stale_knowledge_ids
 from .usage import UsageEvent
 
 DUPLICATE_OVERLAP = 0.6
@@ -112,10 +112,11 @@ def build_gardening(
         GardenItem(i.id, _short(i.statement), f"Expired {_date(i.expires_at)}")
         for i in expired[:limit]
     ]
+    stale = stale_knowledge_ids(db, items)
     report.source_changed = [
         GardenItem(i.id, _short(i.statement), "The sentence it rests on changed in a newer version")
         for i in items
-        if knowledge_is_stale(db, i)
+        if i.id in stale
     ][:limit]
 
     pool = items[-MAX_PAIR_ITEMS:]

@@ -45,8 +45,8 @@
 
 :root[data-surface="console"] .ob-gate-motto {
   margin: auto 0 22px;
-  font-family: var(--ob-font-display);
-  font-size: clamp(48px, 5.2vw, 76px);
+  font-family: var(--ob-font-sans);
+  font-size: clamp(40px, 4.4vw, 64px);
   font-weight: 400;
   letter-spacing: -0.055em;
   line-height: 1.06;
@@ -62,7 +62,7 @@
   gap: 9px;
   margin: 0;
   font-family: var(--ob-font-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-xs);
   letter-spacing: 0.09em;
   text-transform: uppercase;
 }
@@ -372,7 +372,7 @@
   }
 
   :root[data-surface="console"] .ob-gate-caption {
-    font-size: 9px;
+    font-size: var(--ob-text-xs);
   }
 
   :root[data-surface="console"] .ob-gate-door {

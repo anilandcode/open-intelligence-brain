@@ -275,3 +275,16 @@ it cannot send it or write directly to canonical storage.
 Client-specific command registration changes over time. Treat the JSON above as
 the portable contract and follow the current host documentation for where that
 command is registered.
+
+## Browser agents (WebMCP)
+
+While a workspace is open, the console registers five page tools: `search_knowledge`,
+`ask_brain`, `list_pending_reviews`, `capture_source` and `open_view`. They act as the
+signed-in person, through the same API and permissions as the console. There is no tool
+to approve, reject or delete: a captured source only creates proposals for review.
+Signing out removes the tools.
+
+The code is in `web/src/webmcp/`. It uses `window.toolManager` where the browser has it
+and `document.modelContext` in Chrome's origin trial, and does nothing in other browsers.
+During the trial, Chrome visitors only get the tools if the site sends an origin trial
+token for its domain.

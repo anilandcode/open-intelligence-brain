@@ -232,9 +232,9 @@ from .services import (
     integrity_snapshot,
     is_due_for_review,
     is_expired,
-    knowledge_is_stale,
-    knowledge_revision_count,
+    knowledge_revision_counts,
     latest_source_version,
+    latest_source_versions,
     mark_reviewed,
     overview,
     record_review_with_engine,
@@ -245,6 +245,7 @@ from .services import (
     search_knowledge,
     seed_demo,
     set_timeframe,
+    stale_knowledge_ids,
     supersede_knowledge,
     sync_derived_proposals,
     transfer_preview,
@@ -475,7 +476,12 @@ if settings.mcp_hosted:
 _is_prod = settings.env.lower() == "production"
 app.add_middleware(SecurityHeadersMiddleware, is_production=_is_prod)
 if settings.rate_limit_enabled and settings.env.lower() != "test":
-    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(
+        RateLimitMiddleware,
+        auth_limit=settings.rate_limit_auth_per_minute,
+        write_limit=settings.rate_limit_write_per_minute,
+        read_limit=settings.rate_limit_read_per_minute,
+    )
 app.add_middleware(AccessLogMiddleware)
 app.add_middleware(RequestIdMiddleware)
 
@@ -592,7 +598,10 @@ def update_target_for(
 
 
 def source_view(db: Session, source: Source, proposal_count: int = 0) -> SourceRead:
-    version = latest_source_version(db, source.id)
+    return source_read(source, latest_source_version(db, source.id), proposal_count)
+
+
+def source_read(source: Source, version: SourceVersion | None, proposal_count: int) -> SourceRead:
     return SourceRead.model_validate(source).model_copy(
         update={
             "content": version.content if version else source.content,
@@ -604,17 +613,19 @@ def source_view(db: Session, source: Source, proposal_count: int = 0) -> SourceR
 
 
 def knowledge_view(
-    db: Session,
     item: Knowledge,
     source_title: str,
+    *,
+    revision_count: int,
+    stale: bool,
     conflicts: dict[str, list[str]] | None = None,
     entities: list[Entity] | None = None,
 ) -> KnowledgeRead:
     return KnowledgeRead.model_validate(item).model_copy(
         update={
             "source_title": source_title,
-            "revision_count": knowledge_revision_count(db, item.id),
-            "stale": knowledge_is_stale(db, item),
+            "revision_count": revision_count,
+            "stale": stale,
             "conflict_ids": (conflicts or {}).get(item.id, []),
             "entities": [
                 EntityChip(id=entity.id, name=entity.name, kind=entity.kind)
@@ -651,8 +662,17 @@ def knowledge_views(db: Session, scope: ReadScope, items: list[Knowledge]) -> li
     }
     conflicts = conflict_map(items)
     linked = entities_for_items(db, scope, [item.id for item in items])
+    revisions = knowledge_revision_counts(db, [item.id for item in items])
+    stale = stale_knowledge_ids(db, items)
     return [
-        knowledge_view(db, item, titles[item.source_id], conflicts, linked.get(item.id))
+        knowledge_view(
+            item,
+            titles[item.source_id],
+            revision_count=revisions.get(item.id, 0),
+            stale=item.id in stale,
+            conflicts=conflicts,
+            entities=linked.get(item.id),
+        )
         for item in items
         if item.source_id in titles
     ]
@@ -1096,7 +1116,8 @@ def list_sources(scope: ReadScope = Depends(read_scope), db: Session = Depends(g
         .group_by(Source.id)
         .order_by(Source.created_at.desc())
     ).all()
-    return [source_view(db, source, count) for source, count in rows]
+    versions = latest_source_versions(db, [source.id for source, _ in rows])
+    return [source_read(source, versions.get(source.id), count) for source, count in rows]
 
 
 @app.post("/api/v1/connectors/{provider}/ingest", response_model=SourceRead, status_code=201)
@@ -2990,16 +3011,35 @@ def resolve_frontend_dir() -> Path | None:
     return None
 
 
-frontend = resolve_frontend_dir()
-if frontend is not None:
+# The console serves its own scripts and fonts and calls only this origin. Inline
+# style attributes are used for layout values, so styles alone allow them.
+CONSOLE_CSP = "; ".join(
+    (
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob: https:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    )
+)
 
-    @app.get("/{path:path}", include_in_schema=False)
+
+def mount_frontend(target: FastAPI, frontend: Path) -> None:
+    """Serve the built console, and only the built console, from `frontend`."""
+
+    @target.get("/{path:path}", include_in_schema=False)
     def serve_frontend(path: str):
-        # The API has its own router; a path that reached here and still starts
-        # with /api/v1 is an unknown endpoint, not a client route. Returning
+        # Every API has its own router; a path that reached here and still looks
+        # like one is an unknown endpoint, not a client route. Returning
         # index.html for it would answer a typo with 200 HTML and hide the
-        # mistake from every API client that trusts status codes.
-        if path.startswith("api/v1"):
+        # mistake from every client, and every uptime check, that trusts
+        # status codes.
+        if path.split("/", 1)[0] in {"api", "v1", "health"}:
             raise HTTPException(status_code=404, detail="Unknown endpoint")
         # Hosted MCP + OAuth must never fall through to index.html.
         if path.startswith(
@@ -3024,6 +3064,28 @@ if frontend is not None:
             resolved.relative_to(frontend.resolve())
         except (OSError, ValueError):
             raise HTTPException(status_code=404, detail="Not found") from None
-        if path and resolved.is_file():
-            return FileResponse(resolved)
-        return FileResponse(frontend / "index.html")
+        if path and resolved.is_file() and resolved.name != "index.html":
+            # Vite puts a content hash in every asset name, so those never change.
+            hashed = path.startswith("assets/")
+            return FileResponse(
+                resolved,
+                headers={
+                    "Cache-Control": "public, max-age=31536000, immutable"
+                    if hashed
+                    else "public, max-age=3600"
+                },
+            )
+        # A page left open across a release asks for scripts that are gone.
+        # HTML with status 200 would show it as a blank screen.
+        if path.startswith("assets/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        # The page names the current assets, so it is checked on every load.
+        return FileResponse(
+            frontend / "index.html",
+            headers={"Cache-Control": "no-cache", "Content-Security-Policy": CONSOLE_CSP},
+        )
+
+
+_frontend_dir = resolve_frontend_dir()
+if _frontend_dir is not None:
+    mount_frontend(app, _frontend_dir)

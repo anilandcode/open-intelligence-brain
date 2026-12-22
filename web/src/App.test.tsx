@@ -341,7 +341,7 @@ describe("App", () => {
     const navigation = screen.getByRole("navigation", { name: "Settings navigation" });
     await user.click(within(navigation).getByRole("button", { name: "Team Preview" }));
     expect(screen.getByRole("heading", { level: 1, name: "Team" })).toBeInTheDocument();
-    expect(screen.getByText("Settings for team are not connected in this UI phase.")).toBeInTheDocument();
+    expect(await screen.findByText("Settings for team are not connected in this UI phase.")).toBeInTheDocument();
     await user.click(within(navigation).getByRole("button", { name: "Back" }));
     expect(screen.getByRole("heading", { level: 1, name: "Personal Brain" })).toBeInTheDocument();
     expect(fetch).not.toHaveBeenCalled();
@@ -651,7 +651,7 @@ describe("App", () => {
     expect(screen.queryByRole("heading", { name: "Linear" })).toBeNull();
     await user.clear(search);
     await user.click(screen.getByRole("button", { name: "Needs attention" }));
-    expect(await screen.findByRole("heading", { name: "Needs attention" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /^Needs attention \d+$/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Sentry" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Linear" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "All" }));
@@ -1166,7 +1166,7 @@ describe("App", () => {
     window.history.replaceState(null, "", "#/console/connectors");
     render(<App />);
 
-    expect(await screen.findByText("Back up /home/ubuntu/.brain-vault-key — without it saved connections can't be read.")).toBeInTheDocument();
+    expect(await screen.findByText("Back up /home/ubuntu/.brain-vault-key. Without it, saved connections can't be read.")).toBeInTheDocument();
     const googleCard = screen.getByRole("heading", { name: "Google" }).closest("article")!;
     await user.click(within(googleCard).getByRole("button", { name: "Set up once" }));
     await user.type(await screen.findByLabelText("OAuth client ID"), "client-id");

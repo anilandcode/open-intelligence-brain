@@ -44,7 +44,7 @@ export function GardeningPanel({ report }: { report?: Gardening | null }) {
   return (
     <section className="panel-card gardening-panel" aria-labelledby="gardening-heading">
       <div className="card-heading">
-        <div><span className="section-kicker">Keep it current</span><h2 id="gardening-heading"><Sprout size={16} aria-hidden="true" /> Gardening</h2><p className="section-sub">{activeReport.total ? `${activeReport.total} approved ${activeReport.total === 1 ? "item needs" : "items need"} a look. The weekly digest sends this list.` : "Nothing needs attention. Dates, conflicts and unused items are checked weekly."}</p></div>
+        <div><h2 id="gardening-heading"><Sprout size={16} aria-hidden="true" /> Gardening</h2><p className="section-sub">{activeReport.total ? `${activeReport.total} approved ${activeReport.total === 1 ? "item needs" : "items need"} a look. The weekly digest sends this list.` : "Nothing needs attention. Dates, conflicts and unused items are checked weekly."}</p></div>
         <div className="gardening-send"><button className="secondary-button" type="button" onClick={send} disabled={sending}><Send size={14} aria-hidden="true" />{sending ? "Sending…" : "Send digest now"}</button>{status && <small role="status">{status}</small>}</div>
       </div>
       {SECTIONS.filter(({ key }) => activeReport[key].length > 0).map(({ key, label }) => (

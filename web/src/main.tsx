@@ -34,6 +34,16 @@ import "./gate.css";
 import "./console-arc.css";
 import "./design-system/index.css";
 
+// A tab left open across a release asks for files that are gone. Load the new
+// page once; if that fails too, let the error show instead of looping.
+window.addEventListener("vite:preloadError", (event) => {
+  const last = Number(sessionStorage.getItem("brain.reloaded") ?? 0);
+  if (Date.now() - last < 60_000) return;
+  event.preventDefault();
+  sessionStorage.setItem("brain.reloaded", String(Date.now()));
+  window.location.reload();
+});
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
