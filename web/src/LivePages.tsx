@@ -4926,7 +4926,7 @@ export function AgentAccessView({
   );
 }
 
-export function AgentsView({ connections }: { connections: McpConnection[] }) {
+export function AgentsView({ connections }: { connections: McpConnection[] | null }) {
   const compact = useMediaQuery("(max-width: 880px)");
   const clientLabel = (c: McpConnection) => c.client_name || c.user_agent?.split(" ")[0] ||
     (c.source_kind === "oauth" ? "OAuth client" : "Direct bearer");
@@ -4939,7 +4939,11 @@ export function AgentsView({ connections }: { connections: McpConnection[] }) {
         </div>
         <Brain size={21} />
       </div>
-      {connections.length && compact ? (
+      {connections === null ? (
+        <EmptyState icon={<Brain size={26} />} title="Only owners and admins can see MCP clients">
+          You can still connect an agent: add this Brain’s <code>/mcp</code> URL to Antigravity, Cursor or Claude and sign in. Ask an owner or admin to check which clients have connected.
+        </EmptyState>
+      ) : connections.length && compact ? (
         <div className="ob-clients">
           {connections.map(c => <details key={c.id}>
             <summary><strong>{clientLabel(c)}</strong><span>{c.role} · {c.status}</span></summary>

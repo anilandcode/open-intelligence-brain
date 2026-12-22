@@ -22,9 +22,9 @@ import { BrainField } from "./motion/BrainField";
 import { useWebMcp } from "./webmcp/useWebMcp";
 import { api, Draft, Forbidden, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
 
-function loadMcpConnections(client: Pick<typeof api, "mcpConnections">) {
+function loadMcpConnections(client: Pick<typeof api, "mcpConnections">): Promise<McpConnection[] | null> {
   return client.mcpConnections().catch((error: unknown) => {
-    if (error instanceof Forbidden) return [];
+    if (error instanceof Forbidden) return null;
     throw error;
   });
 }
@@ -535,7 +535,7 @@ export default function App() {
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [interviews, setInterviews] = useState<InterviewSession[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [mcpConnections, setMcpConnections] = useState<McpConnection[]>([]);
+  const [mcpConnections, setMcpConnections] = useState<McpConnection[] | null>([]);
   const [loadedClient, setLoadedClient] = useState<typeof api | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
