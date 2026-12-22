@@ -119,6 +119,7 @@
   & #main-content .apps-catalog .tabs { margin: 0; }
   & #main-content .app-catalog-section { gap: var(--ob-space-4); }
   & #main-content .app-catalog-section > .section-heading { min-height: 0; margin: 0; padding: 0; }
+  & #main-content .connector-advanced-content > .panel-card { padding-block: var(--ob-space-5); }
   & #main-content .vault-backup-notice {
     padding: var(--ob-space-3) var(--ob-space-4);
     overflow-wrap: anywhere;
