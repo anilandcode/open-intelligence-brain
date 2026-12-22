@@ -29,9 +29,9 @@ def _add(client, headers, number, approve=True):
         for proposal in client.get("/api/v1/proposals", headers=headers).json():
             assert (
                 client.post(
-                    f"/api/v1/proposals/{proposal['id']}/approve?as_new=true",
+                    f"/api/v1/proposals/{proposal['id']}/approve",
                     headers=headers,
-                    json={},
+                    json={"as_new": True},
                 ).status_code
                 == 200
             )
@@ -99,13 +99,15 @@ def test_bulk_staleness_matches_the_single_item_rule(client, headers):
             assert response.status_code == 201, response.text
     with SessionLocal() as db:
         # A derived fact has no span of its own.
-        derived = db.scalar(select(KnowledgeRevision).order_by(KnowledgeRevision.id))
+        derived = db.scalar(
+            select(KnowledgeRevision).where(KnowledgeRevision.statement == KEPT.format(TOPICS[1]))
+        )
         derived.source_span_id = None
         db.commit()
         items = list(db.scalars(select(Knowledge)))
         expected = {item.id for item in items if _reference_is_stale(db, item)}
         assert stale_knowledge_ids(db, items) == expected
-        assert expected and len(expected) < len(items)
+        assert (len(expected), len(items)) == (3, 6)
 
         source_ids = [item.source_id for item in items]
         newest = latest_source_versions(db, source_ids)

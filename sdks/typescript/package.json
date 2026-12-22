@@ -1,6 +1,6 @@
 {
   "name": "@openbrain/sdk",
-  "version": "2.11.0",
+  "version": "2.12.0",
   "description": "Official TypeScript SDK for Open Intelligence Brain",
   "type": "module",
   "main": "dist/index.js",

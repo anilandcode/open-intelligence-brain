@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.12.0 — Truly Agentic design and WebMCP (2026-12-22)
 
 - **Truly Agentic design**: the console and sign-in use the trulyagentic.io look in light and dark. Home opens with a brain drawn from the workspace's own approved facts and waiting proposals. New visitors get light, or their system setting, instead of always dark; a saved choice is kept.
 - **Every page in both themes**: the architecture page gains light and dark. Forms, tables, the audit list and phone layouts are aligned, no text is smaller than 12px, and a loading page shows plain rows.
