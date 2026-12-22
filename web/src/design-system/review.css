@@ -455,7 +455,7 @@
   gap: var(--ob-space-2);
   color: var(--ob-color-ink);
   font-family: var(--ob-font-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-xs);
   font-weight: var(--ob-weight-medium);
   letter-spacing: 0.08em;
   text-transform: uppercase !important;

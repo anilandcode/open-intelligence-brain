@@ -7,6 +7,8 @@ The console follows trulyagentic.io. The rules that shape every screen:
 - Buttons are pills at least 44px high, with one filled button per section.
 - Prefer ruled lists to boxes for figures and rows.
 - Red (`--ob-color-brand`) marks something held for a person. It is not decoration, apart from the 4px dot that grows in on a filled button's hover. The open page in the navigation is marked in ink.
+- No text is smaller than 12px. Labels are sentence case in the same typeface; the fixed-width face is for code and identifiers.
+- The architecture page follows the same tokens and has its own theme switch.
 - Movement follows a click or explains a state. Reduced motion shows the finished state, and anything that moves by itself has a Pause movement button.
 - The brain on Home is drawn from the workspace: a bright square is an approved fact, a red one is a proposal waiting for review.
 

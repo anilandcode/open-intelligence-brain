@@ -1,7 +1,7 @@
 import { Operations, Proactivity } from "./Operations";
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronRight, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronLeft, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -754,7 +754,7 @@ export default function App() {
   // Console-first builds keep the public site off unless VITE_SHOW_LANDING=true.
   if (route.screen === "landing") return SHOW_LANDING ? <Suspense fallback={null}><LandingPage /></Suspense> : <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
   // Architecture is always public (no credential) so the live site can document the trust model.
-  if (route.screen === "architecture") return <Suspense fallback={null}><ArchitecturePage /></Suspense>;
+  if (route.screen === "architecture") return <Suspense fallback={null}><ArchitecturePage theme={theme} onThemeChange={changeTheme} /></Suspense>;
   if (route.screen === "login" || (route.screen === "console" && tokenRequired)) return <AccessGate refused={tokenRefused} onUnlock={unlock} theme={theme} onThemeChange={changeTheme} />;
   if (route.screen === "console" && needsMembership) return <ClaimGate onClaimed={() => { setNeedsMembership(false); setLoading(true); }} theme={theme} onThemeChange={changeTheme} />;
 
@@ -815,7 +815,7 @@ export default function App() {
           {view === "settings" && (
             <nav className="ob-settings-nav" aria-label="Settings navigation">
               <button type="button" className="ob-settings-back" onClick={() => navigate("overview")}>
-                <ChevronRight size={14} aria-hidden="true"/>Back
+                <ChevronLeft size={14} aria-hidden="true"/>Back
               </button>
               {["General", "Governance", "Team", "Usage", "Advanced", "Account"].map((section) => (
                 <button

@@ -518,7 +518,7 @@
     min-width: 18px;
     min-height: 18px;
     padding: 0 var(--ob-space-1);
-    font-size: 10px;
+    font-size: var(--ob-text-xs);
   }
 
   :root[data-surface="console"] .ob-bottomnav-item--capture {

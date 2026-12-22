@@ -71,35 +71,10 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
 
 export function LoadingState() {
   return (
-    <div className="overview-layout loading-board" role="status" aria-live="polite" aria-label="Loading workspace">
-      <section className="hero-card" aria-hidden="true">
-        <div className="hero-copy">
-          <div className="skeleton skeleton--pill" />
-          <div className="skeleton skeleton--title" />
-          <div className="skeleton skeleton--title skeleton--title-short" />
-          <div className="skeleton skeleton--line" />
-          <div className="skeleton skeleton--line skeleton--line-short" />
-          <div className="skeleton-actions"><div className="skeleton skeleton--button" /><div className="skeleton skeleton--button" /></div>
-        </div>
-        <div className="skeleton skeleton--orbit" />
-      </section>
-      <section className="metric-strip" aria-hidden="true">
-        {[0, 1, 2, 3].map((tile) => (
-          <div className="metric-item" key={tile}>
-            <div className="skeleton skeleton--icon" />
-            <div className="loading-metric-body">
-              <div className="skeleton skeleton--line skeleton--line-tight" />
-              <div className="skeleton skeleton--value" />
-              <div className="skeleton skeleton--line skeleton--line-short" />
-            </div>
-          </div>
-        ))}
-      </section>
-      <section className="panel-card" aria-hidden="true">
-        <div className="loading-panel-head"><div className="skeleton skeleton--line skeleton--line-tight" /><div className="skeleton skeleton--title" /></div>
-        <div className="skeleton skeleton--panel" />
-      </section>
-      <span className="sr-only">Loading your Brain…</span>
+    <div className="ob-loading" role="status" aria-live="polite" aria-label="Loading workspace">
+      {[0, 1, 2, 3, 4].map((row) => (
+        <div className="ob-loading-row" key={row} aria-hidden="true"><i /><i /></div>
+      ))}
     </div>
   );
 }
@@ -1204,7 +1179,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           </div>
         </details>
       </div>
-      <span className={attention ? "attention-icon" : "verified-icon"}>{attention ? <TriangleAlert size={17} /> : <CheckCircle2 size={17} />}</span>
+      {attention && <span className="attention-icon"><TriangleAlert size={17} /></span>}
     </article>
   );
 }
@@ -3768,7 +3743,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
               <label htmlFor="tool-policy-domains">Allowed recipient domains</label>
               <input id="tool-policy-domains" value={policyDomains} onChange={(event) => setPolicyDomains(event.target.value)} placeholder="example.com, partner.org" />
             </div>
-            <label className="form-field">
+            <label className="checkbox-row">
               <input type="checkbox" checked={policyAgentKeysOnly} onChange={(event) => setPolicyAgentKeysOnly(event.target.checked)} />
               Apply to agent keys only
             </label>
