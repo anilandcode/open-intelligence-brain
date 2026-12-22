@@ -1813,6 +1813,63 @@ describe("App", () => {
     expect(await screen.findByText("Recently approved")).toBeInTheDocument();
   });
 
+  it("loads Home when a member is forbidden from viewing MCP connections", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/api/v1/mcp/connections")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          statusText: "Forbidden",
+          json: () => Promise.resolve({ detail: "Only an owner or admin can view MCP connections" }),
+        } as Response);
+      }
+      return original(input, init);
+    });
+    render(<App />);
+
+    expect(await screen.findByText("Recently approved")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Workspace unavailable" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Search or jump to… ⌘K" }));
+    const paletteResults = screen.getByRole("listbox", { name: "Results" });
+    await user.click(within(paletteResults).getByRole("option", { name: /MCP setup/ }));
+    expect(await screen.findByText("Only owners and admins can see MCP clients")).toBeInTheDocument();
+    expect(screen.queryByText("No MCP clients yet")).not.toBeInTheDocument();
+  });
+
+  it("shows the empty MCP client state when an admin has no connected clients", async () => {
+    const user = userEvent.setup();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith("/api/v1/mcp/connections") ? mockJson([]) : original(input, init),
+    );
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Recent activity" });
+    await user.click(screen.getByRole("button", { name: "Search or jump to… ⌘K" }));
+    const paletteResults = screen.getByRole("listbox", { name: "Results" });
+    await user.click(within(paletteResults).getByRole("option", { name: /MCP setup/ }));
+    expect(await screen.findByText("No MCP clients yet")).toBeInTheDocument();
+    expect(screen.queryByText("Only owners and admins can see MCP clients")).not.toBeInTheDocument();
+  });
+
+  it("still reports a non-403 MCP connection failure while loading Home", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/api/v1/mcp/connections")) {
+        return Promise.reject(new Error("MCP connection request failed"));
+      }
+      return original(input, init);
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Workspace unavailable" })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("MCP connection request failed");
+  });
+
   it("keeps public home accessible when a token is already present", () => {
     window.history.replaceState(null,"","#/");render(<App/>);
     expect(screen.getByRole("heading", {name:/A shared brain for/})).toBeInTheDocument();

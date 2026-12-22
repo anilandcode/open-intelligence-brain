@@ -20,7 +20,14 @@ import { useMediaQuery } from "./shell/useMediaQuery";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
 import { BrainField } from "./motion/BrainField";
 import { useWebMcp } from "./webmcp/useWebMcp";
-import { api, Draft, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+import { api, Draft, Forbidden, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+
+function loadMcpConnections(client: Pick<typeof api, "mcpConnections">): Promise<McpConnection[] | null> {
+  return client.mcpConnections().catch((error: unknown) => {
+    if (error instanceof Forbidden) return null;
+    throw error;
+  });
+}
 
 // Screens most visits never open load when they are first needed.
 const ArchitecturePage = lazy(() => import("./ArchitecturePage"));
@@ -528,7 +535,7 @@ export default function App() {
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [interviews, setInterviews] = useState<InterviewSession[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [mcpConnections, setMcpConnections] = useState<McpConnection[]>([]);
+  const [mcpConnections, setMcpConnections] = useState<McpConnection[] | null>([]);
   const [loadedClient, setLoadedClient] = useState<typeof api | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -580,7 +587,7 @@ export default function App() {
     try {
       setError("");
       const [overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData] = await Promise.all([
-        client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections(),
+        client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), loadMcpConnections(client),
       ]);
       setOverview(overviewData);
       setSources(sourceData);
@@ -660,7 +667,7 @@ export default function App() {
     if ((tokenRequired && route.screen !== "demo") || !["console", "demo"].includes(route.screen)) return;
     let active = true;
     const loadWorkspace = () => {
-      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), client.mcpConnections()])
+      Promise.all([client.overview(), client.sources(), client.proposals(), client.knowledge("", { limit: 500 }), client.integrity(), client.interviews(), client.drafts(), loadMcpConnections(client)])
         .then(([overviewData, sourceData, proposalData, knowledgeData, integrityData, interviewData, draftData, mcpConnectionData]) => {
           if (!active) return;
           setOverview(overviewData);
