@@ -45,7 +45,22 @@
     gap: 10px;
     flex-wrap: wrap;
   }
+  & .app-catalog-card-heading-copy { flex: 1; min-width: 0; }
   & .app-catalog-card-heading h4 { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
+  & .app-logo {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    display: grid;
+    place-items: center;
+    padding: 6px;
+    border: 1px solid var(--ob-color-line);
+    border-radius: 10px;
+    background: var(--ob-color-app-logo-background);
+    color: var(--ob-color-muted);
+  }
+  & .app-logo img { display: block; width: 26px; height: 26px; object-fit: contain; }
+  & .app-logo-monogram { color: var(--ob-color-muted); font-size: 16px; font-weight: 600; line-height: 1; }
   & .app-catalog-card > p { margin: 0; }
   & .app-catalog-card-actions { justify-content: flex-start; }
   & .app-category { color: var(--ob-color-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }

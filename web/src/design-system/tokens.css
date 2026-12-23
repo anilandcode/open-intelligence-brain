@@ -2,6 +2,7 @@
   color-scheme: light;
   --ob-color-canvas: #fafaf9;
   --ob-color-surface: #ffffff;
+  --ob-color-app-logo-background: #ffffff;
   --ob-color-surface-sunken: #f3f3f1;
   --ob-color-ink: #111111;
   --ob-color-text: #2b2b29;
@@ -139,6 +140,7 @@
   color-scheme: dark;
   --ob-color-canvas: #111111;
   --ob-color-surface: #151514;
+  --ob-color-app-logo-background: #ffffff;
   --ob-color-surface-sunken: #1d1d1c;
   --ob-color-ink: #fafaf9;
   --ob-color-text: #dcdcd7;
