@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The account menu shows your Google name, email and profile picture.
+
 ## 2.12.1 — Member console fix (2026-12-23)
 
 - Members who aren't admins can load the console again; MCP setup tells them the client list is admin-only.

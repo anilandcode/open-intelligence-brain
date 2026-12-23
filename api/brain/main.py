@@ -103,6 +103,7 @@ from .migrate import (
     add_sync_job_columns,
     add_temporal_knowledge_and_conflict_columns,
     add_tool_call_rate_index,
+    add_user_picture_url_column,
     add_vault_envelope_columns,
     add_workspace_columns,
     apply_workspace_rls,
@@ -332,6 +333,11 @@ async def lifespan(app: FastAPI):
     attributed = add_audit_actor_columns()
     if attributed:
         logging.getLogger(__name__).info("Added audit actor columns: %s", ", ".join(attributed))
+    user_picture_columns = add_user_picture_url_column()
+    if user_picture_columns:
+        logging.getLogger(__name__).info(
+            "Added user profile columns: %s", ", ".join(user_picture_columns)
+        )
     # Adds vector embedding columns to knowledge for hybrid retrieval. Nullable
     # and additive, so existing rows are untouched (re-embedded on next rebuild).
     embedded = add_knowledge_embedding()

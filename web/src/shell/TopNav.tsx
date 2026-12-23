@@ -4,6 +4,7 @@ import type { View } from "../routes";
 import { AccountMenu } from "./AccountMenu";
 import { BrandMark } from "./BrandMark";
 import type { NavItem } from "./navigation";
+import type { AuthUser } from "../api";
 
 type TopNavProps = {
   primaryItems: NavItem[];
@@ -12,6 +13,7 @@ type TopNavProps = {
   proposalCount: number;
   medium: boolean;
   demo: boolean;
+  user?: AuthUser | null;
   status: string;
   engineStatus: string;
   theme: "light" | "dark";
@@ -22,6 +24,7 @@ type TopNavProps = {
   onCapture: () => void;
   onChangeAccessToken: () => void;
   onBackup: () => void;
+  onSignOut?: () => void;
 };
 
 function NavButton({ item, active, proposalCount, onNavigate }: {
@@ -55,6 +58,7 @@ export function TopNav({
   proposalCount,
   medium,
   demo,
+  user,
   status,
   engineStatus,
   theme,
@@ -65,6 +69,7 @@ export function TopNav({
   onCapture,
   onChangeAccessToken,
   onBackup,
+  onSignOut,
 }: TopNavProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreWrapRef = useRef<HTMLDivElement>(null);
@@ -202,10 +207,12 @@ export function TopNav({
           </button>
           <AccountMenu
             demo={demo}
+            user={user}
             status={status}
             engineStatus={engineStatus}
             onChangeAccessToken={onChangeAccessToken}
             onBackup={onBackup}
+            onSignOut={onSignOut}
           />
         </div>
       </div>

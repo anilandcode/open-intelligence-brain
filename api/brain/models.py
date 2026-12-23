@@ -126,6 +126,7 @@ class User(Base):
     provider_subject: Mapped[str] = mapped_column(String(120), index=True)
     email: Mapped[str] = mapped_column(String(240), default="")
     display_name: Mapped[str] = mapped_column(String(120), default="")
+    picture_url: Mapped[str] = mapped_column(String(512), default="")
     # Deactivating a person must revoke access immediately and without hunting
     # through memberships, so the flag is consulted on every membership read.
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

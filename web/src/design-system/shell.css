@@ -214,6 +214,19 @@
   color: var(--ob-color-accent);
 }
 
+:root[data-surface="console"] .ob-avatar-disc img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+:root[data-surface="console"] .ob-avatar-initials {
+  font-size: var(--ob-text-sm);
+  font-weight: var(--ob-weight-medium);
+  line-height: 1;
+}
+
 :root[data-surface="console"] .ob-popover,
 :root[data-surface="console"] .ob-account-popover {
   position: absolute;
@@ -265,6 +278,7 @@
   padding: var(--ob-space-4);
 }
 
+:root[data-surface="console"] .ob-account-identity,
 :root[data-surface="console"] .ob-account-workspace,
 :root[data-surface="console"] .ob-account-status {
   display: grid;
@@ -273,12 +287,14 @@
   color: var(--ob-color-ink);
 }
 
+:root[data-surface="console"] .ob-account-identity strong,
 :root[data-surface="console"] .ob-account-workspace strong,
 :root[data-surface="console"] .ob-account-status strong {
   font-size: var(--ob-text-md);
   font-weight: var(--ob-weight-medium);
 }
 
+:root[data-surface="console"] .ob-account-identity span,
 :root[data-surface="console"] .ob-account-workspace span,
 :root[data-surface="console"] .ob-account-status span,
 :root[data-surface="console"] .ob-account-status small {

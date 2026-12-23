@@ -76,6 +76,34 @@ function mockJson(value: unknown) {
   return Promise.resolve({ ok: true, json: () => Promise.resolve(value) } as Response);
 }
 
+function mockSignedInSession(logoutResponse: () => Promise<Response>) {
+  clearToken();
+  window.sessionStorage.setItem(SESSION_KEY, "test-session");
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/v1/auth/me")) {
+      return mockJson({
+        user: {
+          id: "usr_ada",
+          provider: "google",
+          email: "ada@example.com",
+          display_name: "Ada Lovelace",
+          picture_url: "",
+        },
+        memberships: [{
+          workspace_id: "ws_1",
+          workspace_slug: "research-team",
+          workspace_name: "Research team",
+          role: "member",
+        }],
+      });
+    }
+    if (url.endsWith("/api/v1/auth/logout")) return logoutResponse();
+    return originalFetch(input, init);
+  });
+}
+
 const plugins = [
   {
     id: "google-drive", name: "Google Drive", version: "1.0.0", description: "Drive files.", auth_type: "token", enabled: false, can_ingest: true,
@@ -298,6 +326,154 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Your Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
     expect(screen.getByRole("heading", { name: knowledge.statement })).toBeInTheDocument();
+  });
+
+  it("shows the authenticated profile returned by /auth/me", async () => {
+    clearToken();
+    window.sessionStorage.setItem(SESSION_KEY, "test-session");
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const profile = {
+      id: "usr_ada",
+      provider: "google",
+      email: "ada@example.com",
+      display_name: "Ada Lovelace",
+      picture_url: "https://lh3.googleusercontent.com/a/ada",
+    };
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (String(input).endsWith("/api/v1/auth/me")) {
+        return mockJson({
+          user: profile,
+          memberships: [{
+            workspace_id: "ws_1",
+            workspace_slug: "research-team",
+            workspace_name: "Research team",
+            role: "member",
+          }],
+        });
+      }
+      return originalFetch(input, init);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "Account: Ada Lovelace" }))
+      .toBeInTheDocument();
+    const picture = document.querySelector(".ob-avatar-disc img")!;
+    expect(picture).toHaveAttribute("src", profile.picture_url);
+    expect(picture).toHaveAttribute("referrerpolicy", "no-referrer");
+  });
+
+  it("clears the authenticated profile on sign-out", async () => {
+    mockSignedInSession(() => Promise.resolve({ ok: true, status: 204 } as Response));
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Account: Ada Lovelace" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Account: Ada Lovelace" })).toBeNull();
+    });
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/auth/logout"),
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("clears the authenticated profile when the session is already unauthorized", async () => {
+    mockSignedInSession(() => Promise.resolve({ ok: false, status: 401 } as Response));
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Account: Ada Lovelace" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Account: Ada Lovelace" })).toBeNull();
+    });
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  it("keeps the session when sign-out is rate limited", async () => {
+    mockSignedInSession(() => Promise.resolve({ ok: false, status: 429 } as Response));
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Account: Ada Lovelace" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Sign-out didn't finish. Try again in a minute.",
+    );
+    expect(screen.getByRole("button", { name: "Account: Ada Lovelace" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBe("test-session");
+  });
+
+  it("keeps the session when the sign-out request fails on the network", async () => {
+    mockSignedInSession(() => Promise.reject(new TypeError("network failure")));
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Account: Ada Lovelace" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Sign-out didn't finish. Try again in a minute.",
+    );
+    expect(screen.getByRole("button", { name: "Account: Ada Lovelace" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBe("test-session");
+  });
+
+  it("clears the authenticated profile after an Unauthorized response", async () => {
+    clearToken();
+    window.sessionStorage.setItem(SESSION_KEY, "test-session");
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    let rejectOverview!: (response: Response) => void;
+    const overviewResponse = new Promise<Response>((resolve) => {
+      rejectOverview = resolve;
+    });
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return mockJson({
+          user: {
+            id: "usr_ada",
+            provider: "google",
+            email: "ada@example.com",
+            display_name: "Ada Lovelace",
+            picture_url: "",
+          },
+          memberships: [{
+            workspace_id: "ws_1",
+            workspace_slug: "research-team",
+            workspace_name: "Research team",
+            role: "member",
+          }],
+        });
+      }
+      if (url.endsWith("/api/v1/overview")) return overviewResponse;
+      return originalFetch(input, init);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "Account: Ada Lovelace" }))
+      .toBeInTheDocument();
+    rejectOverview({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: () => Promise.resolve({ detail: "Sign-in required" }),
+    } as Response);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Account: Ada Lovelace" })).toBeNull();
+    });
   });
 
   it("renders Graph with its own heading and full-bleed canvas layout", async () => {

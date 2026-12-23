@@ -30,6 +30,7 @@ from brain.identity import (
     IdentityProvider,
     LocalIdentityProvider,
     VerifiedIdentity,
+    _safe_picture_url,
     add_member,
     find_user,
     get_identity_provider,
@@ -133,6 +134,29 @@ class TestProviderBoundary:
 
         assert isinstance(FakeProvider(), IdentityProvider)
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http://lh3.googleusercontent.com/a/profile",
+            "javascript:alert(1)",
+            "https://example.com/profile",
+            "https://evil-googleusercontent.com/profile",
+            "https://lh3.googleusercontent.com/" + "a" * 512,
+            None,
+        ],
+    )
+    def test_rejects_unsafe_picture_urls(self, value):
+        assert _safe_picture_url(value) == ""
+
+    def test_accepts_google_https_picture_url(self):
+        url = "https://lh3.googleusercontent.com/a/profile"
+        assert _safe_picture_url(url) == url
+
+    def test_local_provider_reads_picture_url_claim(self):
+        url = "https://lh3.googleusercontent.com/a/profile"
+        provider = LocalIdentityProvider({"dev-alice": {"subject": "alice", "picture_url": url}})
+        assert provider.verify("dev-alice").picture_url == url
+
 
 class TestUnverifiedIdentityNeverReachesTheDatabase:
     def test_failed_verify_writes_nothing(self):
@@ -183,11 +207,21 @@ class TestUpsertUser:
 
     def test_updates_profile_without_erasing_what_we_knew(self):
         with SessionLocal() as db, db.begin():
-            upsert_user(db, _identity("alice", email="a@x.test", display_name="Alice"))
+            picture_url = "https://lh3.googleusercontent.com/a/profile"
+            upsert_user(
+                db,
+                _identity(
+                    "alice",
+                    email="a@x.test",
+                    display_name="Alice",
+                    picture_url=picture_url,
+                ),
+            )
             upsert_user(db, _identity("alice"))  # provider says nothing
             user = find_user(db, "local", "alice")
             assert user.email == "a@x.test"
             assert user.display_name == "Alice"
+            assert user.picture_url == picture_url
 
     def test_same_subject_in_two_providers_is_two_people(self):
         with SessionLocal() as db, db.begin():

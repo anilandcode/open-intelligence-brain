@@ -40,7 +40,14 @@ def _claims() -> str:
     import json
 
     return json.dumps(
-        {"dev-alice": {"subject": "alice", "email": "a@x.test", "display_name": "Alice"}}
+        {
+            "dev-alice": {
+                "subject": "alice",
+                "email": "a@x.test",
+                "display_name": "Alice",
+                "picture_url": "https://lh3.googleusercontent.com/a/alice",
+            }
+        }
     )
 
 
@@ -67,6 +74,11 @@ def signed_in(auth_client):
 
 
 class TestSessionSecretIsNeverStored:
+    def test_login_includes_the_profile_picture(self, auth_client):
+        response = auth_client.post("/api/v1/auth/login", json={"credential": DEV_CRED})
+        assert response.status_code == 200
+        assert response.json()["user"]["picture_url"] == "https://lh3.googleusercontent.com/a/alice"
+
     def test_login_returns_a_raw_secret_once(self, signed_in):
         _client, raw, _user_id = signed_in
         assert raw.startswith("bss_")
@@ -310,6 +322,7 @@ class TestMe:
         body = client.get("/api/v1/auth/me", headers={"X-Brain-Session": raw}).json()
         assert body["user"]["id"] == user_id
         assert body["user"]["provider"] == "local"
+        assert body["user"]["picture_url"] == "https://lh3.googleusercontent.com/a/alice"
         assert body["memberships"][0]["role"] == "admin"
 
     def test_me_works_before_any_membership(self, signed_in):
