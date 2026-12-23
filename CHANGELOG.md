@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.1 — Member console fix (2026-12-23)
+
+- Members who aren't admins can load the console again; MCP setup tells them the client list is admin-only.
+
 ## 2.12.0 — Truly Agentic design and WebMCP (2026-12-22)
 
 - **Truly Agentic design**: the console and sign-in use the trulyagentic.io look in light and dark. Home opens with a brain drawn from the workspace's own approved facts and waiting proposals. New visitors get light, or their system setting, instead of always dark; a saved choice is kept.
@@ -9,7 +13,6 @@
 - **Rate limits per caller**: limits now key on the whole credential, so agents whose keys share the `brn_live_` prefix no longer share one allowance, and invented credentials meet a limit per address. Settings are `BRAIN_RATE_LIMIT_AUTH_PER_MINUTE`, `BRAIN_RATE_LIMIT_WRITE_PER_MINUTE` and `BRAIN_RATE_LIMIT_READ_PER_MINUTE`; the earlier `MAX_REQUESTS` and `WINDOW` settings were never read.
 - **Honest missing pages**: unknown API, health and asset addresses return 404 instead of the console page with status 200. The console page is revalidated on every load and has a content security policy; hashed assets are cached for a year.
 - **Releases from a Mac**: the release archive no longer includes macOS metadata files.
-- Members who aren't admins can load the console again; MCP setup tells them the client list is admin-only.
 
 ## 2.11.0 — One-click Connectors (2026-12-22)
 
