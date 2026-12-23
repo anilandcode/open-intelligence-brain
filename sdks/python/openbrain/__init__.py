@@ -3,5 +3,5 @@
 from .cli import main as cli_main
 from .client import Brain, BrainClient, BrainError
 
-__version__ = "2.13.0"
+__version__ = "2.13.1"
 __all__ = ["Brain", "BrainClient", "BrainError", "cli_main"]

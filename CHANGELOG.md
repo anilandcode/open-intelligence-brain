@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.13.1 — Official app logos on Connectors (2026-12-23)
+
+- Connectors cards show each app's official logo, bundled with the console; custom MCP servers show a monogram.
+
 ## 2.13.0 — Google profile in the account menu (2026-12-23)
 
 - The account menu shows your Google picture, name and email, with initials as a fallback.
