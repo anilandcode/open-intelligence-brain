@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.13.0 — Google profile in the account menu (2026-12-23)
 
-- The account menu shows your Google name, email and profile picture.
+- The account menu shows your Google picture, name and email, with initials as a fallback.
+- Sign out keeps you signed in if the server can't end the session.
+- The `users.picture_url` column is added at startup for validated provider profile pictures.
 
 ## 2.12.1 — Member console fix (2026-12-23)
 

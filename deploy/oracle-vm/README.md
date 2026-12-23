@@ -108,11 +108,11 @@ inside `/home/ubuntu/backups`. Create its directory once with
 deploy helper's pre-deploy dump is separate and stored in
 `/home/ubuntu/backups`.
 
-The reviewed release manifest currently pins v2.12.1 to the release snapshot with
+The reviewed release manifest currently pins v2.13.0 to the release snapshot with
 139 paths. Validate it locally without SSH:
 
 ```bash
-bash deploy/oracle-vm/release.sh v2.12.1 --dry-run
+bash deploy/oracle-vm/release.sh v2.13.0 --dry-run
 ```
 
 Before approving a live deploy, rehearse the upgrade and prior-release restart
