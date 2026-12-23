@@ -59,7 +59,7 @@
     background: var(--ob-color-app-logo-background);
     color: var(--ob-color-muted);
   }
-  & .app-logo img { width: 100%; height: 100%; object-fit: contain; }
+  & .app-logo img { display: block; width: 26px; height: 26px; object-fit: contain; }
   & .app-logo-monogram { color: var(--ob-color-muted); font-size: 16px; font-weight: 600; line-height: 1; }
   & .app-catalog-card > p { margin: 0; }
   & .app-catalog-card-actions { justify-content: flex-start; }
