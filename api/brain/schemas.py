@@ -340,6 +340,25 @@ class KnowledgeRead(BaseModel):
         return value
 
 
+class CheckupItemRead(BaseModel):
+    knowledge: KnowledgeRead
+    # "cut_off", "formatting" or "short"; empty when the wording looks sound.
+    problems: list[str] = Field(default_factory=list)
+    # The full sentence from the source, for the reviewer to edit.
+    suggestion: str | None = None
+
+
+class CheckupRead(BaseModel):
+    remaining: int
+    kept: int
+    retired: int
+    items: list[CheckupItemRead] = Field(default_factory=list)
+
+
+class RetireRequest(BaseModel):
+    reason: str = Field(default="", max_length=1_000)
+
+
 class EntityRead(BaseModel):
     id: str
     name: str

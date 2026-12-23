@@ -1,0 +1,47 @@
+{
+  "name": "studio",
+  "version": 1,
+  "description": "Held-out check for the answer rules: a fictional studio whose notes mix its own decisions with job adverts, product ideas and links. Not used to tune thresholds. Near-miss questions share common words such as 'agent' with many facts.",
+  "documents": [
+    {
+      "title": "Studio positioning",
+      "kind": "decision",
+      "sensitivity": "internal",
+      "facts": {
+        "studio.sells": "Northwind Studio sells fixed-price automation projects to logistics companies.",
+        "studio.region": "Northwind Studio works only with clients based in Portugal and Spain.",
+        "studio.deposit": "Every project starts with a forty percent deposit before any design work.",
+        "studio.site": "We decided to host the public website at northwind.example/studio instead of a page builder.",
+        "studio.retainer": "Support retainers renew every quarter unless the client cancels in writing."
+      }
+    },
+    {
+      "title": "Ideas and job adverts",
+      "kind": "research",
+      "sensitivity": "internal",
+      "facts": {
+        "idea.debugger": "The agent debugger idea traces why an agent made a specific choice.",
+        "idea.sdr": "An agent for sales outreach could serve one narrow niche at a time.",
+        "advert.role": "The advert for a solutions engineer asks for agents, retrieval and evaluation experience.",
+        "idea.scanner": "A website scanner agent should list three specific issues for each lead."
+      }
+    }
+  ],
+  "questions": [
+    {"question": "What does Northwind Studio sell?", "kind": "keyword", "expect": ["studio.sells"]},
+    {"question": "Which countries are Northwind clients based in?", "kind": "keyword", "expect": ["studio.region"]},
+    {"question": "How much deposit does a project start with?", "kind": "keyword", "expect": ["studio.deposit"]},
+    {"question": "Where do we host the public website?", "kind": "keyword", "expect": ["studio.site"]},
+    {"question": "When do support retainers renew?", "kind": "keyword", "expect": ["studio.retainer"]},
+    {"question": "What does the agent debugger trace?", "kind": "keyword", "expect": ["idea.debugger"]},
+    {"question": "What experience does the solutions engineer advert ask for?", "kind": "keyword", "expect": ["advert.role"]},
+    {"question": "How many issues should the website scanner list?", "kind": "keyword", "expect": ["idea.scanner"]},
+    {"question": "What does Truly Agentic sell and who is it for?", "kind": "near_miss", "abstain": true},
+    {"question": "What did we decide about the invoice checking product?", "kind": "near_miss", "abstain": true},
+    {"question": "Which agent handles payroll for the studio?", "kind": "near_miss", "abstain": true},
+    {"question": "Who approves the website budget?", "kind": "near_miss", "abstain": true},
+    {"question": "What is the notice period for an engineer?", "kind": "near_miss", "abstain": true},
+    {"question": "What is the capital of Mongolia?", "kind": "unrelated", "abstain": true},
+    {"question": "How do I repair a bicycle puncture?", "kind": "unrelated", "abstain": true}
+  ]
+}

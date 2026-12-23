@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.13.0 — Truthful answers and a fact check
+
+- **Whole sentences**: notes are no longer cut inside links, web addresses, file names, version numbers or abbreviations. Suggested wording drops list, bold and link marks; the source text and its quoted evidence stay exact.
+- **Careful labels**: a sentence is filed as a decision or a lesson only when it says so. A single matching word is no longer enough; without a clear phrase it is a fact.
+- **Says when it does not know**: answers need the approved facts to cover at least half of a question, weighted by how rare each word is in the workspace, and words such as "for" no longer count. On the fictional question set, wrong answers to questions it should decline fall from 26 of 50 to 10. Without a chat model an answer lists its quoted facts instead of running them together. The cost: without a model or embeddings, fewer reworded questions are answered (2 of 34, was 10) and one of 70 direct questions is now missed.
+- **Fact check**: a new page shows approved facts nobody has confirmed one by one, cut-off ones first, each beside its source. Keep, fix or retire each, by button or keyboard. Approving or correcting a fact on its own counts as checking it; bulk and automatic approval do not.
+- **Retire and restore**: `POST /api/v1/knowledge/{id}/retire` and `/restore` take a fact out of search, answers and agent context and put it back. The fact, its history and its evidence are kept, and both steps are audited. They need `reviews:write`, and no MCP tool can do either. `GET /api/v1/knowledge/checkup` and `/retired` list what needs checking and what was retired.
+- **Backups**: a retired fact stays retired through export and restore. No database changes.
+
 ## 2.12.0 — Truly Agentic design and WebMCP (2026-12-22)
 
 - **Truly Agentic design**: the console and sign-in use the trulyagentic.io look in light and dark. Home opens with a brain drawn from the workspace's own approved facts and waiting proposals. New visitors get light, or their system setting, instead of always dark; a saved choice is kept.

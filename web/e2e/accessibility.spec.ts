@@ -20,6 +20,7 @@ const otherDemoViews = [
   "connectors",
   "connections",
   "people",
+  "checkup",
   "working-memory",
   "api-keys",
   "workspaces",

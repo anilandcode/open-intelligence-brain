@@ -1,7 +1,7 @@
 import { Operations, Proactivity } from "./Operations";
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronLeft, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronLeft, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, ListChecks, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -10,6 +10,7 @@ import { Button } from "@/components/arc/button/button";
 import { Input } from "@/components/arc/input/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/arc/tabs/tabs";
 import vellum from "./assets/optimism/vellum.webp";
+import { CheckupView } from "./Checkup";
 import { PeopleView } from "./People";
 import { WorkingMemoryView } from "./WorkingMemory";
 import { BrandMark } from "./shell/BrandMark";
@@ -46,6 +47,7 @@ const primaryNav: NavItem[] = [
 ];
 const moreNav: NavItem[] = [
   { id: "import", label: "Import", icon: Plus },
+  { id: "checkup", label: "Fact check", icon: ListChecks },
   { id: "people", label: "People & projects", icon: Users },
   { id: "working-memory", label: "Working Memory", icon: Layers3 },
   { id: "studio", label: "Studio", icon: Mic2 },
@@ -78,6 +80,10 @@ const titleMap: Record<View, { title: string; description: string }> = {
   inbox: {
     title: "Review",
     description: "Inspect every proposal beside its original evidence before it becomes part of the Brain.",
+  },
+  checkup: {
+    title: "Fact check",
+    description: "Read approved facts one at a time beside their source, then keep, fix or retire each one.",
   },
   people: {
     title: "People & projects",
@@ -813,7 +819,7 @@ export default function App() {
           {!["overview", "graph"].includes(view) && (
             <header className="ob-page-heading">
               <div><h1>{view === "settings" ? settingsSection : current.title}</h1><p>{current.description}</p></div>
-              {view === "brain" && <button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button>}
+              {view === "brain" && <div className="ob-page-actions"><button className="secondary-button btn--pill" onClick={() => navigate("checkup")}><ListChecks size={17} /> Check facts</button><button className="secondary-button btn--pill" onClick={() => navigate("ask")}><MessageSquareText size={17} /> Ask the Brain</button></div>}
               {view === "sources" && <button className="primary-button btn--pill" onClick={capture}><Plus size={17} /> Add source</button>}
               {view === "audit" && route.screen !== "demo" && <button className="secondary-button btn--pill" onClick={() => setShowBackup(true)}><Download size={17} /> Export / Restore data</button>}
             </header>
@@ -856,6 +862,7 @@ export default function App() {
               {view === "audit" && overview && <AuditView overview={overview} integrity={integrity} />}
               {view === "agents" && <AgentsView connections={mcpConnections} />}
               {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} onOpenSource={id => navigate("sources", id)} />}
+              {view === "checkup" && <CheckupView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
               {(view === "connectors" || view === "connections") && <ConnectorsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
