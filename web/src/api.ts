@@ -480,6 +480,7 @@ export type AuthUser = {
   provider: string;
   email: string;
   display_name: string;
+  picture_url?: string;
 };
 
 export const KNOWN_SCOPES = [

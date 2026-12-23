@@ -20,7 +20,7 @@ import { useMediaQuery } from "./shell/useMediaQuery";
 import { goTo, openSiteHome, readRoute, SHOW_LANDING, type View } from "./routes";
 import { BrainField } from "./motion/BrainField";
 import { useWebMcp } from "./webmcp/useWebMcp";
-import { api, Draft, Forbidden, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
+import { api, type AuthUser, Draft, Forbidden, Integrity, InterviewSession, Knowledge, McpConnection, Overview, Proposal, Source, clearToken, getSession, hasToken, setToken, Unauthorized } from "./api";
 
 function loadMcpConnections(client: Pick<typeof api, "mcpConnections">): Promise<McpConnection[] | null> {
   return client.mcpConnections().catch((error: unknown) => {
@@ -533,6 +533,7 @@ export default function App() {
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [knowledge, setKnowledge] = useState<Knowledge[]>([]);
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [interviews, setInterviews] = useState<InterviewSession[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [mcpConnections, setMcpConnections] = useState<McpConnection[] | null>([]);
@@ -609,6 +610,7 @@ export default function App() {
   // of the Brain and belongs in the error banner.
   function recordRequestError(requestError: unknown) {
     if (requestError instanceof Unauthorized) {
+      setCurrentUser(null);
       clearToken();
       setTokenRefused(true);
       setTokenRequired(true);
@@ -619,6 +621,7 @@ export default function App() {
   }
 
   function unlock() {
+    setCurrentUser(null);
     setTokenRefused(false);
     setLoading(true);
     setTokenRequired(false);
@@ -696,6 +699,7 @@ export default function App() {
       client.me()
         .then((me) => {
           if (!active) return;
+          setCurrentUser(me.user);
           if (me.memberships.length === 0) {
             setNeedsMembership(true);
             setLoading(false);
@@ -787,6 +791,15 @@ export default function App() {
           onCapture={capture}
           onChangeAccessToken={() => goTo("login")}
           onBackup={() => setShowBackup(true)}
+          user={route.screen === "demo" ? null : currentUser}
+          onSignOut={async () => {
+            await api.logout();
+            setCurrentUser(null);
+            setNeedsMembership(false);
+            setTokenRefused(false);
+            setTokenRequired(true);
+            goTo("login");
+          }}
         />
       ) : (
         <TopNav
@@ -806,6 +819,15 @@ export default function App() {
           onCapture={capture}
           onChangeAccessToken={() => goTo("login")}
           onBackup={() => setShowBackup(true)}
+          user={route.screen === "demo" ? null : currentUser}
+          onSignOut={async () => {
+            await api.logout();
+            setCurrentUser(null);
+            setNeedsMembership(false);
+            setTokenRefused(false);
+            setTokenRequired(true);
+            goTo("login");
+          }}
         />
       )}
       <div className="ob-main-column" inert={compact && mobileMoreOpen}>

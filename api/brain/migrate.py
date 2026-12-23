@@ -589,6 +589,20 @@ def add_audit_actor_columns() -> list[str]:
     return added
 
 
+def add_user_picture_url_column() -> list[str]:
+    """Add the optional identity-provider picture URL to existing user tables."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    if "users" not in columns or "picture_url" in columns["users"]:
+        return []
+    with engine.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE users ADD COLUMN picture_url VARCHAR(512) NOT NULL DEFAULT ''")
+        )
+        added.append("users.picture_url")
+    return added
+
+
 def add_proposal_critic_notes() -> list[str]:
     """Add `critic_notes` column to proposals.
 

@@ -4,6 +4,7 @@ import type { View } from "../routes";
 import { AccountMenu } from "./AccountMenu";
 import { BrandMark } from "./BrandMark";
 import type { NavItem } from "./navigation";
+import type { AuthUser } from "../api";
 
 type MobileNavProps = {
   primaryItems: NavItem[];
@@ -11,6 +12,7 @@ type MobileNavProps = {
   view: View;
   proposalCount: number;
   demo: boolean;
+  user?: AuthUser | null;
   status: string;
   engineStatus: string;
   theme: "light" | "dark";
@@ -23,6 +25,7 @@ type MobileNavProps = {
   onCapture: () => void;
   onChangeAccessToken: () => void;
   onBackup: () => void;
+  onSignOut?: () => void;
 };
 
 export function MobileNav({
@@ -31,6 +34,7 @@ export function MobileNav({
   view,
   proposalCount,
   demo,
+  user,
   status,
   engineStatus,
   theme,
@@ -43,6 +47,7 @@ export function MobileNav({
   onCapture,
   onChangeAccessToken,
   onBackup,
+  onSignOut,
 }: MobileNavProps) {
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -118,10 +123,12 @@ export function MobileNav({
           </button>
           <AccountMenu
             demo={demo}
+            user={user}
             status={status}
             engineStatus={engineStatus}
             onChangeAccessToken={onChangeAccessToken}
             onBackup={onBackup}
+            onSignOut={onSignOut}
           />
         </div>
       </header>
