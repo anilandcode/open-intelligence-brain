@@ -908,11 +908,21 @@ export const api = {
   },
   logout: async () => {
     const session = getSession();
-    if (session) {
-      await fetch(`${API_URL}/api/v1/auth/logout`, {
+    if (!session) {
+      clearToken();
+      return;
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${API_URL}/api/v1/auth/logout`, {
         method: "POST",
         headers: { "X-Brain-Session": session },
-      }).catch(() => undefined);
+      });
+    } catch {
+      throw new Error("Sign-out didn't finish. Try again in a minute.");
+    }
+    if (!response.ok && response.status !== 401) {
+      throw new Error("Sign-out didn't finish. Try again in a minute.");
     }
     clearToken();
   },

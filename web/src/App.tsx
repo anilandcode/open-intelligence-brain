@@ -620,6 +620,24 @@ export default function App() {
     setError(requestError instanceof Error ? requestError.message : "Could not load the workspace.");
   }
 
+  async function signOut() {
+    try {
+      await api.logout();
+    } catch (signOutError) {
+      setError(
+        signOutError instanceof Error
+          ? signOutError.message
+          : "Sign-out didn't finish. Try again in a minute.",
+      );
+      return;
+    }
+    setCurrentUser(null);
+    setNeedsMembership(false);
+    setTokenRefused(false);
+    setTokenRequired(true);
+    goTo("login");
+  }
+
   function unlock() {
     setCurrentUser(null);
     setTokenRefused(false);
@@ -792,14 +810,7 @@ export default function App() {
           onChangeAccessToken={() => goTo("login")}
           onBackup={() => setShowBackup(true)}
           user={route.screen === "demo" ? null : currentUser}
-          onSignOut={async () => {
-            await api.logout();
-            setCurrentUser(null);
-            setNeedsMembership(false);
-            setTokenRefused(false);
-            setTokenRequired(true);
-            goTo("login");
-          }}
+          onSignOut={signOut}
         />
       ) : (
         <TopNav
@@ -820,14 +831,7 @@ export default function App() {
           onChangeAccessToken={() => goTo("login")}
           onBackup={() => setShowBackup(true)}
           user={route.screen === "demo" ? null : currentUser}
-          onSignOut={async () => {
-            await api.logout();
-            setCurrentUser(null);
-            setNeedsMembership(false);
-            setTokenRefused(false);
-            setTokenRequired(true);
-            goTo("login");
-          }}
+          onSignOut={signOut}
         />
       )}
       <div className="ob-main-column" inert={compact && mobileMoreOpen}>
