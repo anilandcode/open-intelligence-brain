@@ -78,7 +78,7 @@ class Brain:
         req_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "openbrain-python-sdk/2.12.1",
+            "User-Agent": "openbrain-python-sdk/2.13.0",
         }
         if self.session:
             req_headers["X-Brain-Session"] = self.session
@@ -162,7 +162,7 @@ class Brain:
         headers = {
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Accept": "application/json",
-            "User-Agent": "openbrain-python-sdk/2.12.1",
+            "User-Agent": "openbrain-python-sdk/2.13.0",
         }
         if self.session:
             headers["X-Brain-Session"] = self.session
