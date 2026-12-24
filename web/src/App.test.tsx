@@ -35,8 +35,9 @@ const gardening = {
 };
 const source = { id: "src_1", title: "Interview", kind: "interview", sensitivity: "private", content: "A sufficiently long source note for this fixture.", created_at: new Date().toISOString(), proposal_count: 1, current_version: 1, content_hash: "a".repeat(64) };
 const proposal = { id: "prop_1", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Approved context makes generated work more distinctive.", rationale: "Candidate extracted from source.", source_excerpt: "Approved context makes generated work more distinctive.", status: "proposed", critic_notes: "", summary: "Candidate extracted from source.", tags: '["context"]', created_at: new Date().toISOString() };
-const knowledge = { id: "know_1", proposal_id: "prop_0", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Proprietary context improves generated work.", rationale: "Grounded in experience.", source_excerpt: "Proprietary context improves generated work.", status: "canonical", version: 1, approved_at: new Date().toISOString(), revision_count: 1, stale: false, conflict_ids: [] };
+const knowledge = { id: "know_1", proposal_id: "prop_0", source_id: "src_1", source_title: "Interview", type: "belief", statement: "Proprietary context improves generated work.", rationale: "Grounded in experience.", source_excerpt: "Proprietary context improves generated work.", status: "canonical", inferred: true, version: 1, approved_at: new Date().toISOString(), revision_count: 1, stale: false, conflict_ids: [] };
 const revision = { id: "rev_1", knowledge_id: knowledge.id, revision: 1, statement: knowledge.statement, rationale: knowledge.rationale, source_id: source.id, source_version_id: "srcv_1", source_span_id: "span_1", source_excerpt: knowledge.source_excerpt, change_note: "Initial approval", approved_at: knowledge.approved_at };
+const relationEdge = { id: "edge_1", relation: "derives", direction: "outgoing", other_id: "know_premise", other_statement: "The reviewed premise supports this inference.", other_status: "canonical", proposal_id: "prop_derived", created_at: "2026-01-02T00:00:00Z" };
 const agentKey: AgentToken = {
   id: "cred_agent_1",
   workspace_id: "ws_1",
@@ -292,6 +293,7 @@ describe("App", () => {
       if (url.includes("/sources")) return mockJson([source]);
       if (url.includes("/proposals")) return mockJson([proposal]);
       if (url.includes("/knowledge/know_1/revisions")) return mockJson([revision]);
+      if (url.includes("/knowledge/know_1/edges")) return mockJson([relationEdge]);
       if (url.includes("/knowledge")) return mockJson([knowledge]);
       if (url.includes("/chat")) return mockJson({ answer: knowledge.statement, grounded: true, citations: [{ knowledge_id: knowledge.id, source_id: source.id, source_title: source.title, excerpt: knowledge.source_excerpt }] });
       if (url.includes("/studio/interviews")) return mockJson([]);
@@ -326,6 +328,17 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "Your Brain" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
     expect(screen.getByRole("heading", { name: knowledge.statement })).toBeInTheDocument();
+  });
+
+  it("shows inferred status and lazy-loads stored relation history", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Brain" }));
+    await user.click(screen.getByRole("button", { name: new RegExp(knowledge.statement) }));
+    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    await user.click(screen.getByText("Relations"));
+    expect(await screen.findByText("Derived from")).toBeInTheDocument();
+    expect(screen.getByText(relationEdge.other_statement)).toBeInTheDocument();
   });
 
   it("shows the authenticated profile returned by /auth/me", async () => {

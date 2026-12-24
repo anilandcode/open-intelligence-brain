@@ -80,6 +80,7 @@ class BrainHit(BaseModel):
     source_excerpt: str
     revision_count: int
     stale: bool
+    inferred: bool = False
     valid_from: str | None = None
     valid_to: str | None = None
     superseded_by: str | None = None
@@ -182,6 +183,7 @@ class KnowledgeDetail(BaseModel):
     tags: list[str]
     version: int
     stale: bool
+    inferred: bool = False
     approved_at: str
     revisions: list[RevisionItem]
     entities: list[str] = Field(default_factory=list)
@@ -402,6 +404,7 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
                 source_excerpt=match.source_excerpt,
                 revision_count=revisions.get(match.id, 0),
                 stale=match.id in stale,
+                inferred=match.inferred,
                 valid_from=match.valid_from.isoformat() if match.valid_from else None,
                 valid_to=match.valid_to.isoformat() if match.valid_to else None,
                 superseded_by=match.superseded_by,
@@ -655,6 +658,7 @@ def get_knowledge_scoped(
             tags=parse_tags(item.tags),
             version=item.version,
             stale=knowledge_is_stale(db, item),
+            inferred=item.inferred,
             approved_at=item.approved_at.isoformat(),
             entities=[
                 entity.name for entity in entities_for_items(db, scope, [item.id]).get(item.id, [])

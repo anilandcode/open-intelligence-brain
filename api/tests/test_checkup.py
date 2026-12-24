@@ -8,7 +8,7 @@ from brain.checkup import CUT_OFF, FORMATTING, SHORT, wording_problems
 from brain.database import Base, SessionLocal, engine
 from brain.extraction import readable_statement, sentence_spans
 from brain.main import app
-from brain.models import AuditEvent, Knowledge, SourceSpan
+from brain.models import AuditEvent, Knowledge, KnowledgeEdge, SourceSpan, new_id
 from brain.services import classify_statement
 
 LINKED = (
@@ -131,9 +131,25 @@ def test_retired_facts_leave_answers_and_can_come_back(client, headers):
     target = answer["citations"][0]["knowledge_id"]
     assert target in ids
 
+    other = next(knowledge_id for knowledge_id in ids if knowledge_id != target)
+    with SessionLocal() as db:
+        target_item = db.get(Knowledge, target)
+        edge = KnowledgeEdge(
+            id=new_id("edge"),
+            workspace_id=target_item.workspace_id,
+            from_knowledge_id=other,
+            to_knowledge_id=target,
+            relation="extends",
+        )
+        db.add(edge)
+        db.commit()
+        edge_id = edge.id
+
     url = f"/api/v1/knowledge/{target}"
     retired = client.post(f"{url}/retire", headers=headers, json={"reason": "Office closed"})
     assert retired.status_code == 200 and retired.json()["status"] == "retired"
+    with SessionLocal() as db:
+        assert db.get(KnowledgeEdge, edge_id) is not None
     assert not ask()["grounded"]
     listed = client.get("/api/v1/knowledge?q=harbour", headers=headers).json()
     assert target not in [item["id"] for item in listed]
@@ -153,6 +169,8 @@ def test_retired_facts_leave_answers_and_can_come_back(client, headers):
     assert client.post(f"{url}/supersede", headers=headers, json=edit).status_code == 409
 
     assert client.post(f"{url}/restore", headers=headers).json()["status"] == "canonical"
+    with SessionLocal() as db:
+        assert db.get(KnowledgeEdge, edge_id) is not None
     assert ask()["grounded"]
     assert client.post(f"{url}/restore", headers=headers).status_code == 409
     with SessionLocal() as db:

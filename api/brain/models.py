@@ -240,6 +240,8 @@ class Proposal(Base):
     # of adding a near-copy. Advisory only: the reviewer can approve as new.
     relation: Mapped[str] = mapped_column(String(20), default="new", server_default="new")
     target_knowledge_id: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
+    inferred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    derived_from: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     # The extractor's own 0..1 confidence, when a model produced the claim.
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
     # Suggested people, companies, projects and topics, as a JSON list of
@@ -317,6 +319,7 @@ class Knowledge(Base):
         nullable=True,
         index=True,
     )
+    inferred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # Time frame, all optional metadata set by a reviewer (never by a model):
     # `as_of` is when the statement was true; `review_by` is when someone
     # should check it again; after `expires_at` it is no longer cited as an
@@ -334,6 +337,23 @@ class Knowledge(Base):
         # wording is known to match them. Keep pgvector_search in sync.
         version = self.embedding_version if self.embedding_version is not None else 1
         return self.embedding if version == self.version else None
+
+
+class KnowledgeEdge(Base):
+    __tablename__ = "knowledge_edges"
+    __table_args__ = (
+        UniqueConstraint(
+            "from_knowledge_id", "to_knowledge_id", "relation", name="uq_knowledge_edge_relation"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    from_knowledge_id: Mapped[str] = mapped_column(ForeignKey("knowledge.id"), index=True)
+    to_knowledge_id: Mapped[str] = mapped_column(ForeignKey("knowledge.id"), index=True)
+    relation: Mapped[str] = mapped_column(String(20))
+    proposal_id: Mapped[str | None] = mapped_column(ForeignKey("proposals.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
 class Entity(Base):

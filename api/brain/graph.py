@@ -1,28 +1,7 @@
-"""Knowledge graph over approved knowledge — nodes and edges.
+"""Read-only graph of sources, canonical knowledge, and governed memory relations.
 
-Data model and edge semantics follow the Supermemory `memory-graph` contract
-(`GraphApiDocument` / `GraphApiEdge`, edge types `document | updates | extends |
-derives`) so a client can render the graph and, later, drop in their
-force-directed engine. The derivation logic is **ported** from two Supermemory
-sources rather than reinvented:
-
-- `packages/memory-graph` `computeEdges` (edge-logic): document→memory edges
-  (source→knowledge) then memory→memory relation edges from `memoryRelations`.
-- `packages/lib/similarity.ts`: `cosineSimilarity` / `calculateSemanticSimilarity`
-  for the semantic `derives` edges.
-
-Open Brain mapping — nodes are Sources (documents) and approved Knowledge
-(memories). Nothing here writes: the graph is a read-only view of canonical
-truth, so the governed model is untouched.
-
-- ``document``  : source → each of its approved knowledge (their doc→memory).
-- ``extends``   : knowledge → knowledge sharing a source (sibling facts).
-- ``derives``   : knowledge → knowledge with high semantic similarity.
-- ``mentions``  : entity → knowledge it is linked to (people, companies,
-  projects and topics, see ``entities.py``). Entities are listed under a
-  separate ``entities`` key so memory-graph clients that only know
-  documents keep working.
-- ``updates``   : superseded knowledge → its replacement when both are in the graph.
+Typed updates, extends, and derives edges come from append-only stored history;
+same-source siblings and semantic similarity remain explicitly heuristic.
 """
 
 from __future__ import annotations
@@ -36,14 +15,14 @@ from sqlalchemy.orm import Session
 
 from .access import ReadScope
 from .entities import entities_for_items
-from .models import Knowledge, Source
+from .models import Knowledge, KnowledgeEdge, Source
 
 log = logging.getLogger(__name__)
 
-# A `derives` edge needs this much cosine similarity (0..1) between embeddings.
+# Similarity heuristics use this minimum cosine similarity (0..1).
 # 0.35 linked most pairs under typical sentence embeddings; 0.5 keeps the links
 # that read as "about the same thing".
-DERIVES_THRESHOLD = 0.5
+SIMILARITY_THRESHOLD = 0.5
 # Guard the O(n²) pairwise pass on large brains.
 MAX_NODES = 400
 
@@ -87,12 +66,7 @@ def _embedding(value: str | None) -> list[float] | None:
 
 
 def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
-    """memoryRelations for every knowledge: {target_id: relationType}.
-
-    `extends` links sibling facts from the same source. `derives` links
-    semantically-similar facts (embedding cosine). `updates` links a supersession.
-    Mirrors the memory-graph `memoryRelations: Record<targetId, relationType>`.
-    """
+    """Return same-source and embedding-similarity heuristic links."""
     by_source: dict[str, list[Knowledge]] = {}
     for item in items:
         by_source.setdefault(item.source_id, []).append(item)
@@ -100,27 +74,23 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
     embeddings = {item.id: _embedding(item.current_embedding) for item in items}
     relations: dict[str, dict[str, str]] = {item.id: {} for item in items}
 
-    # extends: facts from the same source, linked in reading order as a chain.
+    # Same-source facts remain siblings; this heuristic is not a typed relation.
     # Linking every sibling to every other made a note with 30 approved facts
     # draw 870 edges, which buried the few relations that carry meaning.
     for siblings in by_source.values():
         ordered = sorted(siblings, key=lambda row: (row.approved_at, row.id))
         for left, right in zip(ordered, ordered[1:], strict=False):
-            relations[left.id][right.id] = "extends"
+            relations[left.id][right.id] = "sibling"
 
-    # derives: semantic similarity (pairwise, capped). Only when both embedded.
+    # Similarity is heuristic, pairwise and capped. Only when both embedded.
     embedded = [item for item in items if embeddings[item.id]]
     if 1 < len(embedded) <= MAX_NODES:
         for i, a in enumerate(embedded):
             for b in embedded[i + 1 :]:
                 sim = calculate_semantic_similarity(embeddings[a.id], embeddings[b.id])
-                if sim >= DERIVES_THRESHOLD:
-                    relations[a.id][b.id] = "derives"
-                    relations[b.id][a.id] = "derives"
-
-    for item in items:
-        if item.superseded_by in relations:
-            relations[item.id][item.superseded_by] = "updates"
+                if sim >= SIMILARITY_THRESHOLD:
+                    relations[a.id][b.id] = "similar"
+                    relations[b.id][a.id] = "similar"
 
     return relations
 
@@ -145,7 +115,47 @@ def build_graph(
         query = query.where(Knowledge.status == "canonical", Knowledge.valid_to.is_(None))
     knowledge = list(db.scalars(scope.apply(query, Knowledge)).all())[:limit]
 
-    relations = _memory_relations(knowledge)
+    heuristic_relations = _memory_relations(knowledge)
+    known_ids = {item.id for item in knowledge}
+    stored_edges = (
+        list(
+            db.scalars(
+                select(KnowledgeEdge).where(
+                    KnowledgeEdge.from_knowledge_id.in_(known_ids),
+                    KnowledgeEdge.to_knowledge_id.in_(known_ids),
+                )
+            )
+        )
+        if known_ids
+        else []
+    )
+    stored_edges.sort(key=lambda edge: (edge.created_at, edge.id))
+    stored_by_directed_pair = {}
+    stored_pairs: set[tuple[str, str]] = set()
+    stored_relation_keys: set[tuple[str, str, str]] = set()
+    for edge in stored_edges:
+        directed_pair = (edge.from_knowledge_id, edge.to_knowledge_id)
+        stored_by_directed_pair[directed_pair] = edge
+        stored_pairs.add(tuple(sorted(directed_pair)))
+        stored_relation_keys.add((*directed_pair, edge.relation))
+
+    fallback_updates = {
+        (item.superseded_by, item.id) for item in knowledge if item.superseded_by in known_ids
+    }
+    typed_pairs = stored_pairs | {tuple(sorted(pair)) for pair in fallback_updates}
+    relations = {
+        item.id: {
+            target: relation
+            for target, relation in heuristic_relations[item.id].items()
+            if tuple(sorted((item.id, target))) not in typed_pairs
+        }
+        for item in knowledge
+    }
+    for from_id, to_id in fallback_updates:
+        if (from_id, to_id) not in stored_by_directed_pair:
+            relations[from_id][to_id] = "updates"
+    for (from_id, to_id), edge in stored_by_directed_pair.items():
+        relations[from_id][to_id] = edge.relation
 
     by_source: dict[str, list[Knowledge]] = {}
     for item in knowledge:
@@ -180,6 +190,7 @@ def build_graph(
                     "validFrom": _iso(item.valid_from),
                     "validTo": _iso(item.valid_to),
                     "supersededBy": item.superseded_by,
+                    "isInferred": item.inferred,
                     "memoryRelations": relations.get(item.id, {}),
                 }
             )
@@ -197,18 +208,29 @@ def build_graph(
             }
         )
 
-    # memory→memory edges from memoryRelations (their computeEdges step 2).
-    seen: set[tuple[str, str]] = set()
-    known_ids = {k.id for k in knowledge}
+    # Stored relations and the supersession fallback are emitted before
+    # heuristics, which cannot replace a typed relation for the same pair.
+    for edge in stored_edges:
+        edges.append(
+            {
+                "source": edge.from_knowledge_id,
+                "target": edge.to_knowledge_id,
+                "edgeType": edge.relation,
+                "edgeId": edge.id,
+                "createdAt": _iso(edge.created_at),
+            }
+        )
+    for from_id, to_id in sorted(fallback_updates):
+        if (from_id, to_id, "updates") not in stored_relation_keys:
+            edges.append({"source": from_id, "target": to_id, "edgeType": "updates"})
+
+    seen_pairs = set(typed_pairs)
     for item in knowledge:
-        for target, relation in relations.get(item.id, {}).items():
-            if target not in known_ids:
+        for target, relation in heuristic_relations.get(item.id, {}).items():
+            pair = tuple(sorted((item.id, target)))
+            if target not in known_ids or pair in seen_pairs:
                 continue
-            if relation in ("extends", "derives"):
-                pair = tuple(sorted((item.id, target)))
-                if pair in seen:
-                    continue
-                seen.add(pair)
+            seen_pairs.add(pair)
             edges.append({"source": item.id, "target": target, "edgeType": relation})
 
     # entity→memory edges. Only entities visible to the caller are listed.
