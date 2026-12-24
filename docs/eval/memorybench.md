@@ -65,37 +65,42 @@ The benchmark is not part of `make test` or CI; `pytest api/tests` does not coll
 
 ## Sample results
 
-Run on 2026-12-24 from main at v2.13.1, strict local, Porter stemming on.
+Run on 2026-12-24 from main at v2.14.0, strict local, Porter stemming on.
 LongMemEval-S: the first two questions of each type (12 questions, 561 sessions,
-6,600 approvals). LoCoMo: conversation `conv-26` (199 questions, 19 sessions, 228
+6,582 approvals). LoCoMo: conversation `conv-26` (199 questions, 19 sessions, 228
 approvals).
 
 | Set | Questions | Answered | Evidence recall@5 | Recall@10 | Cited evidence | Abstained correctly | Answer score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Open Brain 154-question baseline ([baseline.md](baseline.md)) | 154 | 80/104 correct | Recall@8 0.846 | | | 24/50 | pass rate 0.675 |
-| LongMemEval-S, 2 per type | 12 | 0.500 | 0.583 | 0.667 | 0.167 | (none in sample) | gold-token recall 0.053 |
-| LoCoMo `conv-26` | 199 | 0.566 | 0.625 | 0.743 | 0.336 | 0.489 | F1 0.134 (categories 1-4: 0.024) |
-| LongMemEval-S, 2 per type, `--max-proposals 0` | 12 | 0.833 | 1.000 | 1.000 | 0.750 | (none in sample) | gold-token recall 0.243 |
-| LoCoMo `conv-26`, `--max-proposals 0` | 199 | 0.737 | 0.770 | 0.868 | 0.520 | 0.255 | F1 0.092 (categories 1-4: 0.042) |
+| Open Brain 154-question baseline ([baseline.md](baseline.md)) | 154 | 71/104 correct | Recall@8 0.846 | | | 40/50 | pass rate 0.721 |
+| LongMemEval-S, 2 per type | 12 | 0.417 | 0.667 | 0.667 | 0.250 | (none in sample) | gold-token recall 0.041 |
+| LoCoMo `conv-26` | 199 | 0.243 | 0.638 | 0.757 | 0.178 | 0.766 | F1 0.191 (categories 1-4: 0.013) |
+| LongMemEval-S, 2 per type, `--max-proposals 0` | 12 | 0.583 | 1.000 | 1.000 | 0.500 | (none in sample) | gold-token recall 0.219 |
+| LoCoMo `conv-26`, `--max-proposals 0` | 199 | 0.480 | 0.770 | 0.875 | 0.355 | 0.511 | F1 0.150 (categories 1-4: 0.039) |
 
-LoCoMo by category (answered / recall@10 / F1): single-hop 0.571 / 0.743 / 0.042,
-multi-hop 0.562 / 0.906 / 0.004, temporal 0.649 / 0.649 / 0.010, open-domain
-0.308 / 0.615 / 0.022, adversarial abstained 0.489.
+LoCoMo by category (answered / recall@10 / F1): single-hop 0.229 / 0.771 / 0.021,
+multi-hop 0.281 / 0.875 / 0.002, temporal 0.297 / 0.676 / 0.003, open-domain
+0.077 / 0.615 / 0.033, adversarial abstained 0.766.
 
 The baseline row is not directly comparable: its questions are written against
 single-fact notes with known answer items, while these are long multi-session chats.
 Reading the samples:
 
 - Retrieval finds the right session for most answerable questions (recall@10 0.67 and
-  0.74), but answers are quoted approved sentences, so token F1 against short gold
-  answers is near zero. Answer-quality numbers comparable with memorybench's
+  0.76), but answers are quoted approved sentences, so token F1 against short gold
+  answers is near zero. LoCoMo's overall F1 is mostly correct abstentions on
+  adversarial questions. Answer-quality numbers comparable with memorybench's
   published ones need `--with-model --judge`.
+- v2.14.0's stricter answer coverage makes Open Brain decline more often. Against the
+  same samples on v2.13.1, LoCoMo answered fell from 0.566 to 0.243 and correct
+  abstentions rose from 0.489 to 0.766. LongMemEval answered fell from 0.500 to 0.417,
+  with no adversarial questions in that sample to gain from it.
 - The deterministic extractor keeps 12 proposals per session (the review-queue cap),
   so facts outside the 12 best-scoring sentences never become canonical. Lifting the
   cap (`--max-proposals 0`) raises LongMemEval recall@10 from 0.667 to 1.000 and LoCoMo
-  from 0.743 to 0.868. The tradeoff is far more approvals: 47,576 instead of 6,600 for
-  the LongMemEval sample, and about an hour of ingestion instead of four minutes.
-  Answering more often also lowers LoCoMo's correct abstentions from 0.489 to 0.255.
+  from 0.757 to 0.875. The tradeoff is far more approvals: 46,653 instead of 6,582 for
+  the LongMemEval sample, and about 71 minutes of ingestion instead of four. Answering
+  more often also lowers LoCoMo's correct abstentions from 0.766 to 0.511.
 - Transcript proposals keep the speaker on the evidence span, not in the statement,
   so LoCoMo questions that name a speaker ("What did Caroline…") cannot use the name
   for retrieval, and adversarial questions that swap speakers get answered.
