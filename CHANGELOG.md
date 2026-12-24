@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.
+
 ## 2.14.0 — Truthful answers and a fact check (2026-12-24)
 
 - **Whole sentences**: notes are no longer cut inside links, web addresses, file names, version numbers or abbreviations. Suggested wording drops list, bold and link marks; the source text and its quoted evidence stay exact.

@@ -23,7 +23,7 @@
 # The second reason this file exists: the engine's own HTTP client is refused by
 # the provider's edge. See engine/llm_proxy.py.
 
-ARG VERSION=0.0.8
+ARG VERSION=0.0.9
 
 # ---------------------------------------------------------------- fetch stage
 FROM debian:bookworm-slim AS engine

@@ -84,7 +84,7 @@ action still blocks a restore or transfer into that workspace.
 - FastAPI API with 50+ endpoints covering sources, proposals, knowledge, workspaces, events, turns, proactivity, studio, routines, and usage.
 - SQLAlchemy persistence with SQLite locally and PostgreSQL in Compose.
 - Deterministic extraction provider for offline reliability.
-- Engine abstraction (`engine.py`) with `DeterministicEngine` (local, always available) and `SupermemoryEngine` (hosted, optional). Engine failures degrade to empty, never block reads.
+- Engine abstraction (`engine.py`) with `DeterministicEngine` (local, always available) and `SupermemoryEngine` (hosted, optional, using Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9). Engine failures degrade to empty, never block reads.
 - Harness layer: event intake (`harness.py`), deterministic triage with policy enforcement (`triage.py`), and turn orchestration with budgets, steering, suspension, and cooperative cancellation (`turns.py`).
 - Workspace isolation (`access.py`) with role-based access control, sensitivity scoping, and expiring/scoped tokens.
 - Full-text search (`retrieval.py`): dialect-aware ranked search behind one interface — SQLite FTS5/BM25 over the `knowledge_fts` virtual table and PostgreSQL `to_tsvector`/`ts_rank_cd` over an expression GIN index (`knowledge_tsv_idx`). Terms are OR'd on both dialects so recall and abstention decisions match. ILIKE is the last-resort fallback so a read never hard-fails. The index carries `SEARCH_INDEX_VERSION`, persisted in `search_index_state`; a stale or unversioned index is rebuilt at boot instead of trusted. Synced after approval and supersession (SQLite only — the GIN index is engine-maintained).
