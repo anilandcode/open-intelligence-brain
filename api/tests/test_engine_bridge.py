@@ -155,20 +155,19 @@ def test_derived_proposal_can_be_approved(client, engine_stub):
 
 
 def test_partial_read_scope_blocks_derived_auto_approval(client, engine_stub):
-    from brain.services import sync_derived_proposals
+    from brain.services import get_or_create_workspace_policy, sync_derived_proposals
 
-    response = client.put(
-        "/api/v1/workspaces/default/policy",
-        headers=HEADERS,
-        json={
-            "auto_approve_enabled": True,
-            "auto_approve_types": "fact,belief,lesson,decision,thesis,evidence,framework,story,open_question",
-            "auto_approve_max_sensitivity": "private",
-            "require_clean_critic": False,
-            "require_zero_conflicts": True,
-        },
-    )
-    assert response.status_code == 200, response.text
+    with Session(engine) as db:
+        policy = get_or_create_workspace_policy(db, WS)
+        policy.capture_approval_mode = "auto_approve_all"
+        policy.auto_approve_enabled = True
+        policy.auto_approve_types = (
+            "fact,belief,lesson,decision,thesis,evidence,framework,story,open_question"
+        )
+        policy.auto_approve_max_sensitivity = "private"
+        policy.require_clean_critic = False
+        policy.require_zero_conflicts = True
+        db.commit()
     source_response = client.post(
         "/api/v1/sources",
         headers=HEADERS,

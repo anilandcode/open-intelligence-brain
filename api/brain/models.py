@@ -59,6 +59,9 @@ class WorkspacePolicy(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), unique=True, index=True)
+    capture_approval_mode: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="always_review", server_default=text("'always_review'")
+    )
     auto_approve_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_approve_types: Mapped[str] = mapped_column(
         String(200), default="note,lesson,evidence,fact"
@@ -613,6 +616,9 @@ class ApiCredential(Base):
     )
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
+    )
+    trusted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 

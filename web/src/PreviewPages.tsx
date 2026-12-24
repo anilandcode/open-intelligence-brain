@@ -227,11 +227,12 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [policy, setPolicy] = useState<WorkspacePolicy>({
+    capture_approval_mode: "always_review",
     auto_approve_enabled: false,
-    allowed_types: ["fact", "preference"],
-    max_sensitivity: "internal",
-    require_critic_approval: true,
-    disallow_conflicts: true,
+    auto_approve_types: "fact,preference",
+    auto_approve_max_sensitivity: "internal",
+    require_clean_critic: true,
+    require_zero_conflicts: true,
   });
 
   useEffect(() => {
@@ -272,32 +273,54 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
   const toggleType = (t: string) => {
     setPolicy(p => ({
       ...p,
-      allowed_types: p.allowed_types.includes(t)
-        ? p.allowed_types.filter(x => x !== t)
-        : [...p.allowed_types, t],
+      auto_approve_types: p.auto_approve_types
+        .split(",")
+        .map(type => type.trim())
+        .filter(Boolean)
+        .includes(t)
+        ? p.auto_approve_types.split(",").map(type => type.trim()).filter(type => type && type !== t).join(",")
+        : [...p.auto_approve_types.split(",").map(type => type.trim()).filter(Boolean), t].join(","),
     }));
   };
+  const allowedTypes = policy.auto_approve_types.split(",").map(type => type.trim()).filter(Boolean);
 
   if (loading) return <Panel title="Auto-Approval Governance"><p className="panel-intro">Loading workspace governance policy…</p></Panel>;
 
   return (
     <>
-      <Panel title="Auto-Approval Policy Governance" action={<span className="status-pill">{policy.auto_approve_enabled ? "Active" : "Disabled"}</span>}>
+      <Panel title="Auto-Approval Policy Governance" action={<span className="status-pill">{policy.capture_approval_mode === "always_review" ? "Always review" : "Active"}</span>}>
         <p className="panel-intro">
-          Deterministic evaluation engine gates candidate proposals before they enter canonical memory. No LLM prompts or hallucinations can bypass these hard criteria.
+          Deterministic workspace policy decides whether eligible capture proposals wait for human review or enter canonical memory.
         </p>
 
-        <label className="toggle-row">
-          <span>
-            <strong>Deterministic Auto-Approval</strong>
-            <small>Automatically mint canonical knowledge for proposals passing all 4 quality criteria.</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={policy.auto_approve_enabled}
-            onChange={e => setPolicy({ ...policy, auto_approve_enabled: e.target.checked })}
-          />
-        </label>
+        <fieldset className="capture-approval-options">
+          <legend>Capture approval mode</legend>
+          {([
+            ["always_review", "Always review", "Keep every capture proposal in the human review queue."],
+            ["by_sensitivity", "By sensitivity", "Auto-approve eligible public and internal captures; private captures wait."],
+            ["trusted_keys", "Trusted keys", "Auto-approve eligible captures from trusted keys; humans and untrusted keys wait."],
+            ["auto_approve_all", "Auto-approve all", "Use the configured type, critic, conflict, and sensitivity checks."],
+          ] as const).map(([mode, label, explanation]) => (
+            <label className="toggle-row" key={mode}>
+              <span>
+                <strong>{label}</strong>
+                <small>{explanation}</small>
+              </span>
+              <input
+                type="radio"
+                name="capture-approval-mode"
+                value={mode}
+                aria-label={label}
+                checked={policy.capture_approval_mode === mode}
+                onChange={() => setPolicy({
+                  ...policy,
+                  capture_approval_mode: mode,
+                  auto_approve_enabled: mode !== "always_review",
+                })}
+              />
+            </label>
+          ))}
+        </fieldset>
 
         <div className="setting-row">
           <div>
@@ -305,8 +328,8 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
             <p>Maximum classification level allowed for unattended auto-approval.</p>
           </div>
           <select
-            value={policy.max_sensitivity}
-            onChange={e => setPolicy({ ...policy, max_sensitivity: e.target.value })}
+            value={policy.auto_approve_max_sensitivity}
+            onChange={e => setPolicy({ ...policy, auto_approve_max_sensitivity: e.target.value })}
             aria-label="Maximum sensitivity"
           >
             <option value="public">Public only (Safest)</option>
@@ -323,7 +346,7 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
               <label key={t} style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer" }}>
                 <input
                   type="checkbox"
-                  checked={policy.allowed_types.includes(t)}
+                  checked={allowedTypes.includes(t)}
                   onChange={() => toggleType(t)}
                 />
                 <span style={{ textTransform: "capitalize" }}>{t}</span>
@@ -339,8 +362,8 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
           </span>
           <input
             type="checkbox"
-            checked={policy.require_critic_approval}
-            onChange={e => setPolicy({ ...policy, require_critic_approval: e.target.checked })}
+            checked={policy.require_clean_critic}
+            onChange={e => setPolicy({ ...policy, require_clean_critic: e.target.checked })}
           />
         </label>
 
@@ -351,8 +374,8 @@ function GovernanceSettingsPanel({ demo }: { demo: boolean }) {
           </span>
           <input
             type="checkbox"
-            checked={policy.disallow_conflicts}
-            onChange={e => setPolicy({ ...policy, disallow_conflicts: e.target.checked })}
+            checked={policy.require_zero_conflicts}
+            onChange={e => setPolicy({ ...policy, require_zero_conflicts: e.target.checked })}
           />
         </label>
 

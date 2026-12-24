@@ -59,6 +59,7 @@ from .extraction import (
 )
 from .llm import get_chat_model
 from .models import (
+    ApiCredential,
     AuditEvent,
     Entity,
     EvalQuestion,
@@ -1240,6 +1241,7 @@ def get_or_create_workspace_policy(db: Session, workspace_id: str) -> WorkspaceP
         policy = WorkspacePolicy(
             id=new_id("wspol"),
             workspace_id=workspace_id,
+            capture_approval_mode="always_review",
             auto_approve_enabled=False,
             auto_approve_types="note,lesson,evidence,fact",
             auto_approve_max_sensitivity="internal",
@@ -1256,8 +1258,13 @@ def update_workspace_policy(
     db: Session, workspace_id: str, payload: WorkspacePolicyUpdate
 ) -> WorkspacePolicy:
     policy = get_or_create_workspace_policy(db, workspace_id)
-    if payload.auto_approve_enabled is not None:
-        policy.auto_approve_enabled = payload.auto_approve_enabled
+    if payload.capture_approval_mode is not None:
+        policy.capture_approval_mode = payload.capture_approval_mode
+    elif payload.auto_approve_enabled is not None:
+        policy.capture_approval_mode = (
+            "auto_approve_all" if payload.auto_approve_enabled else "always_review"
+        )
+    policy.auto_approve_enabled = policy.capture_approval_mode != "always_review"
     if payload.auto_approve_types is not None:
         policy.auto_approve_types = payload.auto_approve_types
     if payload.auto_approve_max_sensitivity is not None:
@@ -1287,18 +1294,33 @@ def evaluate_auto_approval(
         return False
 
     policy = db.scalar(select(WorkspacePolicy).where(WorkspacePolicy.workspace_id == workspace_id))
-    if policy is None or not policy.auto_approve_enabled:
+    if policy is None:
+        return False
+    mode = policy.capture_approval_mode or (
+        "auto_approve_all" if policy.auto_approve_enabled else "always_review"
+    )
+    if mode == "always_review":
+        return False
+    if mode == "by_sensitivity":
+        if source.sensitivity not in {"public", "internal"}:
+            return False
+    elif mode == "trusted_keys":
+        if actor is None or actor.actor_kind != "token" or actor.credential_id is None:
+            return False
+        credential = db.get(ApiCredential, actor.credential_id)
+        if credential is None or credential.workspace_id != workspace_id or not credential.trusted:
+            return False
+    elif mode == "auto_approve_all":
+        src_rank = SENSITIVITY_RANK.get(source.sensitivity, 2)
+        max_rank = SENSITIVITY_RANK.get(policy.auto_approve_max_sensitivity, 1)
+        if src_rank > max_rank:
+            return False
+    else:
         return False
 
     # Check allowed types
     allowed_types = {t.strip().lower() for t in policy.auto_approve_types.split(",") if t.strip()}
     if proposal.type.lower() not in allowed_types:
-        return False
-
-    # Check sensitivity ladder
-    src_rank = SENSITIVITY_RANK.get(source.sensitivity, 2)
-    max_rank = SENSITIVITY_RANK.get(policy.auto_approve_max_sensitivity, 1)
-    if src_rank > max_rank:
         return False
 
     # Check conflicts
@@ -1326,7 +1348,8 @@ def evaluate_auto_approval(
             "proposal.auto_approved",
             "proposal",
             proposal.id,
-            f"Auto-approved via deterministic policy {policy.id} (type={proposal.type}, sensitivity={source.sensitivity})",
+            f"Auto-approved via deterministic policy {policy.id} "
+            f"(capture_approval_mode={mode}, type={proposal.type}, sensitivity={source.sensitivity})",
             actor=actor,
         )
         db.commit()

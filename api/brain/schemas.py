@@ -631,6 +631,11 @@ class TokenListRead(BaseModel):
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
     kind: str = "api_key"  # api_key | legacy_grant
+    trusted: bool = False
+
+
+class TokenTrustUpdate(BaseModel):
+    trusted: bool
 
 
 class McpConnectionRead(BaseModel):
@@ -810,6 +815,9 @@ class WorkspacePolicyRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     workspace_id: str
+    capture_approval_mode: Literal[
+        "always_review", "by_sensitivity", "trusted_keys", "auto_approve_all"
+    ]
     auto_approve_enabled: bool
     auto_approve_types: str
     auto_approve_max_sensitivity: str
@@ -819,6 +827,9 @@ class WorkspacePolicyRead(BaseModel):
 
 
 class WorkspacePolicyUpdate(BaseModel):
+    capture_approval_mode: (
+        Literal["always_review", "by_sensitivity", "trusted_keys", "auto_approve_all"] | None
+    ) = None
     auto_approve_enabled: bool | None = None
     auto_approve_types: str | None = Field(default=None, max_length=200)
     auto_approve_max_sensitivity: str | None = Field(

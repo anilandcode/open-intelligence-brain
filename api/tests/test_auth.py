@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from brain.access import AccessDenied, ensure_default_workspace
 from brain.config import Settings
+from brain.credentials import create_api_credential
 from brain.database import SessionLocal
 from brain.identity import add_member
 from brain.main import app
@@ -335,6 +336,35 @@ class TestMe:
 
     def test_me_requires_a_session(self, auth_client):
         assert auth_client.get("/api/v1/auth/me").status_code == 401
+
+    def test_human_admin_can_change_capture_mode_and_key_trust(self, signed_in):
+        client, raw, user_id = signed_in
+        with SessionLocal() as db:
+            workspace = ensure_default_workspace(db)
+            add_member(db, workspace, db.get(User, user_id), role="admin")
+            _, credential = create_api_credential(
+                db, workspace, name="trusted capture", role="member", scopes=["sources:write"]
+            )
+            db.commit()
+            credential_id = credential.id
+
+        headers = {"X-Brain-Session": raw, "X-Brain-Workspace": workspace.slug}
+        policy = client.put(
+            f"/api/v1/workspaces/{workspace.slug}/policy",
+            headers=headers,
+            json={"capture_approval_mode": "trusted_keys"},
+        )
+        assert policy.status_code == 200, policy.text
+        assert policy.json()["capture_approval_mode"] == "trusted_keys"
+        assert policy.json()["auto_approve_enabled"] is True
+
+        trusted = client.patch(
+            f"/api/v1/workspaces/{workspace.slug}/tokens/{credential_id}/trust",
+            headers=headers,
+            json={"trusted": True},
+        )
+        assert trusted.status_code == 200, trusted.text
+        assert trusted.json()["trusted"] is True
 
 
 class TestWorkspaceSelection:
