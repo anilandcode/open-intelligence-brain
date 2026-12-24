@@ -331,8 +331,6 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added legacy read access column: %s", ", ".join(legacy_read_columns)
         )
-    # The approval migration adds trusted to api_credentials. Run it before
-    # OAuth backfill queries mapped credential rows on pre-change databases.
     policies = ensure_workspace_policies_table()
     if policies:
         logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
