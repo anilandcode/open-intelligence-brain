@@ -16,7 +16,7 @@
 # fetch the asset a linux-x64 container image needs from an arm64 workstation.
 set -euo pipefail
 
-VERSION="${SM_VERSION:-0.0.8}"
+VERSION="${SM_VERSION:-0.0.9}"
 TAG="server-v${VERSION}"
 BASE_URL="https://github.com/supermemoryai/supermemory/releases/download/${TAG}"
 
@@ -37,18 +37,18 @@ fi
 case "${OS}/${ARCH}" in
   Darwin/arm64)
     ASSET="supermemory-server-darwin-arm64"
-    SIZE=270741952
-    SHA256="12b7817a105ed0a9e70f96c461fb6f8dded5d70eaeb6034e774778c257bed78a"
+    SIZE=270147520
+    SHA256="b908080270df6d2eb5712637cb833ebd4fc99a6ee15771d38a555084961332e8"
     ;;
   Linux/x86_64|Linux/amd64)
     ASSET="supermemory-server-linux-x64"
-    SIZE=312295037
-    SHA256="87f32433d0179be80bb9d8a1bafbac65af4128324342a27ecb8bd1a77b5506f3"
+    SIZE=311702570
+    SHA256="d7987ecbf2b024c6de9d167becbcfcaabce447169b41d6f56db86f87d5187984"
     ;;
   Linux/aarch64|Linux/arm64)
     ASSET="supermemory-server-linux-arm64"
-    SIZE=282461981
-    SHA256="eeb9e62a8bf59646bd799a05d1a2981b945413a03640c3a39f4f267ad2d2bf37"
+    SIZE=281869510
+    SHA256="b789be16cd7192b3c08e882396c0a94ba330ea467d5a7fb1b39ac3684abf5374"
     ;;
   *)
     echo "unsupported platform: ${OS}/${ARCH}" >&2

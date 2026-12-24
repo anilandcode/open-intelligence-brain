@@ -37,7 +37,7 @@
 
 # ---------------------------------------------------------------- fetch stage
 FROM debian:bookworm-slim AS engine
-ARG VERSION=0.0.8
+ARG VERSION=0.0.9
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
