@@ -11,6 +11,7 @@ Every network-touching test uses a local stub server, never the real host.
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -35,14 +36,21 @@ class StubHandler(BaseHTTPRequestHandler):
         return
 
     def _respond(self):
-        path = self.path.split("?")[0]
+        request_path = self.path
+        path = request_path.split("?")[0]
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        StubState.bodies.append((f"{self.command} {path}", body))
+        StubState.bodies.append((f"{self.command} {request_path}", body))
         # A probe document is polled by GET and cleaned by DELETE on the same
         # path, so a test can script them apart with a "METHOD /path" key.
         status, payload = StubState.responses.get(
-            f"{self.command} {path}", StubState.responses.get(path, (200, {}))
+            f"{self.command} {request_path}",
+            StubState.responses.get(
+                request_path,
+                StubState.responses.get(
+                    f"{self.command} {path}", StubState.responses.get(path, (200, {}))
+                ),
+            ),
         )
         raw = json.dumps(payload).encode()
         self.send_response(status)
@@ -136,8 +144,12 @@ def test_engine_status_does_not_drop_the_degraded_flag(stub_server, monkeypatch)
     """
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (200, {"status": "done", "memories": []}),
+        "GET /namespaces?limit=1": (200, {}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
+            200,
+            {"system": {"status": "done", "dreamingStatus": "done"}, "memories": []},
+        ),
     }
     _no_sleep(monkeypatch)
     status = engine_status("ws_acme")
@@ -162,17 +174,20 @@ def test_repeated_get_engine_keeps_the_probe_cache(stub_server, monkeypatch):
     """
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/container-tags/healthcheck/inferred": (404, {}),
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (200, {"status": "done", "memories": []}),
+        "GET /namespaces?limit=1": (200, {}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
+            200,
+            {"system": {"status": "done", "dreamingStatus": "done"}, "memories": []},
+        ),
     }
     _no_sleep(monkeypatch)
     first = get_engine()
     first.available()
-    probes = sum(1 for p, _ in StubState.bodies if p == "POST /v3/documents")
+    probes = sum(1 for p, _ in StubState.bodies if p == "POST /ns/org_brain_healthcheck/document")
     second = get_engine()
     second.available()
-    again = sum(1 for p, _ in StubState.bodies if p == "POST /v3/documents")
+    again = sum(1 for p, _ in StubState.bodies if p == "POST /ns/org_brain_healthcheck/document")
     assert first is second, "a new engine replaced the live one"
     assert probes == 1
     assert again == 1, "probe re-ran despite the cache"
@@ -202,38 +217,52 @@ def test_probe_deletes_its_document(stub_server, monkeypatch):
     """
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d-probe", "status": "queued"}),
-        "/v3/documents/d-probe": (200, {"status": "done", "memories": []}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d-probe"}),
+        "GET /ns/org_brain_healthcheck/document/d-probe?include=memories": (
+            200,
+            {"system": {"status": "done", "dreamingStatus": "done"}, "memories": []},
+        ),
     }
     _no_sleep(monkeypatch)
     engine = get_engine()
     engine.available()
-    deletions = [p for p, _ in StubState.bodies if p == "DELETE /v3/documents/d-probe"]
+    deletions = [
+        (p, json.loads(body or b"{}"))
+        for p, body in StubState.bodies
+        if p == "DELETE /ns/org_brain_healthcheck/document"
+    ]
     assert deletions, "probe document was never deleted"
+    assert deletions[-1][1] == {"ids": ["d-probe"]}
 
 
 def test_probe_cleans_up_even_when_extraction_succeeds(stub_server, monkeypatch):
     """The early return on a working engine must still clean up."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d-probe", "status": "queued"}),
-        "GET /v3/documents/d-probe": (
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d-probe"}),
+        "GET /ns/org_brain_healthcheck/document/d-probe?include=memories": (
             200,
-            {"status": "done", "memories": [{"id": "m1", "memory": "x", "isInference": False}]},
+            {
+                "system": {"status": "done", "dreamingStatus": "done"},
+                "memories": [{"id": "m1", "memory": "x", "isInference": False}],
+            },
         ),
     }
     _no_sleep(monkeypatch)
     engine = get_engine()
     assert engine.available().degraded is False
-    assert "DELETE /v3/documents/d-probe" in [p for p, _ in StubState.bodies]
+    assert "DELETE /ns/org_brain_healthcheck/document" in [p for p, _ in StubState.bodies]
 
 
 def test_probe_cleanup_failure_does_not_break_the_probe(stub_server, monkeypatch):
     """Cleanup is best effort: it must never turn a health check into an error."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d-probe", "status": "queued"}),
-        "/v3/documents/d-probe": (404, {"error": "Document not found"}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d-probe"}),
+        "GET /ns/org_brain_healthcheck/document/d-probe?include=memories": (
+            404,
+            {"error": "Document not found"},
+        ),
     }
     _no_sleep(monkeypatch)
     engine = get_engine()
@@ -259,8 +288,12 @@ def test_reachable_engine_without_a_model_is_degraded(stub_server, monkeypatch):
     """
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (200, {"status": "done", "memories": []}),
+        "GET /namespaces?limit=1": (200, {}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
+            200,
+            {"system": {"status": "done", "dreamingStatus": "done"}, "memories": []},
+        ),
     }
     engine = get_engine()
     _no_sleep(monkeypatch)
@@ -268,16 +301,72 @@ def test_reachable_engine_without_a_model_is_degraded(stub_server, monkeypatch):
     assert status.available is True
     assert status.degraded is True
     assert "no model provider" in status.detail
+    assert (
+        sum(
+            1
+            for path, _ in StubState.bodies
+            if path == "GET /ns/org_brain_healthcheck/document/d1?include=memories"
+        )
+        == 1
+    )
+
+
+def test_probe_failed_status_is_terminal(stub_server, monkeypatch):
+    _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
+    StubState.responses = {
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d-failed"}),
+        "GET /ns/org_brain_healthcheck/document/d-failed?include=memories": (
+            200,
+            {"system": {"status": "failed", "dreamingStatus": "running"}, "memories": []},
+        ),
+    }
+    _no_sleep(monkeypatch)
+    engine = get_engine()
+    assert engine.available().degraded is True
+    assert (
+        sum(
+            1
+            for path, _ in StubState.bodies
+            if path == "GET /ns/org_brain_healthcheck/document/d-failed?include=memories"
+        )
+        == 1
+    )
+
+
+def test_probe_keeps_polling_nonterminal_empty_results(stub_server, monkeypatch):
+    _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
+    StubState.responses = {
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d-pending"}),
+        "GET /ns/org_brain_healthcheck/document/d-pending?include=memories": (
+            200,
+            {"system": {"status": "done", "dreamingStatus": "running"}, "memories": []},
+        ),
+    }
+    _no_sleep(monkeypatch)
+    monkeypatch.setattr(engine_module, "PROBE_POLLS", 3)
+    engine = get_engine()
+    assert engine.available().degraded is True
+    assert (
+        sum(
+            1
+            for path, _ in StubState.bodies
+            if path == "GET /ns/org_brain_healthcheck/document/d-pending?include=memories"
+        )
+        == 3
+    )
 
 
 def test_a_working_engine_is_not_degraded(stub_server, monkeypatch):
     """A probe that derives a memory means extraction genuinely works."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
             200,
-            {"status": "done", "memories": [{"id": "m1", "memory": "x", "isInference": True}]},
+            {
+                "system": {"status": "done", "dreamingStatus": "done"},
+                "memories": [{"id": "m1", "memory": "x", "isInference": True}],
+            },
         ),
     }
     engine = get_engine()
@@ -291,51 +380,59 @@ def test_probe_writes_only_to_the_healthcheck_tag(stub_server, monkeypatch):
     """Probing must never write into a company's own container."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
             200,
-            {"status": "done", "memories": [{"id": "m1", "memory": "x", "isInference": True}]},
+            {
+                "system": {"status": "done", "dreamingStatus": "done"},
+                "memories": [{"id": "m1", "memory": "x", "isInference": True}],
+            },
         ),
     }
     engine = get_engine()
     _no_sleep(monkeypatch)
     engine.available()
     written = [
-        json.loads(body or b"{}").get("containerTag", "")
+        (path, json.loads(body or b"{}"))
         for path, body in StubState.bodies
-        if path == "POST /v3/documents"
+        if path == "POST /ns/org_brain_healthcheck/document"
     ]
     assert written, "probe never wrote its document"
-    assert all(tag.startswith("org_brain_healthcheck") for tag in written), written
+    assert all(payload["dreaming"] == "instant" for _, payload in written)
+    assert all(set(payload) == {"content", "dreaming"} for _, payload in written)
 
 
 def test_unreachable_engine_is_not_called_degraded(stub_server, monkeypatch):
     """A dead engine is unavailable, which is a different and clearer fault."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
-    StubState.responses = {"/v3/container-tags/healthcheck/inferred": (401, {})}
+    StubState.responses = {"GET /namespaces?limit=1": (404, {})}
     engine = get_engine()
     status = engine.available()
     assert status.available is False
     assert status.degraded is False
+    assert "GET /namespaces?limit=1" in [path for path, _ in StubState.bodies]
 
 
 def test_probe_result_is_cached(stub_server, monkeypatch):
     """The overview path must not re-probe on every request."""
     _configure(monkeypatch, supermemory_base_url=_url(stub_server), supermemory_timeout="2")
     StubState.responses = {
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
             200,
-            {"status": "done", "memories": [{"id": "m1", "memory": "x", "isInference": True}]},
+            {
+                "system": {"status": "done", "dreamingStatus": "done"},
+                "memories": [{"id": "m1", "memory": "x", "isInference": True}],
+            },
         ),
     }
     engine = get_engine()
     _no_sleep(monkeypatch)
     engine.available()
-    first = sum(1 for p, _ in StubState.bodies if p == "POST /v3/documents")
+    first = sum(1 for p, _ in StubState.bodies if p == "POST /ns/org_brain_healthcheck/document")
     engine.available()
     engine.available()
-    second = sum(1 for p, _ in StubState.bodies if p == "POST /v3/documents")
+    second = sum(1 for p, _ in StubState.bodies if p == "POST /ns/org_brain_healthcheck/document")
     assert first == 1
     assert second == 1, "probe re-ran inside the cache window"
 
@@ -409,32 +506,34 @@ def test_unreachable_engine_never_raises():
     engine = SupermemoryEngine("http://127.0.0.1:9", "k", timeout=0.5)
     assert engine.available().available is False
     assert engine.ingest("content", "org_ws") == ""
-    assert engine.derived("d1") == []
+    assert engine.derived("d1", "org_ws") == []
     assert engine.review("org_ws", "m1", "approve") is False
 
 
 def test_auth_failure_is_not_availability(stub_server):
-    StubState.responses = {"/v3/container-tags/healthcheck/inferred": (401, {})}
+    StubState.responses = {"GET /namespaces?limit=1": (401, {})}
     engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "bad", timeout=2.0)
     assert engine.available().available is False
 
 
-def test_empty_tag_404_still_counts_as_reachable(stub_server, monkeypatch):
-    """404 means the engine answered: the tag simply has no queue yet."""
+def test_namespace_list_200_runs_the_model_probe(stub_server, monkeypatch):
+    """A successful namespace read proves reachability and continues probing."""
     StubState.responses = {
-        "/v3/container-tags/healthcheck/inferred": (404, {}),
-        # available() still runs the extraction probe after a 404; keep it
-        # instant so this case does not sit on the full PROBE_POLLS window.
-        "/v3/documents": (200, {"id": "d1", "status": "queued"}),
-        "/v3/documents/d1": (
+        "GET /namespaces?limit=1": (200, {}),
+        "POST /ns/org_brain_healthcheck/document": (200, {"id": "d1"}),
+        "GET /ns/org_brain_healthcheck/document/d1?include=memories": (
             200,
-            {"status": "done", "memories": [{"id": "m1", "memory": "x", "isInference": True}]},
+            {
+                "system": {"status": "done", "dreamingStatus": "done"},
+                "memories": [{"id": "m1", "memory": "x", "isInference": True}],
+            },
         ),
     }
     _no_sleep(monkeypatch)
     engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
     assert engine.available().available is True
     assert engine.available().degraded is False
+    assert "GET /namespaces?limit=1" in [path for path, _ in StubState.bodies]
 
 
 # --- the review queue contract -------------------------------------------
@@ -443,42 +542,51 @@ def test_empty_tag_404_still_counts_as_reachable(stub_server, monkeypatch):
 def test_derived_facts_map_to_the_documented_shape(stub_server):
     """Derived facts come from the document itself, inferences only.
 
-    Live proof against the self-hosted engine: GET /v3/documents/{id} returns
-    every memory with an isInference flag, while the container's /inferred list
-    reported an empty queue for the very document that had produced an
-    inference. Only an inference needs a human decision, so a verbatim memory
-    is filtered out here.
+    v5 returns each memory's inference, forgotten, and latest flags. Only a
+    current inference needs a human decision.
     """
     StubState.responses = {
-        "/v3/documents/d1": (
+        "GET /ns/org_ws/document/d1?include=memories": (
             200,
             {
-                "status": "done",
                 "memories": [
                     {
                         "id": "mem_a",
                         "memory": "The billing migration ships in Q3.",
-                        "parentCount": 4,
                         "createdAt": "2026-01-15T10:30:00.000Z",
                         "isInference": True,
+                        "isForgotten": False,
+                        "isLatest": True,
                     },
-                    {"id": "mem_b", "memory": "   ", "parentCount": 1, "isInference": True},
+                    {"id": "mem_b", "memory": "   ", "isInference": True},
                     {
                         "id": "mem_c",
                         "memory": "A verbatim quote.",
-                        "parentCount": 1,
                         "isInference": False,
+                    },
+                    {
+                        "id": "mem_d",
+                        "memory": "Forgotten inference.",
+                        "isInference": True,
+                        "isForgotten": True,
+                    },
+                    {
+                        "id": "mem_e",
+                        "memory": "Superseded inference.",
+                        "isInference": True,
+                        "isLatest": False,
                     },
                 ],
             },
         )
     }
     engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
-    facts = engine.derived("d1")
-    assert len(facts) == 1, "blank text and non-inferences must be dropped"
+    facts = engine.derived("d1", "org_ws")
+    assert len(facts) == 1, "blank, non-inferred, forgotten, and superseded rows must be dropped"
     assert facts[0].memory_id == "mem_a"
-    assert facts[0].support_count == 4
-    assert facts[0].confidence_hint == "strong"
+    assert facts[0].support_count == 0
+    assert facts[0].confidence_hint == "weak"
+    assert StubState.bodies[-1][0] == "GET /ns/org_ws/document/d1?include=memories"
 
 
 def test_review_rejects_an_unknown_action(stub_server):
@@ -488,24 +596,61 @@ def test_review_rejects_an_unknown_action(stub_server):
         engine.review("org_ws", "mem_a", "approv")
 
 
-def test_review_sends_the_documented_action(stub_server):
+def test_review_decline_deletes_the_memory_by_id(stub_server):
+    StubState.responses = {"DELETE /ns/org_ws/memories": (200, {"errors": []})}
     engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
     assert engine.review("org_ws", "mem_a", "decline") is True
     path, body = StubState.bodies[-1]
-    assert path == "POST /v3/container-tags/org_ws/inferred/mem_a/review"
-    assert json.loads(body)["action"] == "decline"
+    assert path == "DELETE /ns/org_ws/memories"
+    assert json.loads(body) == {"ids": ["mem_a"]}
 
 
-def test_ingest_sends_the_container_tag(stub_server):
-    """The container tag on the write is the isolation boundary; omitting it
-    would file a company's content outside its own namespace."""
-    StubState.responses = {"/v3/documents": (200, {"id": "d1", "status": "queued"})}
+def test_review_decline_error_id_returns_false(stub_server):
+    StubState.responses = {"DELETE /ns/org_ws/memories": (200, {"errors": [{"id": "mem_a"}]})}
+    engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
+    assert engine.review("org_ws", "mem_a", "decline") is False
+
+
+def test_review_approve_uses_the_remaining_legacy_route(stub_server):
+    route = "POST /v3/container-tags/org_ws/inferred/mem_a/review"
+    StubState.responses = {route: (200, {})}
+    engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
+    assert engine.review("org_ws", "mem_a", "approve") is True
+    path, body = StubState.bodies[-1]
+    assert path == route
+    assert json.loads(body)["action"] == "approve"
+
+
+def test_review_legacy_route_410_returns_false(stub_server):
+    route = "POST /v3/container-tags/org_ws/inferred/mem_a/review"
+    StubState.responses = {route: (410, {"error": "legacy_api_unavailable"})}
+    engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
+    assert engine.review("org_ws", "mem_a", "undo") is False
+
+
+def test_ingest_uses_the_namespace_path_and_v5_body(stub_server):
+    StubState.responses = {"/ns/org_ws/document": (200, {"id": "d1"})}
     engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
     assert engine.ingest("Some content", "org_ws", {"team": "platform"}) == "d1"
-    _, body = StubState.bodies[-1]
+    path, body = StubState.bodies[-1]
+    assert path == "POST /ns/org_ws/document"
     payload = json.loads(body)
-    assert payload["containerTag"] == "org_ws"
-    assert payload["metadata"] == {"team": "platform"}
+    assert payload == {"content": "Some content", "metadata": {"team": "platform"}}
+    assert "containerTag" not in payload
+    assert "customId" not in payload
+
+
+def test_forget_deletes_the_namespace(stub_server):
+    engine = SupermemoryEngine(f"http://127.0.0.1:{stub_server.server_port}", "k", timeout=2.0)
+    engine.forget("org_ws")
+    assert StubState.bodies[-1] == ("DELETE /ns/org_ws", b"")
+
+
+def test_engine_source_only_keeps_legacy_review_route():
+    source = Path(engine_module.__file__).read_text()
+    assert "/v4/" not in source
+    assert source.count("/v3/") == 1
+    assert "/v3/container-tags/{container_tag}/inferred/{memory_id}/review" in source
 
 
 # --- the local floor ------------------------------------------------------
@@ -514,7 +659,7 @@ def test_ingest_sends_the_container_tag(stub_server):
 def test_deterministic_engine_claims_no_inference():
     """It must not report derivation it never performed."""
     engine = DeterministicEngine()
-    assert engine.derived("d1") == []
+    assert engine.derived("d1", "org_ws") == []
     status = engine.available()
     assert status.available is True
     assert "no inference" in status.detail

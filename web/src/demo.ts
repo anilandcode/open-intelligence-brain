@@ -419,7 +419,7 @@ export function createDemoClient(): BrainClient {
         ]),
       };
     },
-    overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
+    overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.filter(k => k.status === "canonical").length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
     sources: async () => copy(sources),
     proposals: async () => copy(proposals.filter(p => p.status === "proposed")),
     knowledgeRecord: async key => copy(find(allKnowledge(), key)),
@@ -514,7 +514,7 @@ export function createDemoClient(): BrainClient {
       };
     },
     knowledgeRevisions: async key => copy(revisions.get(key) ?? []),
-    supersedeKnowledge: async (key, statement, rationale, note) => {const k=find(knowledge,key);k.statement=statement;k.rationale=rationale;k.version++;k.revision_count++;k.approved_at=date();const original=revisions.get(key)![0];revisions.get(key)!.unshift({...original,id:id("revision"),revision:k.version,statement,rationale,change_note:note,approved_at:k.approved_at});event("knowledge.revised",statement);return copy(k);},
+    supersedeKnowledge: async (key, statement, rationale, note) => {const k=find(knowledge,key);k.last_reviewed_at=date();k.statement=statement;k.rationale=rationale;k.version++;k.revision_count++;k.approved_at=date();const original=revisions.get(key)![0];revisions.get(key)!.unshift({...original,id:id("revision"),revision:k.version,statement,rationale,change_note:note,approved_at:k.approved_at});event("knowledge.revised",statement);return copy(k);},
     approveProposal: async (key, statement, rationale, _tags, asNew, chosen, dates) => {
       const p = find(proposals, key);
       const chosenRefs = chosen ?? (typeof _tags === "object" && !Array.isArray(_tags) && _tags !== null && "entities" in _tags ? (_tags as { entities?: EntityRef[] }).entities : undefined);
@@ -800,6 +800,15 @@ export function createDemoClient(): BrainClient {
       event("knowledge.reviewed", k.statement);
       return copy(k);
     },
+    checkup: async (limit = 300) => {
+      const live = knowledge.filter(k => k.status === "canonical");
+      const open = live.filter(k => !k.last_reviewed_at);
+      const items = open.slice(0, limit).map(k => ({ knowledge: copy(k), problems: k.statement.split(/\s+/).length < 6 ? ["short" as const] : [], suggestion: null }));
+      return { remaining: open.length, kept: live.length - open.length, retired: knowledge.filter(k => k.status === "retired").length, items };
+    },
+    retiredKnowledge: async () => copy(knowledge.filter(k => k.status === "retired")),
+    retireKnowledge: async key => { const k = find(knowledge, key); k.status = "retired"; event("knowledge.retired", k.statement); return copy(k); },
+    restoreKnowledge: async key => { const k = find(knowledge, key); k.status = "canonical"; event("knowledge.restored", k.statement); return copy(k); },
     gardening: async () => {
       const live = knowledge.filter(k => k.status === "canonical");
       const item = (k: Knowledge, detail: string) => ({ knowledge_id: k.id, statement: k.statement, detail });

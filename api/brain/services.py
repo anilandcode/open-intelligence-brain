@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -10,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import DateTime, and_, func, or_, select, update
+from sqlalchemy import DateTime, and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, actor_ref, workspace_counts
@@ -42,6 +43,8 @@ from .extraction import (
     looks_time_sensitive,
     normalize_tags,
     parse_tags,
+    readable_statement,
+    sentence_spans,
     statement_key,
     statement_terms,
     summarize,
@@ -115,16 +118,8 @@ def content_hash(content: str) -> str:
 
 
 def extract_spans(content: str) -> list[tuple[int, int, str]]:
-    spans: list[tuple[int, int, str]] = []
-    for match in re.finditer(r"[^.!?\n]+(?:[.!?]+|$)", content):
-        raw = match.group(0)
-        leading = len(raw) - len(raw.lstrip())
-        text = raw.strip()
-        if not text:
-            continue
-        start = match.start() + leading
-        spans.append((start, start + len(text), text))
-    return spans
+    """Exact sentence spans of a source: (start, end, text)."""
+    return sentence_spans(content)
 
 
 def audit(
@@ -157,39 +152,45 @@ def audit(
     )
 
 
+# A label needs the sentence to state the thing, not merely mention the word:
+# "local decision control" is not a decision and "no preferred length" is not
+# a belief. Anything unclear is a plain fact, which a reviewer can relabel.
+_STATEMENT_TYPES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, re.compile(pattern))
+    for kind, pattern in (
+        ("question", r"\?[\"'”’)]*$|^(?:how to|what is|why do|when should)\b"),
+        ("thesis", r"\b(?:because|therefore|means that)\b"),
+        (
+            "decision",
+            r"^(?:the |our )?(?:key |critical |final |main )?decision(?: is| was)?\s*(?::|to\b|that\b)"
+            r"|\b(?:we|i|they|he|she|team|board|company)(?: have| has|'ve)?(?: all| finally)? "
+            r"(?:decided|chose|agreed|settled on)\b"
+            r"|\b(?:was|were|been|is) (?:decided|agreed) (?:to|that|on)\b",
+        ),
+        (
+            "lesson",
+            r"\b(?:we|i|they|he|she|team)(?: have| has|'ve)? (?:learned|learnt|realized|realised)\b"
+            r"|^(?:the |our |key )?lessons?(?: learned)?(?: is| was)?\s*(?::|that\b)",
+        ),
+        ("belief", r"\b(?:believe|believes|should|prefer|prefers|matters)\b(?!-)"),
+        ("framework", r"\b(?:framework|principles?|methodology)\b"),
+        (
+            "evidence",
+            r"\b(?:(?:data|research|evidence) shows?|(?:study|survey) found|we measured)\b",
+        ),
+        ("story", r"\b(?:for example|an example of|case study|case of|the story of)\b"),
+    )
+)
+
+
 def classify_statement(statement: str) -> str:
-    lowered = statement.lower()
-    # Check thesis before decision/belief because "because" + "should" is common
-    if any(word in lowered for word in ("because", "therefore", "means that")):
-        return "thesis"
-    if any(word in lowered for word in ("believe", "should", "prefer", "matters")):
-        return "belief"
-    if any(word in lowered for word in ("learned", "lesson", "realized")):
-        return "lesson"
-    # "decided" and "decision" — use word boundary to avoid matching "decisions" in evidence sentences
-    if re.search(r"\b(?:decided|decision|chose)\b", lowered):
-        return "decision"
-    if any(
-        word in lowered for word in ("framework", "model", "principle", "approach", "methodology")
-    ):
-        return "framework"
-    if any(
-        word in lowered
-        for word in ("evidence", "data shows", "research shows", "study found", "measured")
-    ):
-        return "evidence"
-    if any(word in lowered for word in ("story", "example", "case", "instance", "scenario")):
-        return "story"
-    if "?" in lowered or any(
-        word in lowered for word in ("how to", "what is", "why do", "when should")
-    ):
-        return "question"
-    return "fact"
+    lowered = statement.lower().strip()
+    return next((kind for kind, rule in _STATEMENT_TYPES if rule.search(lowered)), "fact")
 
 
 def extract_candidates(content: str) -> list[tuple[str, str]]:
     candidates = [
-        re.sub(r"\s+", " ", text)
+        readable_statement(text)
         for _, _, text in extract_spans(content)
         if 35 <= len(text) <= 600 and not is_low_value_fragment(text)
     ]
@@ -459,7 +460,7 @@ def add_source_version(
             if span.span_hash in previous_hashes:
                 skipped_unchanged += 1
                 continue
-            statement = re.sub(r"\s+", " ", text)
+            statement = readable_statement(text)
             kind = classify_statement(statement)
             said_suffix = f" Said by {span.speaker} in the transcript." if span.speaker else ""
             candidates.append(
@@ -780,8 +781,13 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
         return 0
     if not source.engine_document_id:
         return 0
+    try:
+        tag = container_tag_for(source.workspace_id)
+    except ContainerTagRejected as exc:
+        log.warning("engine derived sync skipped: %s", exc)
+        return 0
     allow_auto_approval = _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(scope.permitted)
-    facts = engine.derived(source.engine_document_id, limit=limit)
+    facts = engine.derived(source.engine_document_id, container_tag=tag, limit=limit)
     if not facts:
         return 0
     facts = [f for f in facts if f.memory_id and f.text]
@@ -945,8 +951,13 @@ def approve_proposal(
     update_target: Knowledge | None = None,
     entities: list[EntityRef] | None = None,
     timeframe: dict[str, datetime | None] | None = None,
+    confirmed: bool = False,
 ) -> Knowledge:
     """Make a proposal canonical.
+
+    `confirmed` says a person read this one item, so it need not come up again
+    in the checkup of approved knowledge. Bulk and automatic approval leave it
+    unset.
 
     `timeframe` holds the reviewer's `as_of`, `review_by` and `expires_at`
     (only the keys present are applied). A time-sensitive proposal with no
@@ -1008,6 +1019,8 @@ def approve_proposal(
         ),
     )
     apply_timeframe(canonical, timeframe, proposal.time_sensitive)
+    if confirmed:
+        canonical.last_reviewed_at = datetime.now(UTC)
     _refresh_embedding(canonical)
     proposal.status = "approved"
     db.add(canonical)
@@ -1364,6 +1377,8 @@ def supersede_knowledge(
     change_note: str,
     actor: WorkspaceAccess | None = None,
 ) -> Knowledge:
+    if item.status == "retired":
+        raise ValueError("Restore this item before changing its wording")
     current = db.scalar(
         select(KnowledgeRevision)
         .where(KnowledgeRevision.knowledge_id == item.id)
@@ -1389,6 +1404,8 @@ def supersede_knowledge(
     item.statement = statement
     item.rationale = rationale
     item.version = revision
+    # Someone just wrote this wording, which is a check of it.
+    item.last_reviewed_at = datetime.now(UTC)
     _refresh_embedding(item)
     audit(
         db,
@@ -1825,28 +1842,70 @@ def integrity_snapshot(db: Session, scope: ReadScope) -> dict:
     }
 
 
-# Question words that carry no topic. Kept separate from `_query_terms`'s list
-# so search recall is unchanged; this only decides what an answer must cover.
+# Words in a question that name no topic. Kept separate from `_query_terms`'s
+# list so search recall is unchanged; this only decides what an answer must cover.
 _QUESTION_WORDS = frozenset(
     "who why whom whose did was were can could should would will tell know "
-    "explain describe give list show any some there their they them its".split()
+    "explain describe give list show any some there their they them its for not "
+    "you get gets has had his her all out per one use used many much long often "
+    "than then under been being let may must want need".split()
 )
+_SUFFIXES = ("ations", "ation", "ings", "ing", "ed", "es", "s", "ly", "e", "y")
+
+# An answer must cover at least half of what the question is about, counting
+# rare words for more than common ones. Chosen on eval_sets/baseline.json and
+# checked on the held-out eval_sets/studio.json.
+ANSWER_COVERAGE = 0.5
 
 
 def _stem(word: str) -> str:
-    """Crude shared prefix so 'pricing' meets 'price' and 'customers' meets 'customer'."""
-    return word[:5] if len(word) > 5 else word.rstrip("s") or word
+    """Strip one ending, so 'pricing' meets 'price' but 'agentic' never meets 'agent'."""
+    if word.endswith("ies"):
+        word = f"{word[:-3]}y"
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            break
+    return word[:-1] if len(word) > 4 and word[-1] == word[-2] else word
 
 
 def _answer_terms(question: str) -> list[str]:
+    """Distinct stems of the question's topic words."""
     return list(
-        dict.fromkeys(term for term in _query_terms(question) if term not in _QUESTION_WORDS)
+        dict.fromkeys(_stem(term) for term in _query_terms(question) if term not in _QUESTION_WORDS)
     )
 
 
-def coverage(question_terms: list[str], item: Knowledge) -> float:
-    """Share of the question's topic terms that appear in an approved item."""
-    if not question_terms:
+def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, float]:
+    """How much each term says about the topic: rarer among readable facts is more.
+
+    A word no approved fact contains weighs most, so a question about something
+    the Brain has never heard of is not answered on the strength of its common
+    words. Counted inside the caller's scope, so it reveals nothing private.
+    """
+    if not terms:
+        return {}
+    statement = func.lower(Knowledge.statement)
+    row = db.execute(
+        scope.apply(
+            select(
+                func.count(Knowledge.id),
+                *(func.sum(case((statement.contains(term), 1), else_=0)) for term in terms),
+            ).where(Knowledge.status == "canonical"),
+            Knowledge,
+        )
+    ).one()
+    total = row[0] or 0
+    return {
+        term: math.log(1 + total / (0.5 + (found or 0)))
+        for term, found in zip(terms, row[1:], strict=True)
+    }
+
+
+def coverage(weights: dict[str, float], item: Knowledge) -> float:
+    """Weighted share of the question's topic terms that appear in an approved item."""
+    total = sum(weights.values())
+    if not total:
         return 0.0
     # A templated rationale ("Candidate extracted from an immutable source
     # span…") is on almost every item. Counting it let any question containing
@@ -1855,19 +1914,7 @@ def coverage(question_terms: list[str], item: Knowledge) -> float:
     words = {
         _stem(word) for word in re.findall(r"[a-z0-9]+", f"{item.statement} {rationale}".lower())
     }
-    hits = sum(1 for term in question_terms if _stem(term) in words)
-    return hits / len(question_terms)
-
-
-def _required_hits(term_count: int) -> int:
-    """Topic terms an item must contain to count as answering.
-
-    Short questions need one (a three-word question often has one decisive
-    term); longer ones need 40 percent: 4→2, 5→2, 6→3, 8→4.
-    """
-    if term_count <= 3:
-        return 1
-    return -(-term_count * 2 // 5)
+    return sum(weight for term, weight in weights.items() if term in words) / total
 
 
 def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
@@ -1905,16 +1952,15 @@ def grounded_candidates(
 ) -> tuple[list[Knowledge], list[Knowledge]]:
     """Return the search pool and all ranked answers before any display limits."""
     candidates = search_knowledge(db, scope, question, limit=12)
-    terms = _answer_terms(question)
-    needed = _required_hits(len(terms))
+    weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
-    scores = {item.id: coverage(terms, item) if terms else 0.0 for item in candidates}
+    scores = {item.id: coverage(weights, item) for item in candidates}
     # Expired knowledge can still appear as a labelled near match in Ask.
     answering = [
         item
         for item in candidates
         if not is_expired(item)
-        and (item.id in semantic or (terms and scores[item.id] * len(terms) >= needed - 1e-9))
+        and (item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9)
     ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
@@ -1936,7 +1982,8 @@ def answer_question(
 
     With a chat model configured (and `write`), the answer is written in the
     model's words from the matching items and checked sentence by sentence
-    (`answers.py`); otherwise it quotes the approved statements.
+    (`answers.py`); otherwise it quotes the approved statements, one per line,
+    so separate facts are never run together as if they were one answer.
     """
     candidates, answering = grounded_candidates(db, scope, question)
     matches = answering[:5]
@@ -2005,7 +2052,7 @@ def answer_question(
                 dropped_sentences=written.dropped + len(written.sentences) - len(sentences),
             )
     quoted = matches[:3]
-    statements = " ".join(item.statement.rstrip(".") + "." for item in quoted)
+    statements = "\n".join(item.statement.strip() for item in quoted)
     return ChatResponse(
         answer=statements,
         citations=cite(quoted),
