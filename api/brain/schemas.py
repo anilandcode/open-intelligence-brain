@@ -232,6 +232,17 @@ class ProposalRead(BaseModel):
         return value if isinstance(value, list) else []
 
 
+class DreamRunRead(BaseModel):
+    id: str
+    status: Literal["pending", "running", "done", "failed"]
+    requested_at: datetime
+    not_before: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    stats: dict[str, int | str] = Field(default_factory=dict)
+    error: str = ""
+
+
 class ApprovalRequest(BaseModel):
     statement: str | None = Field(default=None, min_length=3, max_length=5_000)
     rationale: str | None = Field(default=None, max_length=10_000)

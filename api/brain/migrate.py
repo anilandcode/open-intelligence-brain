@@ -18,7 +18,14 @@ from .database import engine
 # Tables that gain a workspace_id, in dependency order. Child tables
 # (source_versions, source_spans, proposal_evidence, knowledge_revisions)
 # deliberately do not: they are reached through their parent.
-_SCOPED_TABLES = ("sources", "proposals", "knowledge", "knowledge_edges", "audit_events")
+_SCOPED_TABLES = (
+    "sources",
+    "proposals",
+    "knowledge",
+    "knowledge_edges",
+    "audit_events",
+    "dream_runs",
+)
 
 _DEFAULT = "ws_default"
 
@@ -165,6 +172,7 @@ def apply_workspace_rls() -> list[str]:
         return []
     tables = (
         "knowledge_edges",
+        "dream_runs",
         "connections",
         "vault_entries",
         "tool_calls",
@@ -419,6 +427,17 @@ def add_workspace_columns() -> list[str]:
             text("CREATE INDEX IF NOT EXISTS ix_workspaces_slug ON workspaces (slug)")
         )
     return applied
+
+
+def ensure_dream_runs_table() -> list[str]:
+    """Create the workspace-scoped dreaming queue and its pending-work index."""
+    from .models import DreamRun
+
+    existed = "dream_runs" in _existing_columns(engine)
+    DreamRun.__table__.create(engine, checkfirst=True)
+    for index in DreamRun.__table__.indexes:
+        index.create(engine, checkfirst=True)
+    return [] if existed else ["dream_runs"]
 
 
 def add_memory_relation_schema() -> list[str]:

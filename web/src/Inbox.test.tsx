@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { InboxView } from "./LivePages";
 import { BrainClientContext, type BrainClient } from "./client";
 import { createDemoClient } from "./demo";
-import type { Proposal, SourceVersion } from "./api";
+import type { DreamRun, Proposal, SourceVersion } from "./api";
 
 function proposal(id: string, sourceId: string, title: string, statement: string): Proposal {
   return { id, source_id: sourceId, source_title: title, type: "decision", statement, rationale: "", source_excerpt: statement, status: "proposed", critic_notes: "", tags: "[]", created_at: "2026-10-27T10:00:00Z" };
@@ -15,18 +15,39 @@ const queue = [
   proposal("p3", "s2", "Hiring notes", "We hire a second designer this quarter."),
 ];
 
-function renderInbox(client: Partial<BrainClient>, proposals = queue) {
+function renderInbox(client: Partial<BrainClient>, proposals = queue, canRunDreaming = false) {
   const onChanged = vi.fn(async () => {});
   const onNotice = vi.fn();
   render(
     <BrainClientContext.Provider value={{ ...createDemoClient(), ...client } as BrainClient}>
-      <InboxView proposals={proposals} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()}/>
+      <InboxView proposals={proposals} canRunDreaming={canRunDreaming} onChanged={onChanged} onNotice={onNotice} onError={vi.fn()}/>
     </BrainClientContext.Provider>,
   );
   return { onChanged, onNotice };
 }
 
 describe("review inbox", () => {
+  it("shows dreaming stats and lets workspace admins queue a pass", async () => {
+    const run: DreamRun = {
+      id: "dream-1",
+      status: "done",
+      requested_at: "2026-12-24T12:00:00Z",
+      not_before: "2026-12-24T12:00:00Z",
+      started_at: "2026-12-24T12:00:00Z",
+      finished_at: "2026-12-24T12:01:00Z",
+      stats: { duplicates_flagged: 2, relations_refreshed: 1, derived_created: 3 },
+      error: "",
+    };
+    const dreaming = vi.fn(async () => [run]);
+    const runDreaming = vi.fn(async () => ({ ...run, id: "dream-2", status: "pending" as const }));
+    const { onNotice } = renderInbox({ dreaming, runDreaming }, queue, true);
+
+    expect(await screen.findByText(/2 duplicates flagged, 1 relations refreshed, 3 inferred proposals/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    await waitFor(() => expect(runDreaming).toHaveBeenCalledOnce());
+    expect(onNotice).toHaveBeenCalledWith("Dreaming pass queued.");
+  });
+
   it("groups proposals by source", () => {
     renderInbox({});
     expect(screen.getByRole("group", { name: "Pricing notes" })).toBeTruthy();
