@@ -243,7 +243,10 @@ export type Proposal = {
   conflict_note?: string | null;
   // "update" or "contradiction" when the claim changes an approved item the
   // caller can read; approving an update revises that item instead of adding one.
-  relation?: "new" | "update" | "contradiction";
+  relation?: "new" | "update" | "contradiction" | "extends" | "derives";
+  inferred?: boolean;
+  derived_from?: string[];
+  premises?: Array<{ id: string; statement: string }>;
   target_knowledge_id?: string | null;
   target_statement?: string;
   confidence?: number | null;
@@ -257,6 +260,9 @@ export type Proposal = {
 export type Timeframe = { as_of?: string | null; review_by?: string | null; expires_at?: string | null };
 export type GardenItem = { knowledge_id: string; statement: string; detail: string; related_id?: string | null };
 export type GardenSection = "due_for_review" | "expired" | "source_changed" | "conflicts" | "duplicates" | "unused";
+export type CheckupProblem = "cut_off" | "formatting" | "short";
+export type CheckupItem = { knowledge: Knowledge; problems: CheckupProblem[]; suggestion: string | null };
+export type Checkup = { remaining: number; kept: number; retired: number; items: CheckupItem[] };
 export type Gardening = Record<GardenSection, GardenItem[]> & { generated_at: string; counts: Record<GardenSection, number>; total: number };
 
 export type EntityKind = "person" | "company" | "project" | "topic";
@@ -275,6 +281,7 @@ export type Knowledge = {
   rationale: string;
   source_excerpt: string;
   status: string;
+  inferred?: boolean;
   version: number;
   approved_at: string;
   valid_from?: string;
@@ -306,6 +313,17 @@ export type KnowledgeRevision = {
   source_excerpt: string;
   change_note: string;
   approved_at: string;
+};
+
+export type KnowledgeEdge = {
+  id: string;
+  relation: "updates" | "extends" | "derives";
+  direction: "outgoing" | "incoming";
+  other_id: string;
+  other_statement: string;
+  other_status: string;
+  proposal_id: string | null;
+  created_at: string;
 };
 
 export type Integrity = {
@@ -795,6 +813,7 @@ export type GraphMemory = {
   content: string | null;
   version: number;
   memoryRelations: Record<string, string>;
+  isInferred?: boolean;
   validTo?: string | null;
   supersededBy?: string | null;
   valid_from?: string | null;
@@ -802,7 +821,7 @@ export type GraphMemory = {
   superseded_by?: string | null;
 };
 export type GraphDocument = { id: string; title: string; summary: string; documentType: string; createdAt: string; updatedAt: string; memories: GraphMemory[] };
-export type GraphEdge = { source: string; target: string; edgeType: string };
+export type GraphEdge = { source: string; target: string; edgeType: string; edgeId?: string; createdAt?: string };
 export type GraphEntity = { id: string; name: string; kind: string; memoryCount: number };
 export type Graph = { documents: GraphDocument[]; edges: GraphEdge[]; entities?: GraphEntity[] };
 
@@ -1129,6 +1148,8 @@ export const api = {
   knowledgeRecord: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}`),
   knowledgeRevisions: (id: string) =>
     request<KnowledgeRevision[]>(`/api/v1/knowledge/${id}/revisions`),
+  knowledgeEdges: (id: string) =>
+    request<KnowledgeEdge[]>(`/api/v1/knowledge/${id}/edges`),
   supersedeKnowledge: (
     id: string,
     statement: string,
@@ -1214,6 +1235,11 @@ export const api = {
     request<Knowledge>(`/api/v1/knowledge/${id}/timeframe`, { method: "PATCH", body: JSON.stringify(changes) }),
   markReviewed: (id: string, nextReviewDays: number | null = 90) =>
     request<Knowledge>(`/api/v1/knowledge/${id}/reviewed`, { method: "POST", body: JSON.stringify({ next_review_days: nextReviewDays }) }),
+  checkup: (limit = 300) => request<Checkup>(`/api/v1/knowledge/checkup?limit=${limit}`),
+  retiredKnowledge: () => request<Knowledge[]>("/api/v1/knowledge/retired"),
+  retireKnowledge: (id: string, reason: string) =>
+    request<Knowledge>(`/api/v1/knowledge/${id}/retire`, { method: "POST", body: JSON.stringify({ reason }) }),
+  restoreKnowledge: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}/restore`, { method: "POST" }),
   gardening: () => request<Gardening>("/api/v1/gardening"),
   sendGardening: (force = false) =>
     request<{ sent: boolean; reason: string; text: string }>(`/api/v1/routines/gardening/send${force ? "?force=true" : ""}`, { method: "POST" }),

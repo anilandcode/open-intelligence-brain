@@ -77,3 +77,15 @@ def test_baseline_facts_are_approved_through_the_approval_endpoint(client, heade
         ).all()
     assert len(approvals) == sum(len(doc["facts"]) for doc in read_set("baseline")["documents"])
     assert all(event.actor_kind != "system" for event in approvals)
+
+
+def test_held_out_set_answers_what_it_knows_and_declines_the_rest(client, headers):
+    """Questions the answer rules were not tuned on, near misses included."""
+    assert check_set(read_set("studio")) == []
+    with SessionLocal() as db:
+        workspace_id = ensure_default_workspace(db).id
+        db.commit()
+    summary = run_set(client, headers, workspace_id, "studio")["summary"]
+    if engine.dialect.name == "sqlite":
+        assert summary["passed"] == summary["questions"]
+    assert summary["false_answers"] == 0

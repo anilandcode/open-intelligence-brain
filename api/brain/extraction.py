@@ -90,6 +90,72 @@ def chunk_content(content: str, max_chunk: int = MAX_CHUNK, overlap: int = OVERL
     return chunks
 
 
+# --- sentence boundaries and readable wording --------------------------------
+
+_ABBREVIATIONS = frozenset(
+    "e.g i.e mr mrs ms dr prof st vs approx est fig no nos inc ltd co corp dept jan feb mar apr "
+    "jun jul aug sep sept oct nov dec".split()
+)
+_SENTENCE_STOP = re.compile(r"[.!?]+[\"'”’)\]*_]*(?=\s|$)")
+
+
+def _ends_sentence(line: str, start: int, stop: re.Match[str]) -> bool:
+    """Whether the punctuation at `stop` closes the sentence begun at `start`.
+
+    A full stop inside a link, domain, file name or decimal is never followed
+    by a space, so it never gets here. What is left to rule out: "e.g. this",
+    "J. Smith", "No. 4", "1. A numbered item" and "etc. and more".
+    """
+    if stop.group(0) != "." or stop.end() >= len(line):
+        return True
+    before = line[start : stop.start()]
+    word = re.split(r"[\s(\[\"'“‘]", before)[-1].lower()
+    following = line[stop.end() :].lstrip()
+    if word == "etc":
+        return not following[:1].islower()
+    if word in ("no", "nos"):
+        return not following[:1].isdigit()
+    if word in _ABBREVIATIONS or re.fullmatch(r"[a-z]", word):
+        return False
+    return not re.fullmatch(r"\d{1,3}", before.strip())
+
+
+def sentence_spans(content: str) -> list[tuple[int, int, str]]:
+    """Exact (start, end, text) of every sentence; a line break always ends one."""
+    spans: list[tuple[int, int, str]] = []
+
+    def add(start: int, end: int) -> None:
+        raw = content[start:end]
+        text = raw.strip()
+        if text and not re.fullmatch(r"[.!?]+", text):
+            begin = start + len(raw) - len(raw.lstrip())
+            spans.append((begin, begin + len(text), text))
+
+    for match in re.finditer(r"[^\n]+", content):
+        line, base, start = match.group(0), match.start(), 0
+        for stop in _SENTENCE_STOP.finditer(line):
+            if _ends_sentence(line, start, stop):
+                add(base + start, base + stop.end())
+                start = stop.end()
+        add(base + start, base + len(line))
+    return spans
+
+
+_LEADING_MARKS = re.compile(r"^(?:\s*(?:>|[-*+•](?=\s)|\d{1,3}[.)](?=\s)))+\s*")
+_MARKDOWN_LINK = re.compile(r"!?\[([^\]\n]+)\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
+
+
+def readable_statement(text: str) -> str:
+    """Suggested wording without Markdown marks. The source span is untouched."""
+    cleaned = _LEADING_MARKS.sub("", text)
+    cleaned = _MARKDOWN_LINK.sub(r"\1", cleaned)
+    # Asterisks only: underscores are as often part of a name (__init__).
+    cleaned = cleaned.replace("**", "")
+    cleaned = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])", r"\1", cleaned)
+    cleaned = re.sub(r"`([^`\n]+)`", r"\1", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def summarize(text: str, max_len: int = 160) -> str:
     """One-line summary — the lead clause, trimmed (engine summarize fallback)."""
     flat = re.sub(r"\s+", " ", text).strip()

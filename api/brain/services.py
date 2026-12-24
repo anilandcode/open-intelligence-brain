@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -10,10 +11,18 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Protocol
 
-from sqlalchemy import DateTime, and_, func, or_, select, update
+from fastapi import HTTPException
+from sqlalchemy import DateTime, and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, actor_ref, workspace_counts
+from .access import (
+    SENSITIVITY_RANK,
+    ReadScope,
+    WorkspaceAccess,
+    actor_ref,
+    require_in_workspace,
+    workspace_counts,
+)
 from .answers import write_answer
 from .claims import CanonIndex, extract_claims
 from .config import get_settings
@@ -42,6 +51,8 @@ from .extraction import (
     looks_time_sensitive,
     normalize_tags,
     parse_tags,
+    readable_statement,
+    sentence_spans,
     statement_key,
     statement_terms,
     summarize,
@@ -52,6 +63,7 @@ from .models import (
     Entity,
     EvalQuestion,
     Knowledge,
+    KnowledgeEdge,
     KnowledgeEntity,
     KnowledgeRevision,
     Proposal,
@@ -115,16 +127,8 @@ def content_hash(content: str) -> str:
 
 
 def extract_spans(content: str) -> list[tuple[int, int, str]]:
-    spans: list[tuple[int, int, str]] = []
-    for match in re.finditer(r"[^.!?\n]+(?:[.!?]+|$)", content):
-        raw = match.group(0)
-        leading = len(raw) - len(raw.lstrip())
-        text = raw.strip()
-        if not text:
-            continue
-        start = match.start() + leading
-        spans.append((start, start + len(text), text))
-    return spans
+    """Exact sentence spans of a source: (start, end, text)."""
+    return sentence_spans(content)
 
 
 def audit(
@@ -157,39 +161,45 @@ def audit(
     )
 
 
+# A label needs the sentence to state the thing, not merely mention the word:
+# "local decision control" is not a decision and "no preferred length" is not
+# a belief. Anything unclear is a plain fact, which a reviewer can relabel.
+_STATEMENT_TYPES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, re.compile(pattern))
+    for kind, pattern in (
+        ("question", r"\?[\"'”’)]*$|^(?:how to|what is|why do|when should)\b"),
+        ("thesis", r"\b(?:because|therefore|means that)\b"),
+        (
+            "decision",
+            r"^(?:the |our )?(?:key |critical |final |main )?decision(?: is| was)?\s*(?::|to\b|that\b)"
+            r"|\b(?:we|i|they|he|she|team|board|company)(?: have| has|'ve)?(?: all| finally)? "
+            r"(?:decided|chose|agreed|settled on)\b"
+            r"|\b(?:was|were|been|is) (?:decided|agreed) (?:to|that|on)\b",
+        ),
+        (
+            "lesson",
+            r"\b(?:we|i|they|he|she|team)(?: have| has|'ve)? (?:learned|learnt|realized|realised)\b"
+            r"|^(?:the |our |key )?lessons?(?: learned)?(?: is| was)?\s*(?::|that\b)",
+        ),
+        ("belief", r"\b(?:believe|believes|should|prefer|prefers|matters)\b(?!-)"),
+        ("framework", r"\b(?:framework|principles?|methodology)\b"),
+        (
+            "evidence",
+            r"\b(?:(?:data|research|evidence) shows?|(?:study|survey) found|we measured)\b",
+        ),
+        ("story", r"\b(?:for example|an example of|case study|case of|the story of)\b"),
+    )
+)
+
+
 def classify_statement(statement: str) -> str:
-    lowered = statement.lower()
-    # Check thesis before decision/belief because "because" + "should" is common
-    if any(word in lowered for word in ("because", "therefore", "means that")):
-        return "thesis"
-    if any(word in lowered for word in ("believe", "should", "prefer", "matters")):
-        return "belief"
-    if any(word in lowered for word in ("learned", "lesson", "realized")):
-        return "lesson"
-    # "decided" and "decision" — use word boundary to avoid matching "decisions" in evidence sentences
-    if re.search(r"\b(?:decided|decision|chose)\b", lowered):
-        return "decision"
-    if any(
-        word in lowered for word in ("framework", "model", "principle", "approach", "methodology")
-    ):
-        return "framework"
-    if any(
-        word in lowered
-        for word in ("evidence", "data shows", "research shows", "study found", "measured")
-    ):
-        return "evidence"
-    if any(word in lowered for word in ("story", "example", "case", "instance", "scenario")):
-        return "story"
-    if "?" in lowered or any(
-        word in lowered for word in ("how to", "what is", "why do", "when should")
-    ):
-        return "question"
-    return "fact"
+    lowered = statement.lower().strip()
+    return next((kind for kind, rule in _STATEMENT_TYPES if rule.search(lowered)), "fact")
 
 
 def extract_candidates(content: str) -> list[tuple[str, str]]:
     candidates = [
-        re.sub(r"\s+", " ", text)
+        readable_statement(text)
         for _, _, text in extract_spans(content)
         if 35 <= len(text) <= 600 and not is_low_value_fragment(text)
     ]
@@ -459,7 +469,7 @@ def add_source_version(
             if span.span_hash in previous_hashes:
                 skipped_unchanged += 1
                 continue
-            statement = re.sub(r"\s+", " ", text)
+            statement = readable_statement(text)
             kind = classify_statement(statement)
             said_suffix = f" Said by {span.speaker} in the transcript." if span.speaker else ""
             candidates.append(
@@ -835,6 +845,7 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
             engine_memory_id=fact.memory_id,
             conflict_with_id=conflict_id,
             conflict_note=conflict_note,
+            inferred=True,
         )
         db.add(proposal)
         db.flush()
@@ -914,6 +925,85 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
     return created
 
 
+def create_derived_proposal(
+    db: Session,
+    access: WorkspaceAccess,
+    statement: str,
+    rationale: str,
+    premise_ids: list[str],
+    fact_type: str | None = None,
+) -> Proposal:
+    premises: list[Knowledge] = []
+    for premise_id in dict.fromkeys(premise_ids):
+        premise = require_in_workspace(db, access, Knowledge, premise_id)
+        if premise.status != "canonical" or premise.valid_to is not None:
+            raise ValueError("Derived premises must be current canonical knowledge")
+        premises.append(premise)
+    if len(premises) < 2:
+        raise ValueError("A derived proposal requires at least two distinct premises")
+    anchor = max(
+        premises,
+        key=lambda item: SENSITIVITY_RANK.get(
+            db.get(Source, item.source_id).sensitivity
+            if db.get(Source, item.source_id)
+            else "private",
+            SENSITIVITY_RANK["private"],
+        ),
+    )
+    source = db.get(Source, anchor.source_id)
+    version = latest_source_version(db, source.id) if source else None
+    if source is None or version is None:
+        raise ValueError("The premise source has no immutable version")
+    proposal = Proposal(
+        id=new_id("prop"),
+        workspace_id=access.workspace_id,
+        source_id=source.id,
+        type=fact_type or classify_statement(statement),
+        statement=statement,
+        rationale=rationale,
+        source_excerpt="",
+        relation="derives",
+        inferred=True,
+        derived_from=json.dumps([item.id for item in premises]),
+        target_knowledge_id=None,
+    )
+    db.add(proposal)
+    db.flush()
+    assessment = assess_proposal(
+        proposal_id=proposal.id,
+        statement=proposal.statement,
+        declared_type=proposal.type,
+        source_excerpt="",
+    )
+    if assessment.has_notes:
+        proposal.critic_notes = json.dumps(
+            [
+                {"severity": note.severity, "category": note.category, "message": note.message}
+                for note in assessment.notes
+            ],
+            ensure_ascii=False,
+        )
+    db.add(
+        ProposalEvidence(
+            proposal_id=proposal.id,
+            source_version_id=version.id,
+            source_span_id=None,
+        )
+    )
+    audit(
+        db,
+        access.workspace_id,
+        "proposal.derived_created",
+        "proposal",
+        proposal.id,
+        f"Derived from {len(premises)} approved items",
+        actor=access,
+    )
+    db.commit()
+    db.refresh(proposal)
+    return proposal
+
+
 def record_review_with_engine(proposal: Proposal, action: str, memory_id: str | None) -> bool:
     """Tell the engine how a review resolved, so its ranking matches ours.
 
@@ -950,8 +1040,14 @@ def approve_proposal(
     update_target: Knowledge | None = None,
     entities: list[EntityRef] | None = None,
     timeframe: dict[str, datetime | None] | None = None,
+    as_new: bool = False,
+    confirmed: bool = False,
 ) -> Knowledge:
     """Make a proposal canonical.
+
+    `confirmed` says a person read this one item, so it need not come up again
+    in the checkup of approved knowledge. Bulk and automatic approval leave it
+    unset.
 
     `timeframe` holds the reviewer's `as_of`, `review_by` and `expires_at`
     (only the keys present are applied). A time-sensitive proposal with no
@@ -969,6 +1065,22 @@ def approve_proposal(
     """
     if proposal.status != "proposed":
         raise ValueError("Only proposed knowledge can be approved")
+    premises: list[Knowledge] = []
+    if proposal.relation == "derives":
+        if as_new or supersedes_knowledge_id:
+            raise ValueError("Derived proposals cannot be approved as new or superseded")
+        try:
+            for premise_id in dict.fromkeys(json.loads(proposal.derived_from or "[]")):
+                if actor is None:
+                    raise ValueError
+                premise = require_in_workspace(db, actor, Knowledge, premise_id)
+                if premise.status != "canonical" or premise.valid_to is not None:
+                    raise ValueError
+                premises.append(premise)
+        except (HTTPException, TypeError, ValueError) as exc:
+            raise ValueError("A premise of this derived fact is no longer current") from exc
+        if len(premises) < 2:
+            raise ValueError("A premise of this derived fact is no longer current")
     evidence = db.get(ProposalEvidence, proposal.id)
     if evidence is None:
         raise ValueError("Proposal has no immutable source evidence")
@@ -979,7 +1091,11 @@ def approve_proposal(
     version = db.get(SourceVersion, evidence.source_version_id)
     if version is None:
         raise ValueError("Proposal evidence points at a source version that is gone")
-    if update_target is not None and supersedes_knowledge_id is None:
+    if (
+        update_target is not None
+        and proposal.relation in ("update", "contradiction")
+        and supersedes_knowledge_id is None
+    ):
         return _approve_as_update(
             db,
             proposal,
@@ -1006,6 +1122,7 @@ def approve_proposal(
         valid_from=v_from,
         valid_to=None,
         superseded_by=None,
+        inferred=proposal.inferred,
         summary=proposal.summary or "",
         tags=json.dumps(
             normalize_tags(tags) if tags is not None else parse_tags(proposal.tags),
@@ -1013,6 +1130,8 @@ def approve_proposal(
         ),
     )
     apply_timeframe(canonical, timeframe, proposal.time_sensitive)
+    if confirmed:
+        canonical.last_reviewed_at = datetime.now(UTC)
     _refresh_embedding(canonical)
     proposal.status = "approved"
     db.add(canonical)
@@ -1021,10 +1140,25 @@ def approve_proposal(
     # If this proposal explicitly supersedes an existing canonical item
     if supersedes_knowledge_id:
         old_item = db.get(Knowledge, supersedes_knowledge_id)
-        if old_item is not None and old_item.workspace_id == proposal.workspace_id:
+        if (
+            old_item is not None
+            and old_item.workspace_id == proposal.workspace_id
+            and old_item.status == "canonical"
+            and old_item.valid_to is None
+        ):
             old_item.superseded_by = canonical.id
             old_item.valid_to = v_from
             old_item.status = "superseded"
+            db.add(
+                KnowledgeEdge(
+                    id=new_id("edge"),
+                    workspace_id=canonical.workspace_id,
+                    from_knowledge_id=canonical.id,
+                    to_knowledge_id=old_item.id,
+                    relation="updates",
+                    proposal_id=proposal.id,
+                )
+            )
             audit(
                 db,
                 canonical.workspace_id,
@@ -1034,6 +1168,29 @@ def approve_proposal(
                 f"Superseded by {canonical.id} during approval of {proposal.id}",
                 actor=actor,
             )
+    if proposal.relation == "extends" and not as_new and update_target is not None:
+        if update_target.status == "canonical" and update_target.valid_to is None:
+            db.add(
+                KnowledgeEdge(
+                    id=new_id("edge"),
+                    workspace_id=canonical.workspace_id,
+                    from_knowledge_id=canonical.id,
+                    to_knowledge_id=update_target.id,
+                    relation="extends",
+                    proposal_id=proposal.id,
+                )
+            )
+    for premise in premises:
+        db.add(
+            KnowledgeEdge(
+                id=new_id("edge"),
+                workspace_id=canonical.workspace_id,
+                from_knowledge_id=canonical.id,
+                to_knowledge_id=premise.id,
+                relation="derives",
+                proposal_id=proposal.id,
+            )
+        )
 
     db.add(
         KnowledgeRevision(
@@ -1126,7 +1283,7 @@ def evaluate_auto_approval(
     Governed strictly by deterministic WorkspacePolicy code. Never decided
     by prompt or model output.
     """
-    if proposal.status != "proposed":
+    if proposal.status != "proposed" or proposal.inferred:
         return False
 
     policy = db.scalar(select(WorkspacePolicy).where(WorkspacePolicy.workspace_id == workspace_id))
@@ -1160,6 +1317,8 @@ def evaluate_auto_approval(
             statement=None,
             rationale=None,
             actor=actor,
+            as_new=False,
+            confirmed=False,
         )
         audit(
             db,
@@ -1369,6 +1528,8 @@ def supersede_knowledge(
     change_note: str,
     actor: WorkspaceAccess | None = None,
 ) -> Knowledge:
+    if item.status == "retired":
+        raise ValueError("Restore this item before changing its wording")
     current = db.scalar(
         select(KnowledgeRevision)
         .where(KnowledgeRevision.knowledge_id == item.id)
@@ -1394,6 +1555,8 @@ def supersede_knowledge(
     item.statement = statement
     item.rationale = rationale
     item.version = revision
+    # Someone just wrote this wording, which is a check of it.
+    item.last_reviewed_at = datetime.now(UTC)
     _refresh_embedding(item)
     audit(
         db,
@@ -1520,6 +1683,10 @@ def _query_terms(query: str) -> list[str]:
     ]
 
 
+def _stated_first(items: list[Knowledge]) -> list[Knowledge]:
+    return [item for item in items if not item.inferred] + [item for item in items if item.inferred]
+
+
 def _knowledge_filters(
     knowledge_type: str | None, tag: str | None, entity_id: str | None = None
 ) -> list:
@@ -1576,7 +1743,9 @@ def search_knowledge(
         base = base.where(Knowledge.valid_to.is_(None))
 
     if not query.strip():
-        return list(db.scalars(base.order_by(Knowledge.approved_at.desc()).limit(limit)).all())
+        return _stated_first(
+            list(db.scalars(base.order_by(Knowledge.approved_at.desc()).limit(limit)).all())
+        )
 
     # Try hybrid retrieval first for live canonical search: reciprocal-rank
     # fusion of the dialect's keyword index (FTS5/BM25 or ts_rank_cd) with the
@@ -1601,7 +1770,7 @@ def search_knowledge(
             id_order = {kid: i for i, kid in enumerate(ranked_ids)}
             items.sort(key=lambda item: id_order.get(item.id, 999))
             if items:
-                return items[:limit]
+                return _stated_first(items)[:limit]
 
     # ILIKE fallback (and historical / include_superseded path)
     terms = _query_terms(query)
@@ -1614,15 +1783,17 @@ def search_knowledge(
         stmt = stmt.where(or_(*filters))
     candidates = list(db.scalars(stmt.limit(max(limit * 3, 20))).all())
     if not terms:
-        return candidates[:limit]
+        return _stated_first(candidates[:limit])
     scored = []
     for item in candidates:
         words = Counter(re.findall(r"[a-z0-9]+", f"{item.statement} {item.rationale}".lower()))
         scored.append((sum(words[term] for term in terms), item.approved_at, item))
-    return [
-        item
-        for _, _, item in sorted(scored, key=lambda row: (row[0], row[1]), reverse=True)[:limit]
-    ]
+    return _stated_first(
+        [
+            item
+            for _, _, item in sorted(scored, key=lambda row: (row[0], row[1]), reverse=True)[:limit]
+        ]
+    )
 
 
 def latest_source_version(db: Session, source_id: str) -> SourceVersion | None:
@@ -1830,28 +2001,70 @@ def integrity_snapshot(db: Session, scope: ReadScope) -> dict:
     }
 
 
-# Question words that carry no topic. Kept separate from `_query_terms`'s list
-# so search recall is unchanged; this only decides what an answer must cover.
+# Words in a question that name no topic. Kept separate from `_query_terms`'s
+# list so search recall is unchanged; this only decides what an answer must cover.
 _QUESTION_WORDS = frozenset(
     "who why whom whose did was were can could should would will tell know "
-    "explain describe give list show any some there their they them its".split()
+    "explain describe give list show any some there their they them its for not "
+    "you get gets has had his her all out per one use used many much long often "
+    "than then under been being let may must want need".split()
 )
+_SUFFIXES = ("ations", "ation", "ings", "ing", "ed", "es", "s", "ly", "e", "y")
+
+# An answer must cover at least half of what the question is about, counting
+# rare words for more than common ones. Chosen on eval_sets/baseline.json and
+# checked on the held-out eval_sets/studio.json.
+ANSWER_COVERAGE = 0.5
 
 
 def _stem(word: str) -> str:
-    """Crude shared prefix so 'pricing' meets 'price' and 'customers' meets 'customer'."""
-    return word[:5] if len(word) > 5 else word.rstrip("s") or word
+    """Strip one ending, so 'pricing' meets 'price' but 'agentic' never meets 'agent'."""
+    if word.endswith("ies"):
+        word = f"{word[:-3]}y"
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            break
+    return word[:-1] if len(word) > 4 and word[-1] == word[-2] else word
 
 
 def _answer_terms(question: str) -> list[str]:
+    """Distinct stems of the question's topic words."""
     return list(
-        dict.fromkeys(term for term in _query_terms(question) if term not in _QUESTION_WORDS)
+        dict.fromkeys(_stem(term) for term in _query_terms(question) if term not in _QUESTION_WORDS)
     )
 
 
-def coverage(question_terms: list[str], item: Knowledge) -> float:
-    """Share of the question's topic terms that appear in an approved item."""
-    if not question_terms:
+def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, float]:
+    """How much each term says about the topic: rarer among readable facts is more.
+
+    A word no approved fact contains weighs most, so a question about something
+    the Brain has never heard of is not answered on the strength of its common
+    words. Counted inside the caller's scope, so it reveals nothing private.
+    """
+    if not terms:
+        return {}
+    statement = func.lower(Knowledge.statement)
+    row = db.execute(
+        scope.apply(
+            select(
+                func.count(Knowledge.id),
+                *(func.sum(case((statement.contains(term), 1), else_=0)) for term in terms),
+            ).where(Knowledge.status == "canonical"),
+            Knowledge,
+        )
+    ).one()
+    total = row[0] or 0
+    return {
+        term: math.log(1 + total / (0.5 + (found or 0)))
+        for term, found in zip(terms, row[1:], strict=True)
+    }
+
+
+def coverage(weights: dict[str, float], item: Knowledge) -> float:
+    """Weighted share of the question's topic terms that appear in an approved item."""
+    total = sum(weights.values())
+    if not total:
         return 0.0
     # A templated rationale ("Candidate extracted from an immutable source
     # span…") is on almost every item. Counting it let any question containing
@@ -1860,19 +2073,7 @@ def coverage(question_terms: list[str], item: Knowledge) -> float:
     words = {
         _stem(word) for word in re.findall(r"[a-z0-9]+", f"{item.statement} {rationale}".lower())
     }
-    hits = sum(1 for term in question_terms if _stem(term) in words)
-    return hits / len(question_terms)
-
-
-def _required_hits(term_count: int) -> int:
-    """Topic terms an item must contain to count as answering.
-
-    Short questions need one (a three-word question often has one decisive
-    term); longer ones need 40 percent: 4→2, 5→2, 6→3, 8→4.
-    """
-    if term_count <= 3:
-        return 1
-    return -(-term_count * 2 // 5)
+    return sum(weight for term, weight in weights.items() if term in words) / total
 
 
 def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
@@ -1910,19 +2111,19 @@ def grounded_candidates(
 ) -> tuple[list[Knowledge], list[Knowledge]]:
     """Return the search pool and all ranked answers before any display limits."""
     candidates = search_knowledge(db, scope, question, limit=12)
-    terms = _answer_terms(question)
-    needed = _required_hits(len(terms))
+    weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
-    scores = {item.id: coverage(terms, item) if terms else 0.0 for item in candidates}
+    scores = {item.id: coverage(weights, item) for item in candidates}
     # Expired knowledge can still appear as a labelled near match in Ask.
     answering = [
         item
         for item in candidates
         if not is_expired(item)
-        and (item.id in semantic or (terms and scores[item.id] * len(terms) >= needed - 1e-9))
+        and (item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9)
     ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
+    answering = _stated_first(answering)
     return candidates, answering
 
 
@@ -1941,7 +2142,8 @@ def answer_question(
 
     With a chat model configured (and `write`), the answer is written in the
     model's words from the matching items and checked sentence by sentence
-    (`answers.py`); otherwise it quotes the approved statements.
+    (`answers.py`); otherwise it quotes the approved statements, one per line,
+    so separate facts are never run together as if they were one answer.
     """
     candidates, answering = grounded_candidates(db, scope, question)
     matches = answering[:5]
@@ -2010,7 +2212,7 @@ def answer_question(
                 dropped_sentences=written.dropped + len(written.sentences) - len(sentences),
             )
     quoted = matches[:3]
-    statements = " ".join(item.statement.rstrip(".") + "." for item in quoted)
+    statements = "\n".join(item.statement.strip() for item in quoted)
     return ChatResponse(
         answer=statements,
         citations=cite(quoted),
@@ -2066,7 +2268,7 @@ def seed_demo(db: Session, workspace_id: str) -> None:
         ).all()
     )
     for proposal in proposals:
-        approve_proposal(db, proposal, None, None)
+        approve_proposal(db, proposal, None, None, as_new=False, confirmed=False)
 
 
 def overview(db: Session, scope: ReadScope) -> dict:
@@ -2161,6 +2363,19 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
         key=lambda row: row.approved_at,
     )
     knowledge_ids = {row.id for row in knowledge}
+    knowledge_edges = (
+        list(
+            db.scalars(
+                select(KnowledgeEdge).where(
+                    KnowledgeEdge.workspace_id == workspace_id,
+                    KnowledgeEdge.from_knowledge_id.in_(knowledge_ids),
+                    KnowledgeEdge.to_knowledge_id.in_(knowledge_ids),
+                )
+            )
+        )
+        if knowledge_ids
+        else []
+    )
     revisions = sorted(
         db.scalars(
             select(KnowledgeRevision)
@@ -2275,6 +2490,14 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                     if row.target_knowledge_id and row.target_knowledge_id not in knowledge_ids
                     else row.relation or "new"
                 ),
+                "inferred": bool(row.inferred),
+                "derived_from": json.dumps(
+                    [
+                        premise
+                        for premise in json.loads(row.derived_from or "[]")
+                        if premise in knowledge_ids
+                    ]
+                ),
                 "target_knowledge_id": (
                     row.target_knowledge_id if row.target_knowledge_id in knowledge_ids else None
                 ),
@@ -2307,6 +2530,7 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 "valid_from": timestamp(row.valid_from) if row.valid_from else None,
                 "valid_to": timestamp(row.valid_to) if row.valid_to else None,
                 "superseded_by": row.superseded_by,
+                "inferred": bool(row.inferred),
                 "summary": row.summary or "",
                 "tags": row.tags or "[]",
                 "approved_at": timestamp(row.approved_at),
@@ -2316,6 +2540,18 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 },
             }
             for row in knowledge
+        ],
+        "knowledge_edges": [
+            {
+                "id": row.id,
+                "workspace_id": row.workspace_id,
+                "from_knowledge_id": row.from_knowledge_id,
+                "to_knowledge_id": row.to_knowledge_id,
+                "relation": row.relation,
+                "proposal_id": row.proposal_id,
+                "created_at": timestamp(row.created_at),
+            }
+            for row in knowledge_edges
         ],
         "knowledge_revisions": [
             {
@@ -2404,6 +2640,103 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     missing = sorted(required - backup.keys())
     if missing:
         blockers.append(f"Missing collections: {', '.join(missing)}")
+    knowledge_rows = backup.get("knowledge", [])
+    proposal_rows = backup.get("proposals", [])
+    if not isinstance(knowledge_rows, list):
+        blockers.append("Invalid knowledge collection")
+        knowledge_rows = []
+    if not isinstance(proposal_rows, list):
+        blockers.append("Invalid proposals collection")
+        proposal_rows = []
+    knowledge_ids = {
+        row["id"]
+        for row in knowledge_rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    }
+    proposal_ids = {
+        row["id"]
+        for row in proposal_rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    }
+    invalid_premises = 0
+    for row in proposal_rows:
+        if not isinstance(row, dict):
+            invalid_premises += 1
+            continue
+        raw_premises = row.get("derived_from", "[]")
+        try:
+            premise_ids = (
+                json.loads(raw_premises) if isinstance(raw_premises, str) else raw_premises
+            )
+        except (TypeError, ValueError):
+            premise_ids = None
+        if not isinstance(premise_ids, list) or any(
+            not isinstance(premise_id, str) or premise_id not in knowledge_ids
+            for premise_id in premise_ids
+        ):
+            invalid_premises += 1
+    if invalid_premises:
+        blockers.append(f"Invalid proposal derived_from references: {invalid_premises}")
+
+    edge_rows = backup.get("knowledge_edges", [])
+    if "knowledge_edges" in backup and not isinstance(edge_rows, list):
+        blockers.append("Invalid knowledge_edges collection")
+        edge_rows = []
+    valid_relations = {"updates", "extends", "derives"}
+    seen_edge_ids: set[str] = set()
+    seen_edge_triples: set[tuple[str, str, str]] = set()
+    duplicate_edge_ids = 0
+    duplicate_edge_triples = 0
+    invalid_edges = 0
+    for row in edge_rows:
+        if not isinstance(row, dict):
+            invalid_edges += 1
+            continue
+        edge_id = row.get("id")
+        from_id = row.get("from_knowledge_id")
+        to_id = row.get("to_knowledge_id")
+        relation = row.get("relation")
+        proposal_id = row.get("proposal_id")
+        if not all(
+            (
+                isinstance(edge_id, str) and bool(edge_id),
+                isinstance(from_id, str) and bool(from_id),
+                isinstance(to_id, str) and bool(to_id),
+                isinstance(relation, str) and bool(relation),
+                "created_at" in row,
+                "proposal_id" in row,
+            )
+        ):
+            invalid_edges += 1
+            continue
+        row_invalid = (
+            relation not in valid_relations
+            or from_id not in knowledge_ids
+            or to_id not in knowledge_ids
+            or (
+                proposal_id is not None
+                and (not isinstance(proposal_id, str) or proposal_id not in proposal_ids)
+            )
+        )
+        try:
+            _parse_timestamp(row["created_at"])
+        except (TypeError, ValueError):
+            row_invalid = True
+        if row_invalid:
+            invalid_edges += 1
+        if edge_id in seen_edge_ids:
+            duplicate_edge_ids += 1
+        seen_edge_ids.add(edge_id)
+        triple = (from_id, to_id, relation)
+        if triple in seen_edge_triples:
+            duplicate_edge_triples += 1
+        seen_edge_triples.add(triple)
+    if invalid_edges:
+        blockers.append(f"Invalid knowledge_edges rows: {invalid_edges}")
+    if duplicate_edge_ids:
+        blockers.append(f"Duplicate knowledge_edges ids: {duplicate_edge_ids}")
+    if duplicate_edge_triples:
+        blockers.append(f"Duplicate knowledge_edges relation triples: {duplicate_edge_triples}")
     # A restore writes into the caller's workspace. A backup belonging to another
     # workspace is refused rather than silently re-homed into this one.
     backup_workspace = (backup.get("workspace") or {}).get("id")
@@ -2416,9 +2749,7 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
             if row.get("workspace_id", workspace_id) != workspace_id
         ),
         "knowledge": sum(
-            1
-            for row in backup.get("knowledge", [])
-            if row.get("workspace_id", workspace_id) != workspace_id
+            1 for row in knowledge_rows if row.get("workspace_id", workspace_id) != workspace_id
         ),
     }
     leaked = {name: count for name, count in foreign.items() if count}
@@ -2524,6 +2855,19 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
             )
         )
     db.flush()
+    for row in backup.get("knowledge_edges", []):
+        db.add(
+            KnowledgeEdge(
+                id=row["id"],
+                workspace_id=workspace_id,
+                from_knowledge_id=row["from_knowledge_id"],
+                to_knowledge_id=row["to_knowledge_id"],
+                relation=row["relation"],
+                proposal_id=row["proposal_id"],
+                created_at=_parse_timestamp(row["created_at"]),
+            )
+        )
+    db.flush()
     for row in backup["knowledge_revisions"]:
         db.add(
             KnowledgeRevision(
@@ -2591,6 +2935,7 @@ _TRANSFER_COLLECTIONS = (
     "proposals",
     "proposal_evidence",
     "knowledge",
+    "knowledge_edges",
     "knowledge_revisions",
     "entities",
     "knowledge_entities",
@@ -2614,6 +2959,9 @@ _TRANSFER_REFERENCES = (
     ("knowledge", "proposal_id", "proposals", True),
     ("knowledge", "source_id", "sources", True),
     ("knowledge", "superseded_by", "knowledge", False),
+    ("knowledge_edges", "from_knowledge_id", "knowledge", True),
+    ("knowledge_edges", "to_knowledge_id", "knowledge", True),
+    ("knowledge_edges", "proposal_id", "proposals", False),
     ("knowledge_revisions", "knowledge_id", "knowledge", True),
     ("knowledge_revisions", "source_id", "sources", True),
     ("knowledge_revisions", "source_version_id", "source_versions", True),
@@ -2628,6 +2976,7 @@ _TRANSFER_MODELS = {
     "proposals": Proposal,
     "proposal_evidence": ProposalEvidence,
     "knowledge": Knowledge,
+    "knowledge_edges": KnowledgeEdge,
     "knowledge_revisions": KnowledgeRevision,
     "entities": Entity,
     "knowledge_entities": KnowledgeEntity,
@@ -2815,6 +3164,13 @@ def transfer_workspace(
                 source_id=id_map[row["source_id"]],
                 conflict_with_id=None,
                 target_knowledge_id=None,
+                derived_from=json.dumps(
+                    [
+                        id_map[premise]
+                        for premise in json.loads(row.get("derived_from") or "[]")
+                        if premise in id_map
+                    ]
+                ),
                 **owned,
             )
         )
@@ -2850,6 +3206,19 @@ def transfer_workspace(
         proposal.target_knowledge_id = ref(row.get("target_knowledge_id"))
     for row in rows("knowledge"):
         db.get(Knowledge, id_map[row["id"]]).superseded_by = ref(row.get("superseded_by"))
+    db.flush()
+    for row in rows("knowledge_edges"):
+        db.add(
+            _transfer_row(
+                KnowledgeEdge,
+                row,
+                id=id_map[row["id"]],
+                from_knowledge_id=id_map[row["from_knowledge_id"]],
+                to_knowledge_id=id_map[row["to_knowledge_id"]],
+                proposal_id=ref(row.get("proposal_id")),
+                **owned,
+            )
+        )
     db.flush()
     for row in rows("knowledge_revisions"):
         db.add(

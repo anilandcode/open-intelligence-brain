@@ -77,6 +77,86 @@ describe("review inbox", () => {
     expect(screen.getByRole("button", { name: /Approve wording/ })).toBeTruthy();
   });
 
+  it("labels extensions and displays readable inferred premises", () => {
+    const extension: Proposal = {
+      ...proposal("extends", "s3", "Northstar notes", "Northstar stores backups in Europe."),
+      relation: "extends",
+      target_knowledge_id: "k3",
+      target_statement: "Northstar is a launch service.",
+    };
+    const derived: Proposal = {
+      ...proposal("derives", "s4", "Northstar notes", "Northstar may expand to Europe."),
+      relation: "derives",
+      inferred: true,
+      derived_from: ["k3", "k4"],
+      premises: [
+        { id: "k3", statement: "Northstar is a launch service." },
+        { id: "k4", statement: "Northstar stores backups in Europe." },
+      ],
+    };
+    renderInbox({}, [extension, derived]);
+    expect(screen.getByRole("button", { name: /Approve as extension/ })).toBeInTheDocument();
+    expect(screen.getByText(/Adds detail to:/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Northstar may expand to Europe/ }));
+    expect(screen.getByText("Inferred from:")).toBeInTheDocument();
+    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    expect(screen.getAllByText("Northstar stores backups in Europe.").length).toBeGreaterThan(0);
+  });
+
+  it("uses extension approval wording and notice unless approving as new", async () => {
+    const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
+    const extension: Proposal = {
+      ...proposal("p10", "s10", "Northstar notes", "Northstar stores backups in Europe."),
+      relation: "extends",
+      target_knowledge_id: "k10",
+      target_statement: "Northstar is a launch service.",
+    };
+    const onNotice = vi.fn();
+    render(
+      <BrainClientContext.Provider value={{ ...createDemoClient(), approveProposal } as BrainClient}>
+        <InboxView proposals={[extension]} onChanged={vi.fn(async () => {})} onNotice={onNotice} onError={vi.fn()} />
+      </BrainClientContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve as extension/ }));
+    await waitFor(() =>
+      expect(approveProposal).toHaveBeenCalledWith(
+        "p10",
+        extension.statement,
+        "",
+        [],
+        false,
+        [],
+        { review_by: null },
+      ),
+    );
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith("Approved as a new item that adds detail. Both items stay current."),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Approve as extension/ })).not.toBeDisabled(),
+    );
+    fireEvent.click(screen.getByLabelText("Approve without an extension link"));
+    const approveAsNew = screen.getByRole("button", { name: /Approve wording/ });
+    expect(approveAsNew).toBeInTheDocument();
+    fireEvent.click(approveAsNew);
+    await waitFor(() =>
+      expect(approveProposal).toHaveBeenLastCalledWith(
+        "p10",
+        extension.statement,
+        "",
+        [],
+        true,
+        [],
+        { review_by: null },
+      ),
+    );
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenLastCalledWith("Proposal approved and added to canonical knowledge."),
+    );
+  });
+
   it("places the conflict panel before the proposed wording in document order", () => {
     const conflict: Proposal = { ...proposal("conflict", "s1", "Pricing notes", "The price is changing."), conflict_with_id: "k1" };
     renderInbox({}, [conflict]);

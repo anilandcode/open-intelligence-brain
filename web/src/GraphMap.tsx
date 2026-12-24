@@ -366,6 +366,7 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
   const renderSourcePanel = () => {
     if (!selected) return null;
     const approvedCount = selected.memories.length;
+    const memoryLabels = new Map((data?.documents ?? []).flatMap((doc) => doc.memories.map((memory) => [memory.id, memory.memory] as const)));
     return (
       <section ref={sourcePanel} className="ob-graph-source-panel" role="dialog" aria-labelledby="ob-graph-source-title">
         <header className="ob-graph-source-header">
@@ -383,8 +384,21 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
           {selected.memories.map((memory: GraphMemory) => (
             <li key={memory.id}>
               <button type="button" onClick={() => onOpenFact(memory.id)} aria-label={plainText(memory.memory)}>
-                <span>{plainText(memory.memory)}</span>
-                {replacementMemory(memory) && <em>Replaced</em>}
+                <span className="ob-graph-fact-content">
+                  <span className="ob-graph-fact-text">{plainText(memory.memory)}</span>
+                  <span className="ob-graph-fact-meta">
+                    {memory.isInferred && <em>Inferred</em>}
+                    {replacementMemory(memory) && <em>Replaced</em>}
+                    {Object.entries(memory.memoryRelations).map(([targetId, relation]) => (
+                      <small
+                        key={`${targetId}-${relation}`}
+                        className={`ob-graph-relation${relation === "sibling" || relation === "similar" ? " ob-graph-relation--light" : ""}`}
+                      >
+                        {relation === "extends" ? "Extends" : relation === "derives" ? "Derived from" : relation === "updates" ? "Updates" : relation === "sibling" ? "Sibling" : "Similar"}: {memoryLabels.get(targetId) ?? targetId}
+                      </small>
+                    ))}
+                  </span>
+                </span>
                 <ChevronRight size={16} aria-hidden="true" />
               </button>
             </li>

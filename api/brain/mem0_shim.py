@@ -150,6 +150,8 @@ def create_memories(
                     rationale=None,
                     actor=actor,
                     supersedes_knowledge_id=supersedes_id,
+                    as_new=False,
+                    confirmed=False,
                 )
                 results.append(
                     {

@@ -54,6 +54,13 @@ class SourceCreate(BaseModel):
     content: str = Field(min_length=20, max_length=100_000)
 
 
+class DerivedProposalCreate(BaseModel):
+    statement: str = Field(min_length=3, max_length=5_000)
+    rationale: str = Field(min_length=3, max_length=10_000)
+    premise_ids: list[str] = Field(min_length=2, max_length=8)
+    type: str | None = None
+
+
 class ConnectorIngestRequest(BaseModel):
     """Fetch one provider document and ingest it as a source + proposals.
 
@@ -191,6 +198,9 @@ class ProposalRead(BaseModel):
     conflict_with_id: str | None = None
     conflict_note: str | None = None
     relation: str = "new"
+    inferred: bool = False
+    derived_from: list[str] = Field(default_factory=list)
+    premises: list[dict[str, str]] = Field(default_factory=list)
     target_knowledge_id: str | None = None
     # Wording of the target, only when the caller may read it.
     target_statement: str = ""
@@ -210,6 +220,16 @@ class ProposalRead(BaseModel):
     @classmethod
     def _entities_list(cls, value):
         return _entity_chips(value)
+
+    @field_validator("derived_from", mode="before")
+    @classmethod
+    def _derived_from_list(cls, value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return []
+        return value if isinstance(value, list) else []
 
 
 class ApprovalRequest(BaseModel):
@@ -302,6 +322,7 @@ class KnowledgeRead(BaseModel):
     rationale: str
     source_excerpt: str
     status: str
+    inferred: bool = False
     version: int
     approved_at: datetime
     valid_from: datetime | None = None
@@ -338,6 +359,25 @@ class KnowledgeRead(BaseModel):
                 return []
             return [str(tag) for tag in parsed] if isinstance(parsed, list) else []
         return value
+
+
+class CheckupItemRead(BaseModel):
+    knowledge: KnowledgeRead
+    # "cut_off", "formatting" or "short"; empty when the wording looks sound.
+    problems: list[str] = Field(default_factory=list)
+    # The full sentence from the source, for the reviewer to edit.
+    suggestion: str | None = None
+
+
+class CheckupRead(BaseModel):
+    remaining: int
+    kept: int
+    retired: int
+    items: list[CheckupItemRead] = Field(default_factory=list)
+
+
+class RetireRequest(BaseModel):
+    reason: str = Field(default="", max_length=1_000)
 
 
 class EntityRead(BaseModel):

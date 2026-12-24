@@ -6,11 +6,13 @@ from brain.database import Base, engine
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
     Knowledge,
+    KnowledgeEdge,
     KnowledgeRevision,
     Proposal,
     ProposalEvidence,
     Source,
     SourceVersion,
+    new_id,
 )
 from brain.services import backfill_provenance
 
@@ -342,7 +344,38 @@ def test_backup_restores_same_canonical_result_into_empty_workspace(client, head
     approved = client.post(
         f"/api/v1/proposals/{proposal['id']}/approve", headers=headers, json={}
     ).json()
+    second_source = client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "title": "Backup launch notes",
+            "kind": "note",
+            "sensitivity": "private",
+            "content": "The launch team meets in Oslo each Wednesday to plan validation tests.",
+        },
+    ).json()
+    second_proposal = next(
+        row
+        for row in client.get("/api/v1/proposals", headers=headers).json()
+        if row["source_id"] == second_source["id"]
+    )
+    second_approved = client.post(
+        f"/api/v1/proposals/{second_proposal['id']}/approve", headers=headers, json={}
+    ).json()
+    with Session(engine) as db:
+        first_item = db.get(Knowledge, approved["id"])
+        db.add(
+            KnowledgeEdge(
+                id=new_id("edge"),
+                workspace_id=first_item.workspace_id,
+                from_knowledge_id=second_approved["id"],
+                to_knowledge_id=approved["id"],
+                relation="extends",
+            )
+        )
+        db.commit()
     backup = client.get("/api/v1/export", headers=headers).json()
+    assert len(backup["knowledge_edges"]) == 1
 
     blocked_preview = client.post(
         "/api/v1/restore/preview",
@@ -367,6 +400,26 @@ def test_backup_restores_same_canonical_result_into_empty_workspace(client, head
         json={"backup": backup},
     ).json()
     assert preview["valid"] is True
+
+    tampered = {
+        **backup,
+        "knowledge_edges": [
+            {**backup["knowledge_edges"][0], "to_knowledge_id": "know_not_in_backup"}
+        ],
+    }
+    tampered_preview = client.post(
+        "/api/v1/restore/preview", headers=headers, json={"backup": tampered}
+    ).json()
+    assert tampered_preview["valid"] is False
+    assert any(
+        "Invalid knowledge_edges rows" in blocker for blocker in tampered_preview["blockers"]
+    )
+    rejected_restore = client.post(
+        "/api/v1/restore",
+        headers=headers,
+        json={"backup": tampered, "confirm_empty_workspace": True},
+    )
+    assert rejected_restore.status_code == 409
     restored = client.post(
         "/api/v1/restore",
         headers=headers,
@@ -374,8 +427,14 @@ def test_backup_restores_same_canonical_result_into_empty_workspace(client, head
     )
     assert restored.status_code == 200
     restored_knowledge = client.get("/api/v1/knowledge", headers=headers).json()
-    assert restored_knowledge[0]["id"] == approved["id"]
-    assert restored_knowledge[0]["statement"] == approved["statement"]
+    restored_by_id = {item["id"]: item for item in restored_knowledge}
+    assert restored_by_id[approved["id"]]["statement"] == approved["statement"]
+    assert restored_by_id[second_approved["id"]]["statement"] == second_approved["statement"]
+    restored_edges = client.get(f"/api/v1/knowledge/{second_approved['id']}/edges", headers=headers)
+    assert restored_edges.status_code == 200
+    assert [
+        (edge["relation"], edge["direction"], edge["other_id"]) for edge in restored_edges.json()
+    ] == [("extends", "outgoing", approved["id"])]
 
 
 def test_pre_m2_records_receive_provenance_without_wording_changes():
