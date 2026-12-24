@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.
 - Store governed `updates`, `extends`, and `derives` memory relations with inferred-fact review and scoped relation history.
 
 ## 2.13.1 — Official app logos on Connectors (2026-12-23)

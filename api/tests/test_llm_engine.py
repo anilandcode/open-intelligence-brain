@@ -163,7 +163,7 @@ class TestLLMExtractionEngine:
         doc_id = engine.ingest(source_text, "org_ws_test")
         assert doc_id.startswith("doc_")
 
-        derived = engine.derived(doc_id)
+        derived = engine.derived(doc_id, "org_ws_test")
         # Redis hallucination MUST be filtered out
         assert len(derived) == 1
         fact = derived[0]
@@ -200,7 +200,7 @@ class TestLLMExtractionEngine:
             api_key="sk-test",
         )
         doc_id = engine.ingest(source_text, "org_ws_test")
-        facts = engine.derived(doc_id)
+        facts = engine.derived(doc_id, "org_ws_test")
         assert len(facts) == 1
         assert facts[0].text == "Migration occurs at midnight."
 
@@ -214,7 +214,7 @@ class TestLLMExtractionEngine:
             api_key="sk-test",
         )
         assert engine.ingest("Some text", "org_ws_test") == ""
-        assert engine.derived("doc_nonexistent") == []
+        assert engine.derived("doc_nonexistent", "org_ws_test") == []
 
 
 class TestDerivedProposalsSpanLinking:

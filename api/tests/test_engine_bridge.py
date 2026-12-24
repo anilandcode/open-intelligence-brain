@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.database import engine
+from brain.engine import ContainerTagRejected
 from brain.models import Knowledge, Proposal, ProposalEvidence, Source, Workspace
 
 OWNER_TOKEN = "test-token"
@@ -27,15 +28,15 @@ WS = "ws_default"
 HEADERS = {"X-Brain-Token": OWNER_TOKEN}
 
 DERIVED = {
-    "status": "done",
     "memories": [
         {
             "id": "mem_x",
             "memory": "The team keeps discussing payment retries, so the billing "
             "migration likely touches retry handling.",
-            "parentCount": 5,
             "createdAt": "2026-09-01T00:00:00.000Z",
             "isInference": True,
+            "isForgotten": False,
+            "isLatest": True,
         }
     ],
 }
@@ -49,6 +50,7 @@ DOC = "d-stub"
 
 # Recorded by the stub so a test can assert the review call actually left.
 REVIEW_CALLS: list[tuple[str, bytes]] = []
+ENGINE_REQUESTS: list[tuple[str, str]] = []
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -60,16 +62,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _respond(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        path = self.path.split("?")[0]
+        request_path = self.path
+        path = request_path.split("?")[0]
+        ENGINE_REQUESTS.append((self.command, request_path))
         if path.endswith("/review") and self.command == "POST":
             REVIEW_CALLS.append((path, json.loads(body or b"{}")))
-        # The document readout is where derived facts live now: the container
-        # /inferred list was observed returning empty for documents that had
-        # produced inferences, so the bridge keys everything on document ids.
+        # Derived facts are read from the source document in its namespace.
         payload: dict = {}
-        if path == "/v3/documents" and self.command == "POST":
+        if path == "/ns/org_ws_default/document" and self.command == "POST":
             payload = {"id": DOC, "status": "queued"}
-        elif path == f"/v3/documents/{DOC}" and self.command == "GET":
+        elif path == f"/ns/org_ws_default/document/{DOC}" and self.command == "GET":
             payload = DERIVED
         raw = json.dumps(payload).encode()
         self.send_response(200)
@@ -85,6 +87,8 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 def engine_stub(monkeypatch):
     """Point the engine at a local stub that always answers."""
+    ENGINE_REQUESTS.clear()
+    REVIEW_CALLS.clear()
     server = HTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     from brain.config import get_settings
@@ -133,6 +137,8 @@ def test_derived_proposal_can_be_approved(client, engine_stub):
     with Session(engine) as db:
         created = sync_derived_proposals(db, ReadScope(WS, "owner"), source_id)
     assert created == 1
+    assert ("POST", "/ns/org_ws_default/document") in ENGINE_REQUESTS
+    assert ("GET", f"/ns/org_ws_default/document/{DOC}?include=memories") in ENGINE_REQUESTS
 
     derived = [
         p
@@ -271,11 +277,30 @@ def test_strict_local_derives_nothing(client, monkeypatch):
     monkeypatch.setenv("BRAIN_SUPERMEMORY_API_KEY", "sm_test")
     monkeypatch.setenv("BRAIN_STRICT_LOCAL", "true")
     get_settings.cache_clear()
-
     source_id = _create_source(client)
     with Session(engine) as db:
         assert sync_derived_proposals(db, ReadScope(WS, "owner"), source_id) == 0
     get_settings.cache_clear()
+
+
+def test_sync_rejected_namespace_tag_returns_zero(client, engine_stub, monkeypatch, caplog):
+    from brain.services import sync_derived_proposals
+
+    source_id = _create_source(client)
+
+    def reject_tag(_workspace_id):
+        raise ContainerTagRejected("invalid workspace id")
+
+    monkeypatch.setattr("brain.services.container_tag_for", reject_tag)
+    with Session(engine) as db:
+        source = db.get(Source, source_id)
+        assert source is not None
+        source.engine_document_id = DOC
+        db.commit()
+        assert sync_derived_proposals(db, ReadScope(WS, "owner"), source_id) == 0
+
+    assert "engine derived sync skipped" in caplog.text
+    assert not any(method == "GET" for method, _ in ENGINE_REQUESTS)
 
 
 def test_refused_approval_strands_nothing(client, engine_stub):
