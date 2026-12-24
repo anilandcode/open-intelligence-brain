@@ -19,6 +19,7 @@ const legacyToken: AgentToken = {
   last_used_at: null,
   revoked_at: null,
   legacy_read_access: true,
+  trusted: false,
   kind: "api_key",
 };
 

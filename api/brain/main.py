@@ -331,6 +331,16 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added legacy read access column: %s", ", ".join(legacy_read_columns)
         )
+    # The approval migration adds trusted to api_credentials. Run it before
+    # OAuth backfill queries mapped credential rows on pre-change databases.
+    policies = ensure_workspace_policies_table()
+    if policies:
+        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
+    approval_modes = add_capture_approval_mode_schema()
+    if approval_modes:
+        logging.getLogger(__name__).info(
+            "Added capture approval schema: %s", ", ".join(approval_modes)
+        )
     oauth_links = backfill_mcp_oauth_credential_links()
     if oauth_links:
         logging.getLogger(__name__).info(
@@ -397,15 +407,6 @@ async def lifespan(app: FastAPI):
     sync_columns = add_sync_job_columns()
     if sync_columns:
         logging.getLogger(__name__).info("Added sync job columns: %s", ", ".join(sync_columns))
-    # Ensure workspace auto-approval policies table exists
-    policies = ensure_workspace_policies_table()
-    if policies:
-        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
-    approval_modes = add_capture_approval_mode_schema()
-    if approval_modes:
-        logging.getLogger(__name__).info(
-            "Added capture approval schema: %s", ", ".join(approval_modes)
-        )
     # Records how each proposal relates to approved knowledge (new/update/contradiction).
     related = add_proposal_relation()
     if related:
@@ -1996,7 +1997,7 @@ def list_dreaming_runs(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    require_scope(access, "reviews:read")
+    require_any_scope(access, "reviews:read")
     runs = db.scalars(
         select(DreamRun)
         .where(DreamRun.workspace_id == access.workspace_id)
