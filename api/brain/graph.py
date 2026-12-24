@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from .access import ReadScope
 from .entities import entities_for_items
 from .models import Knowledge, KnowledgeEdge, Source
+from .services import is_expired
 
 log = logging.getLogger(__name__)
 
@@ -169,6 +170,7 @@ def build_graph(
             continue
         graph_memories = []
         for item in memories:
+            expired = is_expired(item)
             graph_memories.append(
                 {
                     "id": item.id,
@@ -177,10 +179,14 @@ def build_graph(
                     "isStatic": False,
                     "spaceId": item.workspace_id,
                     "isLatest": item.superseded_by is None,
-                    "isForgotten": item.status == "superseded",
-                    "forgetAfter": None,
+                    "isForgotten": item.status == "superseded" or expired,
+                    "forgetAfter": _iso(item.expires_at) if item.expires_at else None,
                     "forgetReason": (
-                        f"Superseded by {item.superseded_by}" if item.superseded_by else None
+                        f"Superseded by {item.superseded_by}"
+                        if item.superseded_by
+                        else "Expired"
+                        if expired
+                        else None
                     ),
                     "version": item.version,
                     "parentMemoryId": None,

@@ -209,6 +209,8 @@ class ProposalRead(BaseModel):
     entities: list[EntityChip] = Field(default_factory=list)
     # Likely to change; approval suggests a review-by date.
     time_sensitive: bool = False
+    suggested_expires_at: datetime | None = None
+    expiry_phrase: str = ""
     created_at: datetime
 
     @field_validator("relation", mode="before")

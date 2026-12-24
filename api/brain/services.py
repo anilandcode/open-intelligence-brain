@@ -55,6 +55,7 @@ from .extraction import (
     sentence_spans,
     statement_key,
     statement_terms,
+    suggest_expiry,
     summarize,
 )
 from .llm import get_chat_model
@@ -521,6 +522,9 @@ def add_source_version(
         conflict_id, conflict_note = check_proposal_conflict(
             db, source.workspace_id, candidate.statement, candidate.kind, read_scope
         )
+        suggested_expires_at, expiry_phrase = suggest_expiry(
+            candidate.statement, source.created_at or version.created_at
+        )
         proposal = Proposal(
             id=new_id("prop"),
             workspace_id=source.workspace_id,
@@ -542,6 +546,8 @@ def add_source_version(
                 else list(candidate.entities)
             ),
             time_sensitive=candidate.time_sensitive,
+            suggested_expires_at=suggested_expires_at,
+            expiry_phrase=expiry_phrase,
         )
         db.add(proposal)
         db.flush()
@@ -1339,6 +1345,11 @@ def evaluate_auto_approval(
             statement=None,
             rationale=None,
             actor=actor,
+            timeframe=(
+                {"expires_at": proposal.suggested_expires_at}
+                if proposal.suggested_expires_at is not None
+                else None
+            ),
             as_new=False,
             confirmed=False,
         )
@@ -1348,8 +1359,17 @@ def evaluate_auto_approval(
             "proposal.auto_approved",
             "proposal",
             proposal.id,
-            f"Auto-approved via deterministic policy {policy.id} "
-            f"(capture_approval_mode={mode}, type={proposal.type}, sensitivity={source.sensitivity})",
+            (
+                f"Auto-approved via deterministic policy {policy.id} "
+                f"(capture_approval_mode={mode}, type={proposal.type}, "
+                f"sensitivity={source.sensitivity})"
+                + (
+                    f"; expires_at={proposal.suggested_expires_at.isoformat()} "
+                    f"from “{proposal.expiry_phrase}”"
+                    if proposal.suggested_expires_at is not None
+                    else ""
+                )
+            ),
             actor=actor,
         )
         db.commit()
@@ -1753,6 +1773,12 @@ def search_knowledge(
         ["canonical", "superseded"] if (as_of is not None or include_superseded) else ["canonical"]
     )
     filters = _knowledge_filters(knowledge_type, tag, entity_id)
+    filters.append(
+        or_(
+            Knowledge.expires_at.is_(None),
+            Knowledge.expires_at > datetime.now(UTC),
+        )
+    )
     base = scope.apply(
         select(Knowledge).where(Knowledge.status.in_(valid_statuses), *filters),
         Knowledge,
@@ -2134,15 +2160,14 @@ def grounded_candidates(
 ) -> tuple[list[Knowledge], list[Knowledge]]:
     """Return the search pool and all ranked answers before any display limits."""
     candidates = search_knowledge(db, scope, question, limit=12)
+    candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
     scores = {item.id: coverage(weights, item) for item in candidates}
-    # Expired knowledge can still appear as a labelled near match in Ask.
     answering = [
         item
         for item in candidates
-        if not is_expired(item)
-        and (item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9)
+        if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
@@ -2527,6 +2552,10 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 "confidence": row.confidence,
                 "entities": row.entities or "[]",
                 "time_sensitive": bool(row.time_sensitive),
+                "suggested_expires_at": (
+                    timestamp(row.suggested_expires_at) if row.suggested_expires_at else None
+                ),
+                "expiry_phrase": row.expiry_phrase or "",
                 "created_at": timestamp(row.created_at),
             }
             for row in proposals
@@ -2841,13 +2870,16 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
         db.add(SourceSpan(**row))
     db.flush()
     for row in backup["proposals"]:
+        proposal_data = {
+            key: value for key, value in row.items() if key not in ("created_at", "workspace_id")
+        }
+        if proposal_data.get("suggested_expires_at"):
+            proposal_data["suggested_expires_at"] = _parse_timestamp(
+                proposal_data["suggested_expires_at"]
+            )
         db.add(
             Proposal(
-                **{
-                    key: value
-                    for key, value in row.items()
-                    if key not in ("created_at", "workspace_id")
-                },
+                **proposal_data,
                 workspace_id=workspace_id,
                 created_at=_parse_timestamp(row["created_at"]),
             )

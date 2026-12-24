@@ -16,6 +16,7 @@ way (the parity test checks it).
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
@@ -168,6 +169,7 @@ def pgvector_search(
         SELECT knowledge.id
         FROM knowledge
         WHERE knowledge.status = 'canonical'
+          AND (knowledge.expires_at IS NULL OR knowledge.expires_at > :now)
           AND COALESCE(knowledge.embedding_version, 1) = knowledge.version
           AND knowledge.{COLUMN} IS NOT NULL
           AND vector_dims(knowledge.{COLUMN}) = {dim}
@@ -183,7 +185,13 @@ def pgvector_search(
         with db.begin_nested():
             rows = db.execute(
                 statement,
-                {"query": literal, "limit": limit, "max_distance": MAX_DISTANCE, **scope_params},
+                {
+                    "query": literal,
+                    "limit": limit,
+                    "max_distance": MAX_DISTANCE,
+                    "now": datetime.now(UTC),
+                    **scope_params,
+                },
             ).fetchall()
     except Exception as exc:
         _ready[_key(db)] = False
