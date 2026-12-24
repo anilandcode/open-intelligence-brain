@@ -424,7 +424,9 @@ class SupermemoryEngine:
                     memory_id=row.get("id", ""),
                     text=text,
                     support_count=0,  # v5 does not expose parentCount.
-                    created_at=row.get("createdAt") or "",
+                    created_at=(row.get("system") or {}).get("createdAt")
+                    or row.get("createdAt")
+                    or "",
                 )
             )
         return facts[:limit]
