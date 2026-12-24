@@ -207,7 +207,7 @@ class CanonIndex:
         return cls(list(rows))
 
     def relate(self, statement: str) -> tuple[str, str | None]:
-        """("new", None), ("update", id) or ("contradiction", id)."""
+        """Return the relation to the best match: new, extends, update or contradiction."""
         terms = statement_terms(statement)
         best: tuple[float, Knowledge, frozenset[str]] | None = None
         for item, item_terms in self.items:
@@ -221,4 +221,8 @@ class CanonIndex:
             return "new", None
         _, item, item_terms = best
         opposite = ("<negated>" in terms) != ("<negated>" in item_terms)
+        candidate_terms = terms - {"<negated>"}
+        existing_terms = item_terms - {"<negated>"}
+        if not opposite and existing_terms < candidate_terms:
+            return "extends", item.id
         return ("contradiction" if opposite else "update"), item.id

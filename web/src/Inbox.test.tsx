@@ -77,6 +77,31 @@ describe("review inbox", () => {
     expect(screen.getByRole("button", { name: /Approve wording/ })).toBeTruthy();
   });
 
+  it("labels extensions and displays readable inferred premises", () => {
+    const extension: Proposal = {
+      ...proposal("extends", "s3", "Northstar notes", "Northstar stores backups in Europe."),
+      relation: "extends",
+      target_knowledge_id: "k3",
+      target_statement: "Northstar is a launch service.",
+    };
+    const derived: Proposal = {
+      ...proposal("derives", "s4", "Northstar notes", "Northstar may expand to Europe."),
+      relation: "derives",
+      inferred: true,
+      derived_from: ["k3", "k4"],
+      premises: [
+        { id: "k3", statement: "Northstar is a launch service." },
+        { id: "k4", statement: "Northstar stores backups in Europe." },
+      ],
+    };
+    renderInbox({}, [extension, derived]);
+    expect(screen.getByText(/Adds detail to:/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Northstar may expand to Europe/ }));
+    expect(screen.getByText("Inferred from:")).toBeInTheDocument();
+    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    expect(screen.getAllByText("Northstar stores backups in Europe.").length).toBeGreaterThan(0);
+  });
+
   it("places the conflict panel before the proposed wording in document order", () => {
     const conflict: Proposal = { ...proposal("conflict", "s1", "Pricing notes", "The price is changing."), conflict_with_id: "k1" };
     renderInbox({}, [conflict]);

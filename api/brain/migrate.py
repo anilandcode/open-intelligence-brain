@@ -18,7 +18,7 @@ from .database import engine
 # Tables that gain a workspace_id, in dependency order. Child tables
 # (source_versions, source_spans, proposal_evidence, knowledge_revisions)
 # deliberately do not: they are reached through their parent.
-_SCOPED_TABLES = ("sources", "proposals", "knowledge", "audit_events")
+_SCOPED_TABLES = ("sources", "proposals", "knowledge", "knowledge_edges", "audit_events")
 
 _DEFAULT = "ws_default"
 
@@ -164,6 +164,7 @@ def apply_workspace_rls() -> list[str]:
     if not get_settings().db_rls or engine.dialect.name != "postgresql":
         return []
     tables = (
+        "knowledge_edges",
         "connections",
         "vault_entries",
         "tool_calls",
@@ -418,6 +419,60 @@ def add_workspace_columns() -> list[str]:
             text("CREATE INDEX IF NOT EXISTS ix_workspaces_slug ON workspaces (slug)")
         )
     return applied
+
+
+def add_memory_relation_schema() -> list[str]:
+    """Add inference metadata, create stored edges, and backfill updates."""
+    from .models import KnowledgeEdge, new_id
+
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    wanted = {
+        "proposals": [
+            ("inferred", "BOOLEAN NOT NULL DEFAULT false"),
+            ("derived_from", "TEXT NOT NULL DEFAULT '[]'"),
+        ],
+        "knowledge": [("inferred", "BOOLEAN NOT NULL DEFAULT false")],
+    }
+    with engine.begin() as connection:
+        for table, fields in wanted.items():
+            if table not in columns:
+                continue
+            for column, definition in fields:
+                if column in columns[table]:
+                    continue
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+                added.append(f"{table}.{column}")
+    existed = "knowledge_edges" in _existing_columns(engine)
+    KnowledgeEdge.__table__.create(bind=engine, checkfirst=True)
+    if not existed:
+        added.append("knowledge_edges")
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT k.id AS old_id, k.superseded_by AS new_id, k.workspace_id "
+                "FROM knowledge k JOIN knowledge n ON n.id = k.superseded_by "
+                "WHERE k.superseded_by IS NOT NULL AND NOT EXISTS ("
+                "SELECT 1 FROM knowledge_edges e "
+                "WHERE e.from_knowledge_id = k.superseded_by "
+                "AND e.to_knowledge_id = k.id AND e.relation = 'updates')"
+            )
+        ).mappings()
+        for row in rows:
+            connection.execute(
+                text(
+                    "INSERT INTO knowledge_edges "
+                    "(id, workspace_id, from_knowledge_id, to_knowledge_id, relation, proposal_id, created_at) "
+                    "VALUES (:id, :workspace_id, :from_id, :to_id, 'updates', NULL, CURRENT_TIMESTAMP)"
+                ),
+                {
+                    "id": new_id("edge"),
+                    "workspace_id": row["workspace_id"],
+                    "from_id": row["new_id"],
+                    "to_id": row["old_id"],
+                },
+            )
+    return added
 
 
 def add_grant_scope_and_expiry() -> list[str]:

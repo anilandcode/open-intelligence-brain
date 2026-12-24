@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Store governed `updates`, `extends`, and `derives` memory relations with inferred-fact review and scoped relation history.
+
 ## 2.13.1 — Official app logos on Connectors (2026-12-23)
 
 - Connectors cards show each app's official logo, bundled with the console; custom MCP servers show a monogram.

@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeEdge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
 import { useBrainClient } from "./client";
 import { AppLogo } from "./AppLogo";
 import vellum from "./assets/optimism/vellum.webp";
@@ -664,12 +664,14 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
           <span className="ob-review-kicker__label"><CircleDashed size={15} aria-hidden="true"/>Proposed {proposal.type.charAt(0).toUpperCase() + proposal.type.slice(1)}</span>
           {proposal.relation === "update" && <span className="ob-review-kicker__badge">Updates existing</span>}
           {proposal.relation === "contradiction" && <span className="ob-review-kicker__badge ob-review-kicker__badge--danger">Contradicts existing</span>}
+          {proposal.relation === "extends" && <span className="ob-review-kicker__badge">Adds detail</span>}
+          {proposal.inferred && <span className="ob-review-kicker__badge">Inferred</span>}
           {typeof proposal.confidence === "number" && <span className="ob-review-kicker__badge">{Math.round(proposal.confidence * 100)}% confident</span>}
           {desktopPager}
         </header>
         <div className="ob-review-body">
         <div className="ob-review-scroll" role="region" aria-label="Proposal details" tabIndex={0}>
-        {(proposal.conflict_with_id || target !== null) && (
+        {(proposal.conflict_with_id || target !== null || proposal.relation === "derives") && (
           <div className="ob-review-panels">
             {proposal.conflict_with_id && (
               <div className="ob-conflict-panel" role="alert">
@@ -683,8 +685,14 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
             )}
             {target !== null && (
               <div className="ob-relation-panel">
-                <p><strong>{proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
-                <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)}/><span>Add as a separate item instead of revising it</span></label>
+                <p><strong>{proposal.relation === "extends" ? "Adds detail to:" : proposal.relation === "contradiction" ? "This contradicts an approved item:" : "This looks like a change to an approved item:"}</strong> {target}</p>
+                <label><input type="checkbox" checked={asNew} onChange={(event) => setAsNew(event.target.checked)}/><span>{proposal.relation === "extends" ? "Approve without an extension link" : "Add as a separate item instead of revising it"}</span></label>
+              </div>
+            )}
+            {proposal.relation === "derives" && (
+              <div className="ob-relation-panel">
+                <p><strong>Inferred from:</strong></p>
+                {proposal.premises?.length ? <ul>{proposal.premises.map((premise) => <li key={premise.id}>{premise.statement}</li>)}</ul> : <p>No readable premises are available.</p>}
               </div>
             )}
           </div>
@@ -1049,6 +1057,8 @@ export function BrainView({ recordId, onSelect, initial, total, onChanged, onNot
 function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item: Knowledge; onSelect?: (id: string | null) => void; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [revisions, setRevisions] = useState<KnowledgeRevision[]>([]);
+  const [relations, setRelations] = useState<KnowledgeEdge[]>([]);
+  const [relationsLoaded, setRelationsLoaded] = useState(false);
   const [statement, setStatement] = useState(item.statement);
   const [rationale, setRationale] = useState(item.rationale);
   const [changeNote, setChangeNote] = useState("");
@@ -1058,6 +1068,24 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
     if (revisions.length) return;
     try { setRevisions(await client.knowledgeRevisions(item.id)); }
     catch (requestError) { onError(requestError instanceof Error ? requestError.message : "Could not load revision history."); }
+  }
+
+  async function loadRelations() {
+    if (relationsLoaded) return;
+    setRelationsLoaded(true);
+    try { setRelations(await client.knowledgeEdges(item.id)); }
+    catch (requestError) { setRelationsLoaded(false); onError(requestError instanceof Error ? requestError.message : "Could not load memory relations."); }
+  }
+
+  function relationLabel(edge: KnowledgeEdge) {
+    if (edge.direction === "outgoing") {
+      if (edge.relation === "extends") return "Extends";
+      if (edge.relation === "derives") return "Derived from";
+      return "Updates";
+    }
+    if (edge.relation === "extends") return "Extended by";
+    if (edge.relation === "derives") return "Supports inferred";
+    return "Updated by";
   }
 
   async function supersede(event: FormEvent<HTMLFormElement>) {
@@ -1105,6 +1133,7 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
           <span>v{item.version}</span>
           <span>·</span>
           <span>{item.source_title}</span>
+          {item.inferred && <span className="ob-review-kicker__badge">Inferred</span>}
           {(item.valid_to || item.superseded_by) && <span className="warning-chip">Replaced</span>}
           {item.valid_from && (
             <span className="type-chip" title={`Valid from: ${item.valid_from}`} style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
@@ -1178,6 +1207,10 @@ function KnowledgeCard({ item, onSelect, onChanged, onNotice, onError }: { item:
               </form>
             )}
           </div>
+        </details>
+        <details className="history-disclosure" onToggle={(event) => { if (event.currentTarget.open) void loadRelations(); }}>
+          <summary>Relations</summary>
+          {relations.length ? <ol className="relation-list">{relations.map((edge) => <li key={edge.id}><strong>{relationLabel(edge)}</strong><p>{edge.other_statement}</p><small>{edge.other_status}</small></li>)}</ol> : <p>{relationsLoaded ? "No stored relations." : "Open to load relation history."}</p>}
         </details>
       </div>
       {attention && <span className="attention-icon"><TriangleAlert size={17} /></span>}

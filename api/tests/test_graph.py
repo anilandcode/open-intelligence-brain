@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import Mock
 
+from brain.database import SessionLocal
 from brain.graph import calculate_semantic_similarity, cosine_similarity
+from brain.models import Knowledge, KnowledgeEdge, new_id
 
 
 def _approve(client, headers, content: str, title: str) -> None:
@@ -38,15 +40,14 @@ class TestGraphShape:
             assert edge["source"] in doc_ids
             assert edge["target"] in mem_ids
 
-    def test_extends_edges_for_shared_source_siblings(self, client, headers):
+    def test_sibling_edges_for_shared_source_facts(self, client, headers):
         _approve(client, headers, TWO_FACTS, "Governance")
         graph = client.get("/api/v1/graph", headers=headers).json()
         mem_ids = {m["id"] for d in graph["documents"] for m in d["memories"]}
         assert len(mem_ids) >= 2  # two facts extracted from one source
-        extends = [e for e in graph["edges"] if e["edgeType"] == "extends"]
-        # sibling facts from the same source are linked
-        assert extends
-        assert all(e["source"] in mem_ids and e["target"] in mem_ids for e in extends)
+        siblings = [e for e in graph["edges"] if e["edgeType"] == "sibling"]
+        assert siblings
+        assert all(e["source"] in mem_ids and e["target"] in mem_ids for e in siblings)
 
     def test_graph_never_leaks_a_proposal_or_raw_token(self, client, headers):
         _approve(client, headers, TWO_FACTS, "Governance")
@@ -54,6 +55,47 @@ class TestGraphShape:
         payload = str(graph)
         assert "proposed" not in payload  # only approved/canonical appears
         assert headers["X-Brain-Token"] not in payload
+
+    def test_stored_relation_edges_and_inferred_nodes_render(self, client, headers):
+        content = (
+            "The Aspen team meets every Tuesday to review research findings and plan experiments. "
+            "The Birch team stores meeting notes in the shared library for later review. "
+            "The Cedar team publishes a monthly summary for partner organizations. "
+            "The Dogwood team archives each approved report with its source citation."
+        )
+        _approve(client, headers, content, "Stored relations")
+        graph = client.get("/api/v1/graph", headers=headers).json()
+        ids = [memory["id"] for doc in graph["documents"] for memory in doc["memories"]]
+        assert len(ids) >= 4
+        relations = (
+            ("extends", ids[0], ids[1]),
+            ("derives", ids[1], ids[2]),
+            ("updates", ids[2], ids[3]),
+        )
+        with SessionLocal() as db:
+            for relation, from_id, to_id in relations:
+                source = db.get(Knowledge, from_id)
+                db.add(
+                    KnowledgeEdge(
+                        id=new_id("edge"),
+                        workspace_id=source.workspace_id,
+                        from_knowledge_id=from_id,
+                        to_knowledge_id=to_id,
+                        relation=relation,
+                    )
+                )
+            db.get(Knowledge, ids[0]).inferred = True
+            db.commit()
+        graph = client.get("/api/v1/graph", headers=headers).json()
+        relation_edges = [
+            edge for edge in graph["edges"] if edge["edgeType"] in {"extends", "derives", "updates"}
+        ]
+        assert {edge["edgeType"] for edge in relation_edges} == {"extends", "derives", "updates"}
+        assert all(edge.get("edgeId") and edge.get("createdAt") for edge in relation_edges)
+        memories = {
+            memory["id"]: memory for doc in graph["documents"] for memory in doc["memories"]
+        }
+        assert memories[ids[0]]["isInferred"] is True
 
 
 class TestPortedSimilarity:
@@ -131,7 +173,7 @@ class TestGraphSupersessionAndReindex:
         assert item2["id"] in full_mem_ids
 
         updates_edges = [e for e in full_graph["edges"] if e["edgeType"] == "updates"]
-        assert any(e["source"] == item1["id"] and e["target"] == item2["id"] for e in updates_edges)
+        assert any(e["source"] == item2["id"] and e["target"] == item1["id"] for e in updates_edges)
 
     def test_reindex_knowledge_endpoint(self, client, headers):
         resp = client.post("/api/v1/knowledge/reindex", headers=headers)

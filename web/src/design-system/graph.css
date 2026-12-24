@@ -23,6 +23,21 @@
   background: var(--ob-color-surface);
 }
 
+:root[data-surface="console"] .ob-graph-relation {
+  display: block;
+  margin-top: var(--ob-space-1);
+  padding-left: var(--ob-space-2);
+  border-left: 2px solid var(--ob-color-warning);
+  color: var(--ob-color-ink);
+  font-size: var(--ob-text-xs);
+  font-style: normal;
+}
+
+:root[data-surface="console"] .ob-graph-relation--light {
+  border-color: var(--ob-color-line);
+  color: var(--ob-color-muted);
+}
+
 :root[data-surface="console"] .ob-graph-title {
   flex: none;
   margin: 0;

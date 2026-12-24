@@ -95,6 +95,7 @@ from .migrate import (
     add_knowledge_embedding,
     add_knowledge_summary_tags,
     add_knowledge_timeframe,
+    add_memory_relation_schema,
     add_nullable_evidence_span,
     add_proposal_relation,
     add_proposal_summary_tags,
@@ -117,6 +118,7 @@ from .models import (
     EvalQuestion,
     EvalRun,
     Knowledge,
+    KnowledgeEdge,
     KnowledgeRevision,
     Proposal,
     ProposalEvidence,
@@ -150,6 +152,7 @@ from .schemas import (
     ConnectorIngestRequest,
     DeletionPreview,
     DeletionResult,
+    DerivedProposalCreate,
     DismissSourceResult,
     EntityChip,
     EntityCreate,
@@ -224,6 +227,7 @@ from .services import (
     backfill_provenance,
     conflict_map,
     content_hash,
+    create_derived_proposal,
     create_source_with_proposals,
     decrypt_backup_data,
     encrypt_backup_data,
@@ -386,6 +390,11 @@ async def lifespan(app: FastAPI):
     if tagged:
         logging.getLogger(__name__).info(
             "Added knowledge summary/tags columns: %s", ", ".join(tagged)
+        )
+    memory_relations = add_memory_relation_schema()
+    if memory_relations:
+        logging.getLogger(__name__).info(
+            "Added memory relation schema: %s", ", ".join(memory_relations)
         )
     rls_tables = apply_workspace_rls()
     if rls_tables:
@@ -552,7 +561,10 @@ def read_scope(access: WorkspaceAccess = Depends(resolve_access)) -> ReadScope:
 
 
 def proposal_view(
-    proposal: Proposal, source_title: str, targets: dict[str, str] | None = None
+    proposal: Proposal,
+    source_title: str,
+    targets: dict[str, str] | None = None,
+    premises: dict[str, str] | None = None,
 ) -> ProposalRead:
     """`targets` maps knowledge ids the caller may read to their wording.
 
@@ -568,18 +580,49 @@ def proposal_view(
         updates.update(relation="new", target_knowledge_id=None)
     if proposal.conflict_with_id and (targets is None or proposal.conflict_with_id not in targets):
         updates.update(conflict_with_id=None, conflict_note=None)
+    if premises is not None:
+        updates["premises"] = [
+            {"id": premise_id, "statement": premises[premise_id]}
+            for premise_id in view.derived_from
+            if premise_id in premises
+        ]
     return view.model_copy(update=updates) if updates else view
 
 
 def readable_targets(db: Session, scope: ReadScope, proposals: list[Proposal]) -> dict[str, str]:
     ids = {p.target_knowledge_id for p in proposals if p.target_knowledge_id}
     ids.update(p.conflict_with_id for p in proposals if p.conflict_with_id)
+    for proposal in proposals:
+        try:
+            ids.update(json.loads(proposal.derived_from or "[]"))
+        except (TypeError, ValueError):
+            pass
     if not ids:
         return {}
     rows = db.execute(
         scope.apply(
             select(Knowledge.id, Knowledge.statement).where(
                 Knowledge.id.in_(ids), Knowledge.status == "canonical"
+            ),
+            Knowledge,
+        )
+    ).all()
+    return dict(rows)
+
+
+def readable_premises(db: Session, scope: ReadScope, proposals: list[Proposal]) -> dict[str, str]:
+    ids: set[str] = set()
+    for proposal in proposals:
+        try:
+            ids.update(json.loads(proposal.derived_from or "[]"))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return {}
+    rows = db.execute(
+        scope.apply(
+            select(Knowledge.id, Knowledge.statement).where(
+                Knowledge.id.in_(ids), Knowledge.status.in_(("canonical", "superseded"))
             ),
             Knowledge,
         )
@@ -600,6 +643,20 @@ def update_target_for(
     except HTTPException:
         # Not readable by this reviewer (or gone): they cannot judge the
         # change, so the proposal is approved as a separate item.
+        return None
+
+
+def approval_target_for(
+    db: Session, access: WorkspaceAccess, proposal: Proposal, as_new: bool
+) -> Knowledge | None:
+    target = update_target_for(db, access, proposal, as_new)
+    if target is not None or as_new or proposal.relation != "extends":
+        return target
+    if not proposal.target_knowledge_id:
+        return None
+    try:
+        return require_in_workspace(db, access, Knowledge, proposal.target_knowledge_id)
+    except HTTPException:
         return None
 
 
@@ -1515,6 +1572,30 @@ def create_source(
     return source_view(db, source, count)
 
 
+@app.post("/api/v1/proposals/derived", response_model=ProposalRead, status_code=201)
+def create_derived(
+    payload: DerivedProposalCreate,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    require_scope(access, "sources:write")
+    try:
+        proposal = create_derived_proposal(
+            db,
+            access,
+            payload.statement,
+            payload.rationale,
+            payload.premise_ids,
+            payload.type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    source = db.get(Source, proposal.source_id)
+    targets = readable_targets(db, ReadScope.of(access), [proposal])
+    premises = readable_premises(db, ReadScope.of(access), [proposal])
+    return proposal_view(proposal, source.title if source else "", targets, premises)
+
+
 @app.post("/api/v1/sources/{source_id}/sync-derived")
 def sync_derived(
     source_id: str,
@@ -1699,7 +1780,8 @@ def list_proposals(
         ).order_by(Proposal.created_at.desc())
     ).all()
     targets = readable_targets(db, scope, [proposal for proposal, _ in rows])
-    return [proposal_view(proposal, title, targets) for proposal, title in rows]
+    premises = readable_premises(db, scope, [proposal for proposal, _ in rows])
+    return [proposal_view(proposal, title, targets, premises) for proposal, title in rows]
 
 
 @app.post("/api/v1/proposals/{proposal_id}/approve", response_model=KnowledgeRead)
@@ -1721,7 +1803,8 @@ def approve(
             valid_from=payload.valid_from,
             supersedes_knowledge_id=payload.supersedes_knowledge_id,
             tags=payload.tags,
-            update_target=update_target_for(db, access, proposal, payload.as_new),
+            update_target=approval_target_for(db, access, proposal, payload.as_new),
+            as_new=payload.as_new,
             entities=(
                 clean_refs([ref.model_dump() for ref in payload.entities])
                 if payload.entities is not None
@@ -1753,7 +1836,8 @@ def reject(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     source = db.get(Source, proposal.source_id)
     targets = readable_targets(db, ReadScope.of(access), [proposal])
-    return proposal_view(proposal, source.title if source else "", targets)
+    premises = readable_premises(db, ReadScope.of(access), [proposal])
+    return proposal_view(proposal, source.title if source else "", targets, premises)
 
 
 @app.post("/api/v1/proposals/batch-approve", response_model=BatchApprovalResponse)
@@ -1783,6 +1867,7 @@ def batch_approve(
                 None,
                 None,
                 actor=access,
+                update_target=approval_target_for(db, access, proposal, as_new=False),
             )
             record_review_with_engine(proposal, "approve", proposal.engine_memory_id)
             approved_ids.append(item.id)
@@ -1860,7 +1945,7 @@ def review_batch(
                     None,
                     None,
                     actor=access,
-                    update_target=update_target_for(db, access, proposal, as_new=False),
+                    update_target=approval_target_for(db, access, proposal, as_new=False),
                 )
                 record_review_with_engine(proposal, "approve", proposal.engine_memory_id)
                 result.approved.append(item.id)
@@ -1981,6 +2066,68 @@ def list_knowledge_revisions(
             .order_by(KnowledgeRevision.revision.desc())
         ).all()
     )
+
+
+@app.get("/api/v1/knowledge/{knowledge_id}/edges")
+def list_knowledge_edges(
+    knowledge_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    require_in_workspace(db, access, Knowledge, knowledge_id)
+    rows = list(
+        db.scalars(
+            select(KnowledgeEdge)
+            .where(
+                KnowledgeEdge.workspace_id == scope.workspace_id,
+                or_(
+                    KnowledgeEdge.from_knowledge_id == knowledge_id,
+                    KnowledgeEdge.to_knowledge_id == knowledge_id,
+                ),
+            )
+            .order_by(KnowledgeEdge.created_at.desc(), KnowledgeEdge.id.desc())
+        )
+    )
+    other_ids = {
+        edge.to_knowledge_id if edge.from_knowledge_id == knowledge_id else edge.from_knowledge_id
+        for edge in rows
+    }
+    readable = (
+        {
+            item.id: item
+            for item in db.scalars(
+                scope.apply(
+                    select(Knowledge).where(
+                        Knowledge.id.in_(other_ids),
+                        Knowledge.status.in_(("canonical", "superseded")),
+                    ),
+                    Knowledge,
+                )
+            ).all()
+        }
+        if other_ids
+        else {}
+    )
+    result = []
+    for edge in rows:
+        outgoing = edge.from_knowledge_id == knowledge_id
+        other_id = edge.to_knowledge_id if outgoing else edge.from_knowledge_id
+        other = readable.get(other_id)
+        if other is not None:
+            result.append(
+                {
+                    "id": edge.id,
+                    "relation": edge.relation,
+                    "direction": "outgoing" if outgoing else "incoming",
+                    "other_id": other.id,
+                    "other_statement": other.statement,
+                    "other_status": other.status,
+                    "proposal_id": edge.proposal_id,
+                    "created_at": edge.created_at,
+                }
+            )
+    return result
 
 
 @app.post("/api/v1/knowledge/{knowledge_id}/supersede", response_model=KnowledgeRead)

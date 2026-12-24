@@ -514,6 +514,7 @@ export function createDemoClient(): BrainClient {
       };
     },
     knowledgeRevisions: async key => copy(revisions.get(key) ?? []),
+    knowledgeEdges: async () => [],
     supersedeKnowledge: async (key, statement, rationale, note) => {const k=find(knowledge,key);k.statement=statement;k.rationale=rationale;k.version++;k.revision_count++;k.approved_at=date();const original=revisions.get(key)![0];revisions.get(key)!.unshift({...original,id:id("revision"),revision:k.version,statement,rationale,change_note:note,approved_at:k.approved_at});event("knowledge.revised",statement);return copy(k);},
     approveProposal: async (key, statement, rationale, _tags, asNew, chosen, dates) => {
       const p = find(proposals, key);

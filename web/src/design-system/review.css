@@ -507,6 +507,21 @@
   color: var(--ob-color-warning);
 }
 
+:root[data-surface="console"] .relation-list {
+  display: grid;
+  gap: var(--ob-space-2);
+  padding-left: var(--ob-space-5);
+}
+
+:root[data-surface="console"] .relation-list li {
+  padding: var(--ob-space-2) 0;
+  border-bottom: 1px solid var(--ob-color-line);
+}
+
+:root[data-surface="console"] .relation-list p {
+  margin: var(--ob-space-1) 0;
+}
+
 :root[data-surface="console"] .ob-wording-field {
   display: grid;
   grid-area: wording;

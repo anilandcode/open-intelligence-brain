@@ -243,7 +243,10 @@ export type Proposal = {
   conflict_note?: string | null;
   // "update" or "contradiction" when the claim changes an approved item the
   // caller can read; approving an update revises that item instead of adding one.
-  relation?: "new" | "update" | "contradiction";
+  relation?: "new" | "update" | "contradiction" | "extends" | "derives";
+  inferred?: boolean;
+  derived_from?: string[];
+  premises?: Array<{ id: string; statement: string }>;
   target_knowledge_id?: string | null;
   target_statement?: string;
   confidence?: number | null;
@@ -275,6 +278,7 @@ export type Knowledge = {
   rationale: string;
   source_excerpt: string;
   status: string;
+  inferred?: boolean;
   version: number;
   approved_at: string;
   valid_from?: string;
@@ -306,6 +310,17 @@ export type KnowledgeRevision = {
   source_excerpt: string;
   change_note: string;
   approved_at: string;
+};
+
+export type KnowledgeEdge = {
+  id: string;
+  relation: "updates" | "extends" | "derives";
+  direction: "outgoing" | "incoming";
+  other_id: string;
+  other_statement: string;
+  other_status: string;
+  proposal_id: string | null;
+  created_at: string;
 };
 
 export type Integrity = {
@@ -795,6 +810,7 @@ export type GraphMemory = {
   content: string | null;
   version: number;
   memoryRelations: Record<string, string>;
+  isInferred?: boolean;
   validTo?: string | null;
   supersededBy?: string | null;
   valid_from?: string | null;
@@ -802,7 +818,7 @@ export type GraphMemory = {
   superseded_by?: string | null;
 };
 export type GraphDocument = { id: string; title: string; summary: string; documentType: string; createdAt: string; updatedAt: string; memories: GraphMemory[] };
-export type GraphEdge = { source: string; target: string; edgeType: string };
+export type GraphEdge = { source: string; target: string; edgeType: string; edgeId?: string; createdAt?: string };
 export type GraphEntity = { id: string; name: string; kind: string; memoryCount: number };
 export type Graph = { documents: GraphDocument[]; edges: GraphEdge[]; entities?: GraphEntity[] };
 
@@ -1129,6 +1145,8 @@ export const api = {
   knowledgeRecord: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}`),
   knowledgeRevisions: (id: string) =>
     request<KnowledgeRevision[]>(`/api/v1/knowledge/${id}/revisions`),
+  knowledgeEdges: (id: string) =>
+    request<KnowledgeEdge[]>(`/api/v1/knowledge/${id}/edges`),
   supersedeKnowledge: (
     id: string,
     statement: string,

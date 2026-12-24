@@ -4,10 +4,9 @@ A principal arrives as the `X-Brain-Token` header, a workspace arrives as the
 optional `X-Brain-Workspace` header, and every read and write is filtered by the
 resolved pair. A principal with no grant sees nothing.
 
-The scoping rule is deliberately narrow: `workspace_id` is stored on the root
-tables (sources, proposals, knowledge, audit_events) and the child tables are
-reached through their parent. Duplicating the column on children would let a
-row disagree with its own parent after a bad write.
+The scoping rule is deliberately narrow: root records and stored knowledge
+relations carry `workspace_id`; provenance child tables are reached through
+their parent so a row cannot disagree with its parent after a bad write.
 """
 
 from dataclasses import dataclass
