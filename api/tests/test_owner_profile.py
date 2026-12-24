@@ -478,3 +478,119 @@ def test_owner_profile_persisted_row_updates_automatically(client, headers):
         assert row.knowledge_count == 1
         assert row.version >= 1
         assert db.scalar(select(Knowledge.id)) in row.static_json
+
+
+def test_profile_rebuilds_for_relation_approvals_and_retirement(client, headers):
+    def stored_knowledge_count() -> int:
+        with SessionLocal() as db:
+            row = db.scalar(
+                select(OwnerProfile).where(OwnerProfile.workspace_id == DEFAULT_WORKSPACE_ID)
+            )
+            assert row is not None
+            return row.knowledge_count
+
+    premise_a = _create_and_approve(
+        client,
+        headers,
+        title="Launch review cadence",
+        content="The Northstar service uses weekly launch reviews.",
+        statement="The Northstar service uses weekly launch reviews.",
+        proposal_type="fact",
+    )
+    premise_b = _create_and_approve(
+        client,
+        headers,
+        title="Release review notes",
+        content="Every release review assigns an owner and a due date.",
+        statement="Every release review assigns an owner and a due date.",
+        proposal_type="fact",
+    )
+
+    derived_response = client.post(
+        "/api/v1/proposals/derived",
+        headers=headers,
+        json={
+            "statement": "Northstar launch reviews happen before each release.",
+            "rationale": "The approved premises support a consistent pre-release review process.",
+            "premise_ids": [premise_a["id"], premise_b["id"]],
+            "type": "belief",
+        },
+    )
+    assert derived_response.status_code == 201, derived_response.text
+    derived = client.post(
+        f"/api/v1/proposals/{derived_response.json()['id']}/approve",
+        headers=headers,
+        json={},
+    )
+    assert derived.status_code == 200, derived.text
+    derived_item = derived.json()
+    assert derived_item["inferred"] is True
+
+    extension_statement = "Northstar launch reviews happen before each release and record action owners in a shared log."
+    source = client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "title": "Launch review follow-through",
+            "kind": "note",
+            "sensitivity": "internal",
+            "content": extension_statement,
+        },
+    )
+    assert source.status_code == 201, source.text
+    proposal = next(
+        item
+        for item in client.get(
+            "/api/v1/proposals", headers=headers, params={"status": "proposed"}
+        ).json()
+        if item["source_id"] == source.json()["id"]
+    )
+    assert (proposal["relation"], proposal["target_knowledge_id"]) == (
+        "extends",
+        derived_item["id"],
+    )
+    extension = client.post(
+        f"/api/v1/proposals/{proposal['id']}/approve",
+        headers=headers,
+        json={},
+    )
+    assert extension.status_code == 200, extension.text
+    extension_id = extension.json()["id"]
+
+    profile = client.get("/api/v1/profile", headers=headers)
+    assert profile.status_code == 200, profile.text
+    profile_ids = {
+        entry["knowledge_id"] for entry in (*profile.json()["static"], *profile.json()["dynamic"])
+    }
+    assert {derived_item["id"], extension_id} <= profile_ids
+    assert stored_knowledge_count() == 4
+
+    retired = client.post(
+        f"/api/v1/knowledge/{extension_id}/retire",
+        headers=headers,
+        json={"reason": "No longer current"},
+    )
+    assert retired.status_code == 200, retired.text
+    retired_profile = client.get("/api/v1/profile", headers=headers)
+    assert retired_profile.status_code == 200, retired_profile.text
+    retired_ids = {
+        entry["knowledge_id"]
+        for entry in (*retired_profile.json()["static"], *retired_profile.json()["dynamic"])
+    }
+    assert extension_id not in retired_ids
+    assert derived_item["id"] in retired_ids
+    assert stored_knowledge_count() == 3
+
+    restored = client.post(
+        f"/api/v1/knowledge/{extension_id}/restore",
+        headers=headers,
+    )
+    assert restored.status_code == 200, restored.text
+    restored_profile = client.get("/api/v1/profile", headers=headers)
+    assert restored_profile.status_code == 200, restored_profile.text
+    restored_ids = {
+        entry["knowledge_id"]
+        for entry in (*restored_profile.json()["static"], *restored_profile.json()["dynamic"])
+    }
+    assert extension_id in restored_ids
+    assert stored_knowledge_count() == 4
