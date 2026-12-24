@@ -78,7 +78,11 @@ function mockJson(value: unknown) {
   return Promise.resolve({ ok: true, json: () => Promise.resolve(value) } as Response);
 }
 
-function mockSignedInSession(logoutResponse: () => Promise<Response>) {
+function mockSignedInSession(
+  logoutResponse: () => Promise<Response>,
+  role = "member",
+  workspaceId = "ws_1",
+) {
   clearToken();
   window.sessionStorage.setItem(SESSION_KEY, "test-session");
   const originalFetch = vi.mocked(fetch).getMockImplementation()!;
@@ -94,14 +98,24 @@ function mockSignedInSession(logoutResponse: () => Promise<Response>) {
           picture_url: "",
         },
         memberships: [{
-          workspace_id: "ws_1",
+          workspace_id: workspaceId,
           workspace_slug: "research-team",
           workspace_name: "Research team",
-          role: "member",
+          role,
         }],
       });
     }
     if (url.endsWith("/api/v1/auth/logout")) return logoutResponse();
+    if (url.endsWith("/api/v1/workspaces/default/policy")) {
+      return mockJson({
+        capture_approval_mode: "always_review",
+        auto_approve_enabled: false,
+        auto_approve_types: "fact,preference",
+        auto_approve_max_sensitivity: "internal",
+        require_clean_critic: true,
+        require_zero_conflicts: true,
+      });
+    }
     return originalFetch(input, init);
   });
 }
@@ -2445,6 +2459,31 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "More" }));
     expect(await screen.findByRole("button", { name: "Settings Preview" })).toBeInTheDocument();
   });
+
+  it.each(["owner", "admin"])(
+    "makes live Governance settings reachable to %s",
+    async (role) => {
+      window.history.replaceState(null, "", "#/console/overview");
+      mockSignedInSession(
+        () => Promise.resolve({ ok: true, status: 204 } as Response),
+        role,
+        "ws_default",
+      );
+      const user = userEvent.setup();
+      render(<App />);
+      const primary = screen.getByRole("navigation", { name: "Primary navigation" });
+      await user.click(within(primary).getByRole("button", { name: "More" }));
+      const settings = await screen.findByRole("button", { name: "Settings" });
+      await user.click(settings);
+      const settingsNavigation = screen.getByRole("navigation", {
+        name: "Settings navigation",
+      });
+      await user.click(within(settingsNavigation).getByRole("button", { name: "Governance" }));
+      expect(
+        await screen.findByRole("heading", { name: "Auto-Approval Policy Governance" }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it("assigns a demo research goal, verifies its evidence and tracks the result locally", async () => {
     window.history.replaceState(null, "", "#/demo/ask");
