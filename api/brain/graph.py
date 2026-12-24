@@ -66,7 +66,7 @@ def _embedding(value: str | None) -> list[float] | None:
 
 
 def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
-    """Return explicitly heuristic sibling/similarity links and update fallbacks."""
+    """Return same-source and embedding-similarity heuristic links."""
     by_source: dict[str, list[Knowledge]] = {}
     for item in items:
         by_source.setdefault(item.source_id, []).append(item)
@@ -92,10 +92,6 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
                     relations[a.id][b.id] = "similar"
                     relations[b.id][a.id] = "similar"
 
-    for item in items:
-        if item.superseded_by in relations:
-            relations[item.superseded_by][item.id] = "updates"
-
     return relations
 
 
@@ -119,7 +115,7 @@ def build_graph(
         query = query.where(Knowledge.status == "canonical", Knowledge.valid_to.is_(None))
     knowledge = list(db.scalars(scope.apply(query, Knowledge)).all())[:limit]
 
-    relations = _memory_relations(knowledge)
+    heuristic_relations = _memory_relations(knowledge)
     known_ids = {item.id for item in knowledge}
     stored_edges = (
         list(
@@ -133,10 +129,33 @@ def build_graph(
         if known_ids
         else []
     )
-    stored_by_pair = {}
+    stored_edges.sort(key=lambda edge: (edge.created_at, edge.id))
+    stored_by_directed_pair = {}
+    stored_pairs: set[tuple[str, str]] = set()
+    stored_relation_keys: set[tuple[str, str, str]] = set()
     for edge in stored_edges:
-        relations[edge.from_knowledge_id][edge.to_knowledge_id] = edge.relation
-        stored_by_pair[(edge.from_knowledge_id, edge.to_knowledge_id, edge.relation)] = edge
+        directed_pair = (edge.from_knowledge_id, edge.to_knowledge_id)
+        stored_by_directed_pair[directed_pair] = edge
+        stored_pairs.add(tuple(sorted(directed_pair)))
+        stored_relation_keys.add((*directed_pair, edge.relation))
+
+    fallback_updates = {
+        (item.superseded_by, item.id) for item in knowledge if item.superseded_by in known_ids
+    }
+    typed_pairs = stored_pairs | {tuple(sorted(pair)) for pair in fallback_updates}
+    relations = {
+        item.id: {
+            target: relation
+            for target, relation in heuristic_relations[item.id].items()
+            if tuple(sorted((item.id, target))) not in typed_pairs
+        }
+        for item in knowledge
+    }
+    for from_id, to_id in fallback_updates:
+        if (from_id, to_id) not in stored_by_directed_pair:
+            relations[from_id][to_id] = "updates"
+    for (from_id, to_id), edge in stored_by_directed_pair.items():
+        relations[from_id][to_id] = edge.relation
 
     by_source: dict[str, list[Knowledge]] = {}
     for item in knowledge:
@@ -189,22 +208,30 @@ def build_graph(
             }
         )
 
-    # memory→memory edges from memoryRelations (their computeEdges step 2).
-    seen: set[tuple[str, str]] = set()
+    # Stored relations and the supersession fallback are emitted before
+    # heuristics, which cannot replace a typed relation for the same pair.
+    for edge in stored_edges:
+        edges.append(
+            {
+                "source": edge.from_knowledge_id,
+                "target": edge.to_knowledge_id,
+                "edgeType": edge.relation,
+                "edgeId": edge.id,
+                "createdAt": _iso(edge.created_at),
+            }
+        )
+    for from_id, to_id in sorted(fallback_updates):
+        if (from_id, to_id, "updates") not in stored_relation_keys:
+            edges.append({"source": from_id, "target": to_id, "edgeType": "updates"})
+
+    seen_pairs = set(typed_pairs)
     for item in knowledge:
-        for target, relation in relations.get(item.id, {}).items():
-            if target not in known_ids:
+        for target, relation in heuristic_relations.get(item.id, {}).items():
+            pair = tuple(sorted((item.id, target)))
+            if target not in known_ids or pair in seen_pairs:
                 continue
-            if relation in ("extends", "derives", "similar", "sibling"):
-                pair = tuple(sorted((item.id, target)))
-                if pair in seen:
-                    continue
-                seen.add(pair)
-            edge = stored_by_pair.get((item.id, target, relation))
-            edge_data = {"source": item.id, "target": target, "edgeType": relation}
-            if edge is not None:
-                edge_data.update(edgeId=edge.id, createdAt=_iso(edge.created_at))
-            edges.append(edge_data)
+            seen_pairs.add(pair)
+            edges.append({"source": item.id, "target": target, "edgeType": relation})
 
     # entity→memory edges. Only entities visible to the caller are listed.
     entities: dict[str, dict[str, Any]] = {}

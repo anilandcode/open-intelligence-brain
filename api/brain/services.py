@@ -2591,6 +2591,103 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     missing = sorted(required - backup.keys())
     if missing:
         blockers.append(f"Missing collections: {', '.join(missing)}")
+    knowledge_rows = backup.get("knowledge", [])
+    proposal_rows = backup.get("proposals", [])
+    if not isinstance(knowledge_rows, list):
+        blockers.append("Invalid knowledge collection")
+        knowledge_rows = []
+    if not isinstance(proposal_rows, list):
+        blockers.append("Invalid proposals collection")
+        proposal_rows = []
+    knowledge_ids = {
+        row["id"]
+        for row in knowledge_rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    }
+    proposal_ids = {
+        row["id"]
+        for row in proposal_rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    }
+    invalid_premises = 0
+    for row in proposal_rows:
+        if not isinstance(row, dict):
+            invalid_premises += 1
+            continue
+        raw_premises = row.get("derived_from", "[]")
+        try:
+            premise_ids = (
+                json.loads(raw_premises) if isinstance(raw_premises, str) else raw_premises
+            )
+        except (TypeError, ValueError):
+            premise_ids = None
+        if not isinstance(premise_ids, list) or any(
+            not isinstance(premise_id, str) or premise_id not in knowledge_ids
+            for premise_id in premise_ids
+        ):
+            invalid_premises += 1
+    if invalid_premises:
+        blockers.append(f"Invalid proposal derived_from references: {invalid_premises}")
+
+    edge_rows = backup.get("knowledge_edges", [])
+    if "knowledge_edges" in backup and not isinstance(edge_rows, list):
+        blockers.append("Invalid knowledge_edges collection")
+        edge_rows = []
+    valid_relations = {"updates", "extends", "derives"}
+    seen_edge_ids: set[str] = set()
+    seen_edge_triples: set[tuple[str, str, str]] = set()
+    duplicate_edge_ids = 0
+    duplicate_edge_triples = 0
+    invalid_edges = 0
+    for row in edge_rows:
+        if not isinstance(row, dict):
+            invalid_edges += 1
+            continue
+        edge_id = row.get("id")
+        from_id = row.get("from_knowledge_id")
+        to_id = row.get("to_knowledge_id")
+        relation = row.get("relation")
+        proposal_id = row.get("proposal_id")
+        if not all(
+            (
+                isinstance(edge_id, str) and bool(edge_id),
+                isinstance(from_id, str) and bool(from_id),
+                isinstance(to_id, str) and bool(to_id),
+                isinstance(relation, str) and bool(relation),
+                "created_at" in row,
+                "proposal_id" in row,
+            )
+        ):
+            invalid_edges += 1
+            continue
+        row_invalid = (
+            relation not in valid_relations
+            or from_id not in knowledge_ids
+            or to_id not in knowledge_ids
+            or (
+                proposal_id is not None
+                and (not isinstance(proposal_id, str) or proposal_id not in proposal_ids)
+            )
+        )
+        try:
+            _parse_timestamp(row["created_at"])
+        except (TypeError, ValueError):
+            row_invalid = True
+        if row_invalid:
+            invalid_edges += 1
+        if edge_id in seen_edge_ids:
+            duplicate_edge_ids += 1
+        seen_edge_ids.add(edge_id)
+        triple = (from_id, to_id, relation)
+        if triple in seen_edge_triples:
+            duplicate_edge_triples += 1
+        seen_edge_triples.add(triple)
+    if invalid_edges:
+        blockers.append(f"Invalid knowledge_edges rows: {invalid_edges}")
+    if duplicate_edge_ids:
+        blockers.append(f"Duplicate knowledge_edges ids: {duplicate_edge_ids}")
+    if duplicate_edge_triples:
+        blockers.append(f"Duplicate knowledge_edges relation triples: {duplicate_edge_triples}")
     # A restore writes into the caller's workspace. A backup belonging to another
     # workspace is refused rather than silently re-homed into this one.
     backup_workspace = (backup.get("workspace") or {}).get("id")
@@ -2603,9 +2700,7 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
             if row.get("workspace_id", workspace_id) != workspace_id
         ),
         "knowledge": sum(
-            1
-            for row in backup.get("knowledge", [])
-            if row.get("workspace_id", workspace_id) != workspace_id
+            1 for row in knowledge_rows if row.get("workspace_id", workspace_id) != workspace_id
         ),
     }
     leaked = {name: count for name, count in foreign.items() if count}
@@ -2714,12 +2809,12 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
     for row in backup.get("knowledge_edges", []):
         db.add(
             KnowledgeEdge(
-                **{
-                    key: value
-                    for key, value in row.items()
-                    if key not in ("created_at", "workspace_id")
-                },
+                id=row["id"],
                 workspace_id=workspace_id,
+                from_knowledge_id=row["from_knowledge_id"],
+                to_knowledge_id=row["to_knowledge_id"],
+                relation=row["relation"],
+                proposal_id=row["proposal_id"],
                 created_at=_parse_timestamp(row["created_at"]),
             )
         )

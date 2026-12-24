@@ -49,6 +49,38 @@ class TestGraphShape:
         assert siblings
         assert all(e["source"] in mem_ids and e["target"] in mem_ids for e in siblings)
 
+    def test_stored_extends_edge_wins_over_same_source_sibling(self, client, headers):
+        _approve(client, headers, TWO_FACTS, "Governance")
+        graph = client.get("/api/v1/graph", headers=headers).json()
+        ids = [memory["id"] for document in graph["documents"] for memory in document["memories"]]
+        first, second = ids[:2]
+        with SessionLocal() as db:
+            source = db.get(Knowledge, first)
+            edge = KnowledgeEdge(
+                id=new_id("edge"),
+                workspace_id=source.workspace_id,
+                from_knowledge_id=first,
+                to_knowledge_id=second,
+                relation="extends",
+            )
+            edge_id = edge.id
+            db.add(edge)
+            db.commit()
+
+        graph = client.get("/api/v1/graph", headers=headers).json()
+        pair_edges = [
+            edge for edge in graph["edges"] if {edge["source"], edge["target"]} == {first, second}
+        ]
+        assert len(pair_edges) == 1
+        assert pair_edges[0]["edgeType"] == "extends"
+        assert pair_edges[0]["edgeId"] == edge_id
+        memories = {
+            memory["id"]: memory
+            for document in graph["documents"]
+            for memory in document["memories"]
+        }
+        assert memories[first]["memoryRelations"][second] == "extends"
+
     def test_graph_never_leaks_a_proposal_or_raw_token(self, client, headers):
         _approve(client, headers, TWO_FACTS, "Governance")
         graph = client.get("/api/v1/graph", headers=headers).json()

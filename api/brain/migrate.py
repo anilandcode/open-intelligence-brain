@@ -448,16 +448,20 @@ def add_memory_relation_schema() -> list[str]:
     if not existed:
         added.append("knowledge_edges")
     with engine.begin() as connection:
-        rows = connection.execute(
-            text(
-                "SELECT k.id AS old_id, k.superseded_by AS new_id, k.workspace_id "
-                "FROM knowledge k JOIN knowledge n ON n.id = k.superseded_by "
-                "WHERE k.superseded_by IS NOT NULL AND NOT EXISTS ("
-                "SELECT 1 FROM knowledge_edges e "
-                "WHERE e.from_knowledge_id = k.superseded_by "
-                "AND e.to_knowledge_id = k.id AND e.relation = 'updates')"
+        rows = (
+            connection.execute(
+                text(
+                    "SELECT k.id AS old_id, k.superseded_by AS new_id, k.workspace_id "
+                    "FROM knowledge k JOIN knowledge n ON n.id = k.superseded_by "
+                    "WHERE k.superseded_by IS NOT NULL AND NOT EXISTS ("
+                    "SELECT 1 FROM knowledge_edges e "
+                    "WHERE e.from_knowledge_id = k.superseded_by "
+                    "AND e.to_knowledge_id = k.id AND e.relation = 'updates')"
+                )
             )
-        ).mappings()
+            .mappings()
+            .all()
+        )
         for row in rows:
             connection.execute(
                 text(

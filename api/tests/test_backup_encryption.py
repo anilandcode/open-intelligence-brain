@@ -201,6 +201,64 @@ def test_schema_v3_backwards_compatibility_restore(db: Session):
     assert k.statement == "This is a historic specification created under schema version 3."
 
 
+def test_restore_rejects_edge_with_missing_knowledge_endpoint(
+    db: Session, test_workspace: Workspace
+):
+    backup = {
+        "schema_version": 4,
+        "workspace": {"id": test_workspace.id},
+        "sources": [],
+        "source_versions": [],
+        "source_spans": [],
+        "proposals": [],
+        "proposal_evidence": [],
+        "knowledge": [],
+        "knowledge_edges": [
+            {
+                "id": "edge_tampered",
+                "from_knowledge_id": "know_missing",
+                "to_knowledge_id": "know_missing_too",
+                "relation": "updates",
+                "proposal_id": None,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        ],
+        "knowledge_revisions": [],
+        "audit_events": [],
+    }
+    preview = restore_preview(db, backup, test_workspace.id)
+    assert preview["valid"] is False
+    assert any("Invalid knowledge_edges rows" in blocker for blocker in preview["blockers"])
+    with pytest.raises(ValueError, match="Invalid knowledge_edges rows"):
+        restore_workspace(db, backup, test_workspace.id)
+    assert db.get(Knowledge, "know_missing") is None
+
+
+def test_restore_rejects_derived_from_id_missing_from_backup(
+    db: Session, test_workspace: Workspace
+):
+    backup = {
+        "schema_version": 4,
+        "workspace": {"id": test_workspace.id},
+        "sources": [],
+        "source_versions": [],
+        "source_spans": [],
+        "proposals": [{"id": "prop_derived", "derived_from": '["know_missing"]'}],
+        "proposal_evidence": [],
+        "knowledge": [],
+        "knowledge_edges": [],
+        "knowledge_revisions": [],
+        "audit_events": [],
+    }
+    preview = restore_preview(db, backup, test_workspace.id)
+    assert preview["valid"] is False
+    assert any(
+        "Invalid proposal derived_from references" in blocker for blocker in preview["blockers"]
+    )
+    with pytest.raises(ValueError, match="Invalid proposal derived_from references"):
+        restore_workspace(db, backup, test_workspace.id)
+
+
 def test_post_export_without_passphrase_matches_get(
     client: TestClient, db: Session, test_workspace: Workspace
 ):
