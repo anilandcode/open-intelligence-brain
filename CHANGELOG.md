@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.
+- Owner profiles provide a maintained, scoped view of active approved knowledge through the API, MCP, CLI and console.
 - Opt-in memorybench runner (`benchmarks/run_memorybench.py`): plays LongMemEval-S and LoCoMo through capture, approval and chat in throwaway workspaces, offline by default. Datasets download at run time against memorybench's sha256 pins. Sample scores in `docs/eval/memorybench.md`.
 - Store governed `updates`, `extends`, and `derives` memory relations with inferred-fact review and scoped relation history.
 
