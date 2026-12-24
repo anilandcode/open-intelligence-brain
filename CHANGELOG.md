@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.
+- Opt-in memorybench runner (`benchmarks/run_memorybench.py`): plays LongMemEval-S and LoCoMo through capture, approval and chat in throwaway workspaces, offline by default. Datasets download at run time against memorybench's sha256 pins. Sample scores in `docs/eval/memorybench.md`.
 - Store governed `updates`, `extends`, and `derives` memory relations with inferred-fact review and scoped relation history.
 
 ## 2.14.0 — Truthful answers and a fact check (2026-12-24)

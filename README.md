@@ -49,6 +49,9 @@ OPEN INTELLIGENCE BRAIN v2.0 PROVENANCE BENCHMARK
 ================================================================================
 ```
 
+Public memory benchmarks (LongMemEval, LoCoMo via Supermemory's memorybench) run
+opt-in with `benchmarks/run_memorybench.py`; see [docs/eval/memorybench.md](docs/eval/memorybench.md).
+
 ---
 
 ## Architecture: The Three Layers
