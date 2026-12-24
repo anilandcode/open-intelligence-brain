@@ -262,17 +262,22 @@ def check_proposal_conflict(
     statement: str,
     prop_type: str,
     scope: ReadScope | None = None,
+    *,
+    canonical_items: list[Knowledge] | None = None,
 ) -> tuple[str | None, str | None]:
     """Conflict Radar: detects potential contradictions with active canonical knowledge.
 
     Returns (conflicting_knowledge_id, conflict_note) or (None, None).
     """
-    query = select(Knowledge).where(
-        Knowledge.workspace_id == workspace_id,
-        Knowledge.status == "canonical",
-        Knowledge.valid_to.is_(None),
-    )
-    active_knowledge = list(db.scalars(scope.apply(query, Knowledge) if scope else query).all())
+    if canonical_items is None:
+        query = select(Knowledge).where(
+            Knowledge.workspace_id == workspace_id,
+            Knowledge.status == "canonical",
+            Knowledge.valid_to.is_(None),
+        )
+        active_knowledge = list(db.scalars(scope.apply(query, Knowledge) if scope else query).all())
+    else:
+        active_knowledge = canonical_items
     if not active_knowledge:
         return None, None
 
@@ -593,6 +598,9 @@ def add_source_version(
         f"Created source version {version.version}: {change_note} ({intake})",
         actor=actor,
     )
+    from .dreaming import enqueue
+
+    enqueue(db, source.workspace_id)
     return version
 
 

@@ -546,6 +546,7 @@ export default function App() {
   const [knowledge, setKnowledge] = useState<Knowledge[]>([]);
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [canRunDreaming, setCanRunDreaming] = useState(false);
   const [interviews, setInterviews] = useState<InterviewSession[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [mcpConnections, setMcpConnections] = useState<McpConnection[] | null>([]);
@@ -730,6 +731,11 @@ export default function App() {
         .then((me) => {
           if (!active) return;
           setCurrentUser(me.user);
+          setCanRunDreaming(me.memberships.some(
+            (membership) =>
+              membership.workspace_id === "ws_default" &&
+              (membership.role === "owner" || membership.role === "admin"),
+          ));
           if (me.memberships.length === 0) {
             setNeedsMembership(true);
             setLoading(false);
@@ -884,7 +890,7 @@ export default function App() {
           {(loading || loadedClient !== client) && !["import", "workspaces", "working-memory", "graph", "connectors", "connections", "api-keys", "agents", "requests", "insights", "turns", "proactivity", "settings"].includes(view) ? error ? <EmptyState icon={<TriangleAlert />} title="Workspace unavailable">Loading failed. Use Retry loading above to try again. No sample data has replaced your workspace.</EmptyState> : <LoadingState /> : (
             <Suspense fallback={<LoadingState />}>
               {view === "overview" && overview && <OverviewView overview={overview} proposals={proposals} knowledge={knowledge} sources={sources} integrity={integrity} onNavigate={navigate} onAsk={askQuestion} onCapture={() => route.screen === "demo" ? navigate("import") : setShowCapture(true)} />}
-              {view === "inbox" && <InboxView proposals={proposals} onChanged={refresh} onNotice={setNotice} onError={setError} />}
+              {view === "inbox" && <InboxView proposals={proposals} canRunDreaming={route.screen !== "demo" && canRunDreaming} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "brain" && <BrainView recordId={route.record} onSelect={id=>navigate("brain", id ?? undefined)} initial={knowledge} total={overview?.canonical} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "sources" && <SourcesView recordId={route.record} onSelect={id=>navigate("sources", id ?? undefined)} sources={sources} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "ask" && <AskView onAssigned={id => navigate("turns", id)} initialQuestion={askSeed || undefined} onSeedConsumed={() => setAskSeed("")} />}

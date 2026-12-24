@@ -422,6 +422,8 @@ export function createDemoClient(): BrainClient {
     overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.filter(k => k.status === "canonical").length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
     sources: async () => copy(sources),
     proposals: async () => copy(proposals.filter(p => p.status === "proposed")),
+    dreaming: async () => [],
+    runDreaming: async () => { throw new Error("Sample data cannot queue a dreaming pass."); },
     knowledgeRecord: async key => copy(find(allKnowledge(), key)),
     knowledge: async (q = "", options?: { as_of?: string; include_superseded?: boolean; limit?: number }) => {
       let list = copy(allKnowledge().filter(k => k.statement.toLowerCase().includes(q.toLowerCase())));
