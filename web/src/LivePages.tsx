@@ -437,7 +437,7 @@ export function InboxView({ proposals, canRunDreaming = false, onChanged, onNoti
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [ordered, selected, sourceDialogProposal]);
 
-  if (!selected) return <><DreamingStatus canRun={canRunDreaming} onNotice={onNotice} onError={onError}/><section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section></>;
+  if (!selected) return <><DreamingStatus canRun={canRunDreaming} onChanged={onChanged} onNotice={onNotice} onError={onError}/><section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section></>;
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -503,7 +503,7 @@ export function InboxView({ proposals, canRunDreaming = false, onChanged, onNoti
 
   return (
     <section className="ob-review-shell">
-      <DreamingStatus canRun={canRunDreaming} onNotice={onNotice} onError={onError}/>
+      <DreamingStatus canRun={canRunDreaming} onChanged={onChanged} onNotice={onNotice} onError={onError}/>
       <div className="ob-review-mobile-bar">
         {pane === "detail"
           ? <button type="button" className="ob-review-mobile-back" onClick={() => setPane("queue")}><ChevronLeft size={17} aria-hidden="true"/>Back to queue</button>
@@ -590,15 +590,62 @@ export function InboxView({ proposals, canRunDreaming = false, onChanged, onNoti
   );
 }
 
-function DreamingStatus({ canRun, onNotice, onError }: { canRun: boolean; onNotice: (value: string) => void; onError: (value: string) => void }) {
+function DreamingStatus({ canRun, onChanged, onNotice, onError }: { canRun: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [runs, setRuns] = useState<DreamRun[]>([]);
   const [busy, setBusy] = useState(false);
+  const onChangedRef = useRef(onChanged);
+  const pollStartedAt = useRef<{ runId: string; timestamp: number } | null>(null);
+  useEffect(() => {
+    onChangedRef.current = onChanged;
+  }, [onChanged]);
   useEffect(() => {
     let live = true;
     client.dreaming().then((value) => { if (live) setRuns(Array.isArray(value) ? value : []); }).catch(() => {});
     return () => { live = false; };
   }, [client]);
+  const latest = runs[0];
+  const activeRun = latest && (latest.status === "pending" || latest.status === "running")
+    ? latest
+    : null;
+  const activeRunId = activeRun?.id;
+  const activeRunStatus = activeRun?.status;
+  useEffect(() => {
+    if (!activeRunId || (activeRunStatus !== "pending" && activeRunStatus !== "running")) {
+      pollStartedAt.current = null;
+      return;
+    }
+    if (pollStartedAt.current?.runId !== activeRunId) {
+      pollStartedAt.current = { runId: activeRunId, timestamp: Date.now() };
+    }
+    const deadline = (pollStartedAt.current?.timestamp ?? Date.now()) + 120_000;
+    let live = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      if (!live || Date.now() >= deadline) return;
+      try {
+        const value = await client.dreaming();
+        if (!live) return;
+        const refreshed = Array.isArray(value) ? value : [];
+        const currentRun = refreshed.find((run) => run.id === activeRunId);
+        if (currentRun) setRuns(refreshed.slice(0, 10));
+        if (currentRun?.status === "done" || currentRun?.status === "failed") {
+          pollStartedAt.current = null;
+          if (currentRun.status === "done") await onChangedRef.current();
+          return;
+        }
+      } catch {
+        if (live && Date.now() < deadline) timer = window.setTimeout(poll, 3000);
+        return;
+      }
+      if (live && Date.now() < deadline) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      live = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeRunId, activeRunStatus, client]);
   const last = runs.find((run) => run.status === "done" || run.status === "failed");
 
   async function runNow() {
@@ -617,7 +664,9 @@ function DreamingStatus({ canRun, onNotice, onError }: { canRun: boolean; onNoti
   return (
     <div className="ob-dreaming-status">
       <p>
-        {last
+        {activeRun
+          ? `Dreaming pass ${activeRun.status === "pending" ? "queued" : "running"}`
+          : last
           ? `Last dreaming pass: ${new Date(last.finished_at ?? last.requested_at).toLocaleString()} — ${last.stats.duplicates_flagged ?? 0} duplicates flagged, ${last.stats.relations_refreshed ?? 0} relations refreshed, ${last.stats.derived_created ?? 0} inferred proposals`
           : "Last dreaming pass: none yet"}
       </p>
