@@ -886,6 +886,7 @@ export function createDemoClient(): BrainClient {
     agentTokens: async()=>[],
     createAgentToken: async()=>{ throw new Error("Agent keys are unavailable in the demo."); },
     revokeAgentToken: async()=>undefined,
+    restrictAgentTokenReadAccess: async()=>undefined,
     agentActivity: async()=>[],
     createInterview: async payload=>{const s:InterviewSessionDetail={...payload,id:id("interview"),workspace_id:"sample-workspace",topic:payload.topic??"",person:payload.person??"",audience:payload.audience??"",outcome:payload.outcome??"",status:"active",source_id:null,created_at:date(),completed_at:null,question_count:0,response_count:0,extracted_count:0,questions:[]};interviews.unshift(s);return copy(s);},
     addQuestion: async(key,text)=>{const s=find(interviews,key);const q={id:id("question"),session_id:key,ordinal:++s.question_count,question_text:text,response_text:"",extracted:false,created_at:date()};s.questions.push(q);return copy(q);},

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- REST read routes now enforce their operation scopes; existing scoped API keys are flagged for legacy broad reads rather than tightened automatically, and owners/admins can restrict them.
+
 ## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.

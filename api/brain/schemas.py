@@ -566,6 +566,7 @@ class OverviewRead(BaseModel):
     pending_reviews: int
     recent_activity: list[dict]
     engine: EngineRead
+    legacy_read_access_count: int | None = None
 
 
 class WorkspaceCreate(BaseModel):
@@ -630,7 +631,12 @@ class TokenListRead(BaseModel):
     created_at: datetime
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
+    legacy_read_access: bool = False
     kind: str = "api_key"  # api_key | legacy_grant
+
+
+class LegacyReadAccessUpdate(BaseModel):
+    legacy_read_access: Literal[False]
 
 
 class McpConnectionRead(BaseModel):
