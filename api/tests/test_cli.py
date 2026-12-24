@@ -145,14 +145,17 @@ class TestOpenBrainCLI:
         captured = capsys.readouterr()
         policy = json.loads(captured.out)
         assert "auto_approve_enabled" in policy
+        assert "capture_approval_mode" in policy
 
-        # Policy set
-        args_set = parser.parse_args(["policy", "set", "--auto-approve", "true", "--json"])
+        # Machine tokens cannot change capture approval policy.
+        args_set = parser.parse_args(
+            ["policy", "set", "--capture-approval-mode", "auto_approve_all", "--json"]
+        )
         ret = args_set.func(args_set)
-        assert ret == 0
+        assert ret == 1
         captured = capsys.readouterr()
         updated = json.loads(captured.out)
-        assert updated["auto_approve_enabled"] is True
+        assert "Only a human owner or admin" in updated["detail"]
 
     def test_cli_graph(self, cli_bridge, capsys):
         parser = build_parser()

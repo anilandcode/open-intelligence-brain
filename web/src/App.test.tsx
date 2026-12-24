@@ -52,6 +52,7 @@ const agentKey: AgentToken = {
   last_used_at: "2026-01-02T00:00:00Z",
   revoked_at: null,
   kind: "api_key",
+  trusted: false,
 };
 const agentActivity = [{
   actor: agentKey.principal_preview,

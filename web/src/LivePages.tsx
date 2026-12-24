@@ -4514,6 +4514,7 @@ export function AgentAccessView({
   const client = useBrainClient();
   const [workspaceSlug, setWorkspaceSlug] = useState("");
   const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [canManageTrust, setCanManageTrust] = useState(false);
   const [activity, setActivity] = useState<AgentActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -4545,15 +4546,23 @@ export function AgentAccessView({
           );
         }
         const slug = workspaces[0].slug;
+        const workspaceId = workspaces[0].id;
         setWorkspaceSlug(slug);
         return Promise.all([
+          client.me().catch(() => null),
           client.agentTokens(slug),
           client.agentActivity(filter || undefined, 100),
           client.plugins(),
           client.toolGrants(),
-        ] as const);
+        ] as const).then((results) => ({ workspaceId, results }));
       })
-      .then(async ([listedTokens, events, pluginRows, grants]) => {
+      .then(async ({ workspaceId, results: [identity, listedTokens, events, pluginRows, grants] }) => {
+        setCanManageTrust(Boolean(identity?.user && identity.memberships.some(membership => {
+          if (typeof membership !== "object" || membership === null) return false;
+          const row = membership as { workspace_id?: unknown; role?: unknown };
+          return row.workspace_id === workspaceId &&
+            (row.role === "owner" || row.role === "admin");
+        })));
         const connectionGroups = await Promise.all(
           pluginRows.filter(plugin => plugin.enabled).map(async plugin => {
             try {
@@ -4672,6 +4681,20 @@ export function AgentAccessView({
     }
   }
 
+  async function updateTrust(token: AgentToken, trusted: boolean) {
+    if (!workspaceSlug) return;
+    setBusy(true);
+    try {
+      await client.setAgentTrusted(token.id, trusted, workspaceSlug);
+      onNotice(`${token.name || token.principal_preview} is ${trusted ? "trusted" : "untrusted"} for capture approval.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Key trust could not be updated.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyText(value: string, label: string) {
     setCopyState("");
     try {
@@ -4722,6 +4745,21 @@ export function AgentAccessView({
                     <span><strong>Last used</strong> {token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Never"}</span>
                     <span><strong>Expires</strong> {token.expires_at ? new Date(token.expires_at).toLocaleDateString() : "Never"}</span>
                   </div>
+                  {canManageTrust && state === "active" && token.kind === "api_key" && (
+                    <label className="toggle-row agent-trust-toggle">
+                      <span>
+                        <strong>Trusted</strong>
+                        <small>Eligible captures from this key may auto-approve in Trusted keys mode.</small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label={`Trusted ${token.name || token.principal_preview}`}
+                        checked={token.trusted}
+                        disabled={busy}
+                        onChange={event => void updateTrust(token, event.target.checked)}
+                      />
+                    </label>
+                  )}
                   {state === "active" && token.kind === "api_key" && (() => {
                     const selectedId =
                       selectedToolConnections[token.id] && toolConnections.some(item => item.connection.id === selectedToolConnections[token.id])

@@ -728,6 +728,37 @@ def ensure_workspace_policies_table() -> list[str]:
     return []
 
 
+def add_capture_approval_mode_schema() -> list[str]:
+    """Add capture modes and trusted API credentials, backfilling old policies."""
+    columns = _existing_columns(engine)
+    added: list[str] = []
+    with engine.begin() as connection:
+        if (
+            "workspace_policies" in columns
+            and "capture_approval_mode" not in columns["workspace_policies"]
+        ):
+            connection.execute(
+                text("ALTER TABLE workspace_policies ADD COLUMN capture_approval_mode VARCHAR(30)")
+            )
+            added.append("workspace_policies.capture_approval_mode")
+        if "workspace_policies" in columns:
+            connection.execute(
+                text(
+                    "UPDATE workspace_policies SET capture_approval_mode = "
+                    "CASE WHEN auto_approve_enabled THEN 'auto_approve_all' "
+                    "ELSE 'always_review' END WHERE capture_approval_mode IS NULL"
+                )
+            )
+        if "api_credentials" in columns and "trusted" not in columns["api_credentials"]:
+            connection.execute(
+                text(
+                    "ALTER TABLE api_credentials ADD COLUMN trusted BOOLEAN NOT NULL DEFAULT false"
+                )
+            )
+            added.append("api_credentials.trusted")
+    return added
+
+
 def add_knowledge_timeframe() -> list[str]:
     """Optional as-of, review-by, expiry and last-reviewed dates on knowledge.
 

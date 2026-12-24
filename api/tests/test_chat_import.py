@@ -544,6 +544,7 @@ def test_import_never_auto_approves_even_when_workspace_policy_would(client: Tes
 
     with SessionLocal() as db:
         policy = get_or_create_workspace_policy(db, "ws_default")
+        policy.capture_approval_mode = "auto_approve_all"
         policy.auto_approve_enabled = True
         policy.auto_approve_types = "decision,lesson,evidence,fact,belief,thesis"
         policy.auto_approve_max_sensitivity = "private"
