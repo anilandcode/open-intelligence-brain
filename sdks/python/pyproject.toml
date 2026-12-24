@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 openbrain = "openbrain.cli:main"
+brain = "openbrain.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/anilandcode/open-intelligence-brain"

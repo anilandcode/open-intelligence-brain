@@ -1,0 +1,480 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+
+from brain.access import ReadScope
+from brain.database import SessionLocal
+from brain.llm import reset_chat_model, set_chat_model
+from brain.mcp_hosted import build_hosted_mcp
+from brain.mcp_server import get_profile, get_profile_scoped
+from brain.mcp_server import mcp as stdio_mcp
+from brain.models import DEFAULT_WORKSPACE_ID, Knowledge
+from brain.profile import OwnerProfile, get_owner_profile
+
+
+def _create_and_approve(
+    client,
+    headers,
+    *,
+    title: str,
+    content: str,
+    sensitivity: str = "internal",
+    statement: str | None = None,
+    proposal_type: str | None = None,
+    expires_at: str | None = None,
+    supersedes_knowledge_id: str | None = None,
+):
+    src = client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "title": title,
+            "kind": "note",
+            "sensitivity": sensitivity,
+            "content": content,
+        },
+    )
+    assert src.status_code == 201, src.text
+    proposals = client.get(
+        "/api/v1/proposals",
+        headers=headers,
+        params={"status": "proposed"},
+    ).json()
+    target = next(p for p in proposals if p["source_id"] == src.json()["id"])
+    body: dict = {}
+    if statement is not None:
+        body["statement"] = statement
+    if proposal_type is not None:
+        body["type"] = proposal_type
+    if expires_at is not None:
+        body["expires_at"] = expires_at
+    if supersedes_knowledge_id is not None:
+        body["supersedes_knowledge_id"] = supersedes_knowledge_id
+    approved = client.post(
+        f"/api/v1/proposals/{target['id']}/approve",
+        headers=headers,
+        json=body,
+    )
+    assert approved.status_code == 200, approved.text
+    return approved.json()
+
+
+def test_profile_built_only_from_approved_canonical_knowledge(client, headers):
+    # Create an unapproved source/proposal first
+    src = client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "title": "Draft thoughts",
+            "kind": "note",
+            "sensitivity": "internal",
+            "content": "I prefer concise technical explanations with code examples.",
+        },
+    )
+    assert src.status_code == 201
+
+    # Profile must be empty before approval
+    res = client.get("/api/v1/profile", headers=headers)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["static"] == []
+    assert body["dynamic"] == []
+    assert body["total_items"] == 0
+    assert body["generator"] == "deterministic"
+
+    # Approve a static preference and a dynamic current project
+    k_static = _create_and_approve(
+        client,
+        headers,
+        title="Preferences",
+        content="Anil prefers local-first tools with strict provenance and zero vendor lock-in.",
+        statement="Anil prefers local-first tools with strict provenance and zero vendor lock-in.",
+        sensitivity="public",
+    )
+    k_dynamic = _create_and_approve(
+        client,
+        headers,
+        title="Weekly plan",
+        content="Currently building the native owner profile feature for Open Brain this week.",
+        statement="Currently building the native owner profile feature for Open Brain this week.",
+        sensitivity="internal",
+    )
+
+    res = client.get("/api/v1/profile", headers=headers)
+    assert res.status_code == 200, res.text
+    profile = res.json()
+    assert profile["total_items"] == 2
+    assert profile["generator"] == "deterministic"
+    static_ids = [entry["knowledge_id"] for entry in profile["static"]]
+    dynamic_ids = [entry["knowledge_id"] for entry in profile["dynamic"]]
+    assert k_static["id"] in static_ids
+    assert k_dynamic["id"] in dynamic_ids
+    # Every line cites its knowledge item and source
+    for entry in (*profile["static"], *profile["dynamic"]):
+        assert entry["knowledge_id"].startswith("know_")
+        assert entry["source_id"].startswith("src_")
+        assert entry["text"]
+
+
+def test_profile_rebuilds_on_revision_supersession_and_excludes_expired(client, headers):
+    k1 = _create_and_approve(
+        client,
+        headers,
+        title="Editor setup",
+        content="Anil always uses Neovim for Python development.",
+        statement="Anil always uses Neovim for Python development.",
+        sensitivity="internal",
+    )
+    initial = client.get("/api/v1/profile", headers=headers).json()
+    assert any(e["knowledge_id"] == k1["id"] and "Neovim" in e["text"] for e in initial["static"])
+    v1 = initial["version"]
+
+    # Revise in place via /supersede endpoint
+    rev = client.post(
+        f"/api/v1/knowledge/{k1['id']}/supersede",
+        headers=headers,
+        json={
+            "statement": "Anil always uses Cursor and Neovim for Python development.",
+            "rationale": "Updated editor preference",
+            "change_note": "Added Cursor",
+        },
+    )
+    assert rev.status_code == 200, rev.text
+    after_rev = client.get("/api/v1/profile", headers=headers).json()
+    assert after_rev["version"] > v1
+    assert any(
+        e["knowledge_id"] == k1["id"] and "Cursor and Neovim" in e["text"]
+        for e in after_rev["static"]
+    )
+
+    # Supersede k1 with a new knowledge item k2
+    k2 = _create_and_approve(
+        client,
+        headers,
+        title="New editor",
+        content="Anil prefers VS Code with Vim keybindings for all repositories.",
+        statement="Anil prefers VS Code with Vim keybindings for all repositories.",
+        sensitivity="internal",
+        supersedes_knowledge_id=k1["id"],
+    )
+    after_sup = client.get("/api/v1/profile", headers=headers).json()
+    all_ids = {e["knowledge_id"] for e in (*after_sup["static"], *after_sup["dynamic"])}
+    assert k1["id"] not in all_ids
+    assert k2["id"] in all_ids
+
+    # Expired item must never appear (even if approved with past expires_at)
+    past = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    k_expired = _create_and_approve(
+        client,
+        headers,
+        title="Old sprint",
+        content="Currently debugging the Q1 migration script right now.",
+        statement="Currently debugging the Q1 migration script right now.",
+        sensitivity="internal",
+        expires_at=past,
+    )
+    after_exp = client.get("/api/v1/profile", headers=headers).json()
+    all_ids_exp = {e["knowledge_id"] for e in (*after_exp["static"], *after_exp["dynamic"])}
+    assert k_expired["id"] not in all_ids_exp
+
+    # Also verify read-time expiry filtering when wall clock passes expires_at without a rebuild
+    future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    k_soon = _create_and_approve(
+        client,
+        headers,
+        title="Short-lived focus",
+        content="Currently preparing the demo presentation for today.",
+        statement="Currently preparing the demo presentation for today.",
+        sensitivity="internal",
+        expires_at=future,
+    )
+    before_expiry = client.get("/api/v1/profile", headers=headers).json()
+    assert any(e["knowledge_id"] == k_soon["id"] for e in before_expiry["dynamic"])
+    with SessionLocal() as db:
+        later = datetime.now(UTC) + timedelta(hours=2)
+        later_profile = get_owner_profile(db, ReadScope(DEFAULT_WORKSPACE_ID, "owner"), now=later)
+        assert all(
+            e.knowledge_id != k_soon["id"] for e in (*later_profile.static, *later_profile.dynamic)
+        )
+
+
+def test_profile_respects_sensitivity_ceilings_scopes_and_workspaces(client, headers):
+    k_pub = _create_and_approve(
+        client,
+        headers,
+        title="Public bio",
+        content="Anil is the founder of Open Intelligence Brain.",
+        statement="Anil is the founder of Open Intelligence Brain.",
+        sensitivity="public",
+    )
+    k_int = _create_and_approve(
+        client,
+        headers,
+        title="Team preference",
+        content="Anil prefers async written updates over status meetings.",
+        statement="Anil prefers async written updates over status meetings.",
+        sensitivity="internal",
+    )
+    k_priv = _create_and_approve(
+        client,
+        headers,
+        title="Private note",
+        content="Anil keeps personal financial backups in an encrypted vault.",
+        statement="Anil keeps personal financial backups in an encrypted vault.",
+        sensitivity="private",
+    )
+
+    # Owner sees all three
+    owner_profile = client.get("/api/v1/profile", headers=headers).json()
+    owner_ids = {e["knowledge_id"] for e in (*owner_profile["static"], *owner_profile["dynamic"])}
+    assert {k_pub["id"], k_int["id"], k_priv["id"]} <= owner_ids
+
+    # Member token (ceiling = internal) cannot see private
+    member_tok = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={"name": "member-reader", "role": "member", "scopes": ["brain:read"]},
+    ).json()["principal"]
+    member_profile = client.get("/api/v1/profile", headers={"X-Brain-Token": member_tok}).json()
+    member_ids = {
+        e["knowledge_id"] for e in (*member_profile["static"], *member_profile["dynamic"])
+    }
+    assert k_pub["id"] in member_ids
+    assert k_int["id"] in member_ids
+    assert k_priv["id"] not in member_ids
+
+    # Public-ceiling API key sees ONLY public
+    pub_tok = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={
+            "name": "public-agent",
+            "role": "admin",
+            "scopes": ["brain:read"],
+            "max_sensitivity": "public",
+        },
+    ).json()["principal"]
+    pub_profile = client.get("/api/v1/profile", headers={"X-Brain-Token": pub_tok}).json()
+    pub_ids = {e["knowledge_id"] for e in (*pub_profile["static"], *pub_profile["dynamic"])}
+    assert pub_ids == {k_pub["id"]}
+
+    # Key without brain:read scope is rejected with 403
+    no_read_tok = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={"name": "write-only", "role": "admin", "scopes": ["sources:write"]},
+    ).json()["principal"]
+    denied = client.get("/api/v1/profile", headers={"X-Brain-Token": no_read_tok})
+    assert denied.status_code == 403
+
+    # Member cannot trigger manual rebuild
+    rebuild_denied = client.post("/api/v1/profile/rebuild", headers={"X-Brain-Token": member_tok})
+    assert rebuild_denied.status_code == 403
+
+    # Owner can trigger manual rebuild
+    rebuilt = client.post("/api/v1/profile/rebuild", headers=headers)
+    assert rebuilt.status_code == 200
+    assert rebuilt.json()["version"] > owner_profile["version"]
+
+    # Second workspace is completely isolated
+    ws2 = client.post(
+        "/api/v1/workspaces",
+        headers=headers,
+        json={"slug": "other-co", "name": "Other Co"},
+    )
+    assert ws2.status_code == 201, ws2.text
+    ws2_profile = client.get(
+        "/api/v1/profile",
+        headers={**headers, "X-Brain-Workspace": "other-co"},
+    )
+    assert ws2_profile.status_code == 200
+    assert ws2_profile.json()["total_items"] == 0
+
+
+def test_mcp_get_profile_stdio_hosted_and_http_keeps_entity_profile(client, headers):
+    k_pub = _create_and_approve(
+        client,
+        headers,
+        title="Public bio",
+        content="Anil is based in Dubai and builds Open Brain.",
+        statement="Anil is based in Dubai and builds Open Brain.",
+        sensitivity="public",
+    )
+    k_priv = _create_and_approve(
+        client,
+        headers,
+        title="Private focus",
+        content="Currently negotiating a private advisory agreement this month.",
+        statement="Currently negotiating a private advisory agreement this month.",
+        sensitivity="private",
+    )
+
+    # Stdio MCP server registers both get_profile and entity_profile
+    stdio_tools = {t.name for t in stdio_mcp._tool_manager.list_tools()}
+    assert "get_profile" in stdio_tools
+    assert "entity_profile" in stdio_tools
+
+    # Hosted MCP server registers both get_profile and entity_profile
+    hosted = build_hosted_mcp()
+    hosted_tools = {t.name for t in hosted._tool_manager.list_tools()}
+    assert "get_profile" in hosted_tools
+    assert "entity_profile" in hosted_tools
+
+    # Stdio get_profile returns owner-scoped profile with citations
+    res = get_profile(limit=25)
+    all_ids = {line.knowledge_id for line in (*res.static, *res.dynamic)}
+    assert {k_pub["id"], k_priv["id"]} <= all_ids
+
+    # Scoped MCP call enforces sensitivity ceiling and op scopes
+    pub_res = get_profile_scoped(
+        25,
+        ReadScope(DEFAULT_WORKSPACE_ID, "admin", max_sensitivity="public"),
+        scopes_ops=["brain:read"],
+    )
+    pub_ids = {line.knowledge_id for line in (*pub_res.static, *pub_res.dynamic)}
+    assert pub_ids == {k_pub["id"]}
+
+    try:
+        get_profile_scoped(
+            25,
+            ReadScope(DEFAULT_WORKSPACE_ID, "owner"),
+            scopes_ops=["sources:write"],
+        )
+        raise AssertionError("Expected PermissionError for missing brain:read scope")
+    except PermissionError:
+        pass
+
+    # HTTP MCP adapter exposes get_profile and respects ceiling
+    tools_res = client.get("/api/v1/mcp/tools", headers=headers).json()
+    assert any(t["name"] == "get_profile" for t in tools_res["tools"])
+    call_res = client.post(
+        "/api/v1/mcp/call",
+        headers=headers,
+        json={"tool": "get_profile", "params": {"limit": 10}},
+    ).json()
+    assert call_res["tool"] == "get_profile"
+    http_ids = {
+        e["knowledge_id"] for e in (*call_res["result"]["static"], *call_res["result"]["dynamic"])
+    }
+    assert k_pub["id"] in http_ids
+
+
+def test_profile_optional_llm_drops_uncited_and_falls_back(client, headers):
+    k1 = _create_and_approve(
+        client,
+        headers,
+        title="Pref",
+        content="Anil prefers deterministic offline fallbacks for every feature.",
+        statement="Anil prefers deterministic offline fallbacks for every feature.",
+        sensitivity="internal",
+    )
+
+    class _FakeModel:
+        model = "test-llm"
+
+        def complete_json(self, system: str, user: str):
+            return {
+                "static": [
+                    {"text": "Prefers deterministic offline fallbacks.", "knowledge_id": k1["id"]},
+                    {"text": "Hallucinated uncited fact.", "knowledge_id": "kn_does_not_exist"},
+                ],
+                "dynamic": [],
+            }
+
+    try:
+        set_chat_model(_FakeModel())
+        rebuilt = client.post("/api/v1/profile/rebuild", headers=headers).json()
+        assert rebuilt["generator"] == "llm:test-llm"
+        assert len(rebuilt["static"]) == 1
+        assert rebuilt["static"][0]["knowledge_id"] == k1["id"]
+        assert rebuilt["static"][0]["text"] == "Prefers deterministic offline fallbacks."
+    finally:
+        reset_chat_model()
+
+
+def test_sdk_cli_profile_command(monkeypatch, capsys):
+    from openbrain import cli as sdk_cli
+
+    sample = {
+        "workspace_id": "ws_default",
+        "owner_key": "workspace",
+        "static": [
+            {
+                "text": "Anil prefers Python and FastAPI.",
+                "knowledge_id": "kn_1111111111111111",
+                "source_id": "src_1",
+                "source_title": "Notes",
+                "type": "preference",
+                "sensitivity": "internal",
+                "approved_at": "2026-12-24T00:00:00+00:00",
+            }
+        ],
+        "dynamic": [
+            {
+                "text": "Currently shipping owner profiles.",
+                "knowledge_id": "kn_2222222222222222",
+                "source_id": "src_2",
+                "source_title": "Sprint",
+                "type": "fact",
+                "sensitivity": "internal",
+                "approved_at": "2026-12-24T00:00:00+00:00",
+            }
+        ],
+        "total_items": 2,
+        "version": 3,
+        "generator": "deterministic",
+        "built_at": "2026-12-24T00:00:00+00:00",
+    }
+
+    class _StubClient:
+        def get_profile(self, limit=25, user_id=None):
+            return sample
+
+        def rebuild_profile(self, limit=25, user_id=None):
+            return {**sample, "version": 4}
+
+    monkeypatch.setattr(sdk_cli, "get_client", lambda args: _StubClient())
+
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["brain", "profile"])
+    try:
+        sdk_cli.main()
+    except SystemExit as exc:
+        assert exc.code == 0
+    out = capsys.readouterr().out
+    assert "Static" in out
+    assert "Dynamic" in out
+    assert "kn_1111111111111111" in out
+    assert "kn_2222222222222222" in out
+
+    monkeypatch.setattr(sys, "argv", ["brain", "profile", "--rebuild", "--json"])
+    try:
+        sdk_cli.main()
+    except SystemExit as exc:
+        assert exc.code == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["version"] == 4
+    assert len(parsed["static"]) == 1
+    assert len(parsed["dynamic"]) == 1
+
+
+def test_owner_profile_persisted_row_updates_automatically(client, headers):
+    _create_and_approve(
+        client,
+        headers,
+        title="Bio",
+        content="Anil works on governed memory systems.",
+        statement="Anil works on governed memory systems.",
+    )
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(OwnerProfile).where(OwnerProfile.workspace_id == DEFAULT_WORKSPACE_ID)
+        )
+        assert row is not None
+        assert row.knowledge_count == 1
+        assert row.version >= 1
+        assert db.scalar(select(Knowledge.id)) in row.static_json

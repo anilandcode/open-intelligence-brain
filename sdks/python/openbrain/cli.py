@@ -477,6 +477,47 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_profile(args: argparse.Namespace) -> int:
+    client = get_client(args)
+    if args.rebuild:
+        profile = client.rebuild_profile(limit=args.limit, user_id=args.user_id)
+    else:
+        profile = client.get_profile(limit=args.limit, user_id=args.user_id)
+
+    if args.json:
+        print(json.dumps(profile, indent=2))
+        return 0
+
+    static_items = profile.get("static") or []
+    dynamic_items = profile.get("dynamic") or []
+    version = profile.get("version", 1)
+    generator = profile.get("generator", "deterministic")
+    built_at = profile.get("built_at", "")
+    print(
+        f"{bold('Owner Profile')} {dim(f'(v{version} · {generator} · built {built_at})')}"
+    )
+    if not static_items and not dynamic_items:
+        print(f"  {dim('No approved canonical knowledge yet.')}")
+        return 0
+
+    print(f"\n{bold(cyan('Static'))} {dim(f'({len(static_items)})')}")
+    if static_items:
+        for entry in static_items:
+            kid = entry.get("knowledge_id", "")
+            print(f"  - {entry.get('text', '')} {dim(f'[{kid}]')}")
+    else:
+        print(f"  {dim('(none)')}")
+
+    print(f"\n{bold(magenta('Dynamic'))} {dim(f'({len(dynamic_items)})')}")
+    if dynamic_items:
+        for entry in dynamic_items:
+            kid = entry.get("knowledge_id", "")
+            print(f"  - {entry.get('text', '')} {dim(f'[{kid}]')}")
+    else:
+        print(f"  {dim('(none)')}")
+    return 0
+
+
 def cmd_policy(args: argparse.Namespace) -> int:
     client = get_client(args)
     if args.action == "get":
@@ -1560,6 +1601,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("-o", "--output", help="Output file path")
     p_export.add_argument("-p", "--passphrase", help="Fernet encryption passphrase")
     p_export.set_defaults(func=cmd_export)
+
+    # profile
+    p_profile = sub.add_parser(
+        "profile",
+        parents=[common],
+        help="Read or rebuild the maintained owner profile (static & dynamic facts)",
+    )
+    p_profile.add_argument(
+        "--limit",
+        type=int,
+        default=25,
+        help="Max entries per section (default: 25)",
+    )
+    p_profile.add_argument(
+        "--user-id",
+        help="Optional user ID for a user-scoped profile",
+    )
+    p_profile.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="Rebuild the profile before printing",
+    )
+    p_profile.set_defaults(func=cmd_profile)
 
     # graph
     p_graph = sub.add_parser(

@@ -47,6 +47,7 @@ from .access import ReadScope  # noqa: E402
 from .mcp_server import (  # noqa: E402
     ask_brain_scoped,
     brain_status_scoped,
+    get_profile_scoped,
     inspect_brain_integrity_scoped,
     list_pending_reviews_scoped,
     search_brain_scoped,
@@ -99,6 +100,17 @@ TOOL_DEFS = [
         },
     },
     {
+        "name": "get_profile",
+        "description": "Read the maintained owner profile (static facts and dynamic current context) built from approved canonical knowledge, with citations.",
+        "parameters": {
+            "limit": {
+                "type": "integer",
+                "description": "Max entries per section (default 25)",
+                "required": False,
+            },
+        },
+    },
+    {
         "name": "inspect_brain_integrity",
         "description": "Check for stale sources and possible conflicts in canonical knowledge.",
         "parameters": {},
@@ -108,7 +120,13 @@ TOOL_DEFS = [
 TOOL_NAMES = {t["name"] for t in TOOL_DEFS}
 
 
-def _call_tool(name: str, params: dict, scope: ReadScope, actor: str) -> Any:
+def _call_tool(
+    name: str,
+    params: dict,
+    scope: ReadScope,
+    actor: str,
+    scopes_ops: list[str] | None = None,
+) -> Any:
     """Dispatch an MCP tool call to the matching implementation.
 
     `scope` is the resolved caller's read scope — every implementation is
@@ -132,6 +150,13 @@ def _call_tool(name: str, params: dict, scope: ReadScope, actor: str) -> Any:
         ).model_dump()
     elif name == "list_pending_reviews":
         return list_pending_reviews_scoped(limit=params.get("limit", 10), scope=scope).model_dump()
+    elif name == "get_profile":
+        return get_profile_scoped(
+            limit=params.get("limit", 25),
+            scope=scope,
+            scopes_ops=scopes_ops,
+            actor=actor,
+        ).model_dump()
     elif name == "inspect_brain_integrity":
         return inspect_brain_integrity_scoped(scope).model_dump()
     else:
@@ -170,9 +195,10 @@ async def call_tool(
 
     scope = ReadScope.of(access)
     actor = read_actor(access)
+    scopes_ops = sorted(access.scopes) if access.scopes is not None else None
     try:
         db.commit()
-        result = _call_tool(tool_name, params, scope, actor)
+        result = _call_tool(tool_name, params, scope, actor, scopes_ops=scopes_ops)
         return {"tool": tool_name, "result": result}
     except Exception as exc:
         log.warning("MCP tool %s failed: %s", tool_name, exc)

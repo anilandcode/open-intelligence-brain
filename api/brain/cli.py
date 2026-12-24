@@ -236,6 +236,12 @@ def _parser() -> argparse.ArgumentParser:
     mcp_config = commands.add_parser("mcp-config", help="Print MCP client configuration")
     _add_data_dir(mcp_config)
 
+    profile = commands.add_parser("profile", help="Print the maintained owner profile")
+    _add_data_dir(profile)
+    profile.add_argument("--limit", type=int, default=25, help="Max entries per section")
+    profile.add_argument("--rebuild", action="store_true", help="Rebuild before printing")
+    profile.add_argument("--json", action="store_true", help="Print JSON output")
+
     vault = commands.add_parser("vault", help="Manage encrypted provider credentials")
     vault_commands = vault.add_subparsers(dest="vault_command", required=True)
     rotate = vault_commands.add_parser("rotate", help="Rewrap vault entries with the active key")
@@ -332,6 +338,48 @@ def _mcp_config(data_dir: Path | None) -> int:
     return 0
 
 
+def _profile(args: argparse.Namespace) -> int:
+    try:
+        data_dir, token = _personal_data(args.data_dir)
+    except (OSError, InvalidDataDirPathError, UnsafeDataDirPermissions) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, (InvalidDataDirPathError, UnsafeDataDirPermissions)) else 1
+    _configure_personal_env(data_dir, "127.0.0.1", 8000, token)
+    with redirect_stdout(sys.stderr):
+        _initialize_storage()
+    from .access import ReadScope, ensure_default_workspace
+    from .database import SessionLocal
+    from .profile import get_owner_profile, rebuild_owner_profile
+
+    with SessionLocal() as db:
+        workspace_id = ensure_default_workspace(db).id
+        if args.rebuild:
+            rebuild_owner_profile(db, workspace_id)
+        profile = get_owner_profile(db, ReadScope(workspace_id, "owner"), limit=args.limit)
+
+    if args.json:
+        print(profile.model_dump_json(indent=2))
+        return 0
+
+    print(
+        f"Owner Profile (v{profile.version} · {profile.generator} · built {profile.built_at.isoformat()})"
+    )
+    if not profile.static and not profile.dynamic:
+        print("  No approved canonical knowledge yet.")
+        return 0
+    print(f"\nStatic ({len(profile.static)})")
+    for entry in profile.static:
+        print(f"  - {entry.text} [{entry.knowledge_id}]")
+    if not profile.static:
+        print("  (none)")
+    print(f"\nDynamic ({len(profile.dynamic)})")
+    for entry in profile.dynamic:
+        print(f"  - {entry.text} [{entry.knowledge_id}]")
+    if not profile.dynamic:
+        print("  (none)")
+    return 0
+
+
 def _vault_rotate(dry_run: bool) -> int:
     from .database import SessionLocal
     from .plugins.vault import rewrap_all
@@ -357,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
             return _serve(args)
         if args.command == "mcp":
             return _run_mcp(args)
+        if args.command == "profile":
+            return _profile(args)
         if args.command == "vault":
             return _vault_rotate(args.dry_run)
 

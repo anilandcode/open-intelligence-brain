@@ -817,6 +817,28 @@ class Brain:
         policy = urllib.parse.quote(policy_id, safe="")
         self._request("DELETE", f"/api/v1/tool-policies/{policy}")
 
+    def get_profile(
+        self,
+        limit: int = 25,
+        user_id: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Read the workspace's maintained owner profile (static + dynamic)."""
+        params: dict[str, Any] = {"limit": limit}
+        if user_id:
+            params["user_id"] = user_id
+        return self._request("GET", "/api/v1/profile", params=params)
+
+    def rebuild_profile(
+        self,
+        limit: int = 25,
+        user_id: Optional[str] = None,  # noqa: UP045
+    ) -> dict[str, Any]:
+        """Rebuild the workspace's maintained owner profile from approved canonical knowledge."""
+        params: dict[str, Any] = {"limit": limit}
+        if user_id:
+            params["user_id"] = user_id
+        return self._request("POST", "/api/v1/profile/rebuild", params=params)
+
     def vault_status(self) -> dict[str, Any]:
         """Return key identifiers and encrypted-entry counts, never key material."""
         return self._request("GET", "/api/v1/admin/vault/status")
