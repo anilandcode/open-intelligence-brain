@@ -232,7 +232,7 @@ function CommandPalette({ knowledge, sources, showPreviews, canManageSettings, o
       }));
     const filteredNav = nav.filter((item) => hit(item.label));
     return [...filteredNav, ...canon, ...library];
-  }, [query, knowledge, sources, onNavigate, showPreviews]);
+  }, [query, knowledge, sources, onNavigate, showPreviews, canManageSettings]);
 
   useEffect(() => {
     dialogRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -743,11 +743,12 @@ export default function App() {
         .then((me) => {
           if (!active) return;
           setCurrentUser(me.user);
-          setCanManageSettings(me.memberships.some(
-            (membership) =>
-              membership.workspace_id === "ws_default" &&
-              (membership.role === "owner" || membership.role === "admin"),
-          ));
+          setCanManageSettings(me.memberships.some((membership) => {
+            if (!membership || typeof membership !== "object") return false;
+            const details = membership as { workspace_id?: unknown; role?: unknown };
+            return details.workspace_id === "ws_default" &&
+              (details.role === "owner" || details.role === "admin");
+          }));
           if (me.memberships.length === 0) {
             setNeedsMembership(true);
             setLoading(false);
