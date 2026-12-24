@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.13.0 — Truthful answers and a fact check
+## 2.14.0 — Truthful answers and a fact check (2026-12-24)
 
 - **Whole sentences**: notes are no longer cut inside links, web addresses, file names, version numbers or abbreviations. Suggested wording drops list, bold and link marks; the source text and its quoted evidence stay exact.
 - **Careful labels**: a sentence is filed as a decision or a lesson only when it says so. A single matching word is no longer enough; without a clear phrase it is a fact.
@@ -8,6 +8,16 @@
 - **Fact check**: a new page shows approved facts nobody has confirmed one by one, cut-off ones first, each beside its source. Keep, fix or retire each, by button or keyboard. Approving or correcting a fact on its own counts as checking it; bulk and automatic approval do not.
 - **Retire and restore**: `POST /api/v1/knowledge/{id}/retire` and `/restore` take a fact out of search, answers and agent context and put it back. The fact, its history and its evidence are kept, and both steps are audited. They need `reviews:write`, and no MCP tool can do either. `GET /api/v1/knowledge/checkup` and `/retired` list what needs checking and what was retired.
 - **Backups**: a retired fact stays retired through export and restore. No database changes.
+
+## 2.13.1 — Official app logos on Connectors (2026-12-23)
+
+- Connectors cards show each app's official logo, bundled with the console; custom MCP servers show a monogram.
+
+## 2.13.0 — Google profile in the account menu (2026-12-23)
+
+- The account menu shows your Google picture, name and email, with initials as a fallback.
+- Sign out keeps you signed in if the server can't end the session.
+- The `users.picture_url` column is added at startup for validated provider profile pictures.
 
 ## 2.12.1 — Member console fix (2026-12-23)
 

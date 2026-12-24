@@ -4,6 +4,7 @@ import pytest
 
 from brain.config import Settings
 from brain.identity import (
+    FirebaseIdentityProvider,
     GoogleIdentityProvider,
     IdentityError,
     LocalIdentityProvider,
@@ -56,6 +57,7 @@ class TestGoogleProvider:
                 "email": "anil.pervaiz01@gmail.com",
                 "email_verified": True,
                 "name": "Anil Pervaiz",
+                "picture": "https://lh3.googleusercontent.com/a/google-profile",
             },
         )
         provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
@@ -64,6 +66,23 @@ class TestGoogleProvider:
         assert identity.subject == "google-sub-122883344"
         assert identity.email == "anil.pervaiz01@gmail.com"
         assert identity.display_name == "Anil Pervaiz"
+        assert identity.picture_url == "https://lh3.googleusercontent.com/a/google-profile"
+
+    def test_maps_firebase_picture_claim(self, monkeypatch):
+        from google.oauth2 import id_token as google_id_token
+
+        monkeypatch.setattr(
+            google_id_token,
+            "verify_firebase_token",
+            lambda credential, request, audience: {
+                "sub": "firebase-sub",
+                "email": "person@example.com",
+                "name": "Firebase Person",
+                "picture": "https://lh3.googleusercontent.com/a/firebase-profile",
+            },
+        )
+        identity = FirebaseIdentityProvider("brain-project").verify("firebase-token")
+        assert identity.picture_url == "https://lh3.googleusercontent.com/a/firebase-profile"
 
     def test_rejects_unverified_email(self, monkeypatch):
         from google.oauth2 import id_token as google_id_token

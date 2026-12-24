@@ -50,6 +50,7 @@ class UserRead(BaseModel):
     provider: str
     email: str
     display_name: str
+    picture_url: str
 
 
 class MembershipRead(BaseModel):

@@ -29,6 +29,7 @@ verification.
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from pydantic_settings import SettingsConfigDict  # noqa: F401  (documents Settings parity)
 from sqlalchemy import select
@@ -60,6 +61,24 @@ class VerifiedIdentity:
     subject: str
     email: str = ""
     display_name: str = ""
+    picture_url: str = ""
+
+
+def _safe_picture_url(value: object) -> str:
+    if not isinstance(value, str) or len(value) > 512:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() != "https" or not host:
+        return ""
+    host = host.lower().rstrip(".")
+    suffix = ".googleusercontent.com"
+    if host != "googleusercontent.com" and not (host.endswith(suffix) and host[: -len(suffix)]):
+        return ""
+    return value
 
 
 @runtime_checkable
@@ -102,6 +121,7 @@ class LocalIdentityProvider:
             subject=subject,
             email=str(claims.get("email") or ""),
             display_name=str(claims.get("display_name") or ""),
+            picture_url=_safe_picture_url(claims.get("picture_url")),
         )
 
 
@@ -150,6 +170,7 @@ class FirebaseIdentityProvider:
             subject=subject,
             email=str(email),
             display_name=str(name),
+            picture_url=_safe_picture_url(claims.get("picture")),
         )
 
 
@@ -196,6 +217,7 @@ class GoogleIdentityProvider:
             subject=subject,
             email=str(claims.get("email") or ""),
             display_name=str(claims.get("name") or ""),
+            picture_url=_safe_picture_url(claims.get("picture")),
         )
 
 
@@ -244,8 +266,9 @@ def upsert_user(db: Session, identity: VerifiedIdentity) -> User:
     """Record a verified human, or update what the provider now asserts.
 
     The external identity is the key and is never rewritten. Email and display
-    name follow the provider's latest assertion but only when it actually says
-    something — a provider that omits them must not erase what we knew.
+    name and picture follow the provider's latest assertion but only when it
+    actually says something — a provider that omits them must not erase what we
+    knew.
     """
     user = find_user(db, identity.provider, identity.subject)
     if user is None:
@@ -255,6 +278,7 @@ def upsert_user(db: Session, identity: VerifiedIdentity) -> User:
             provider_subject=identity.subject,
             email=identity.email,
             display_name=identity.display_name,
+            picture_url=identity.picture_url,
             is_active=True,
             created_at=now_utc(),
             last_login_at=now_utc(),
@@ -266,6 +290,8 @@ def upsert_user(db: Session, identity: VerifiedIdentity) -> User:
         user.email = identity.email
     if identity.display_name:
         user.display_name = identity.display_name
+    if identity.picture_url:
+        user.picture_url = identity.picture_url
     user.last_login_at = datetime.now(UTC)
     db.flush()
     return user

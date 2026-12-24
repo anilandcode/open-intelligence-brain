@@ -4,6 +4,7 @@ import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Audi
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
 import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
 import { useBrainClient } from "./client";
+import { AppLogo } from "./AppLogo";
 import vellum from "./assets/optimism/vellum.webp";
 import { BrainField } from "./motion/BrainField";
 import { MotionToggle } from "./motion/MotionToggle";
@@ -2108,6 +2109,7 @@ type AppCatalogCard = {
   category: string;
   health: AppHealth;
   kind: "plugin" | "bridge" | "catalog" | "custom" | "custom-add";
+  logoKey?: string;
   plugin?: Plugin;
   app?: McpCatalogEntry;
   server?: McpServer;
@@ -2146,7 +2148,12 @@ function AppCardSection({
           {cards.map((card) => (
             <article key={card.key} className={`app-catalog-card health-${card.health}`}>
               <div className="app-catalog-card-heading">
-                <div>
+                {card.kind === "custom-add" ? (
+                  <span className="app-logo" aria-hidden="true"><Plus size={20} /></span>
+                ) : (
+                  <AppLogo logoKey={card.logoKey} name={card.title} />
+                )}
+                <div className="app-catalog-card-heading-copy">
                   <span className="app-category">{card.category}</span>
                   <h4>{card.title}</h4>
                 </div>
@@ -2801,6 +2808,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       category: plugin.can_sync ? "Content & sync" : "Content",
       health: pluginHealth(plugin.id),
       kind: "plugin" as const,
+      logoKey: plugin.id,
       plugin,
     })),
     ...(["linkedin", "x"] as const).map((toolkit) => ({
@@ -2810,6 +2818,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
       category: "Social",
       health: bridgeHealth(toolkit),
       kind: "bridge" as const,
+      logoKey: toolkit,
       toolkit,
     })),
     ...catalog
@@ -2826,6 +2835,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
           category: app.category,
           health: personalServer ? pluginHealth(personalServer.plugin_id) : app.connection_health,
           kind: "catalog" as const,
+          logoKey: app.slug,
           app,
           server: mcpServers.find((row) => row.slug === app.slug) ??
             mcpServers.find((row) => row.id === app.installed_server_id),
@@ -2846,6 +2856,7 @@ export function ConnectorsView({ demo = false, onChanged, onNotice, onError }: {
           category: "Custom MCP",
           health: personalServer ? pluginHealth(personalServer.plugin_id) : app.connection_health,
           kind: "custom" as const,
+          logoKey: app.slug,
           app,
           server: mcpServers.find((row) => row.slug === app.slug) ??
             mcpServers.find((row) => row.id === app.installed_server_id),
