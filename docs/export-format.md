@@ -18,9 +18,10 @@ Fields in the table are strings unless annotated. A `?` denotes a field whose va
 | `sources` | `id`, `workspace_id`, `title`, `kind`, `sensitivity`, `content`, `created_at` |
 | `source_versions` | `id`, `source_id`, `version` (integer), `content_hash`, `content`, `parser_version`, `change_note`, `created_at` |
 | `source_spans` | `id`, `source_version_id`, `start_offset` and `end_offset` (integer character offsets, start inclusive and end exclusive), `text`, `span_hash`, `speaker?` |
-| `proposals` | `id`, `source_id`, `type`, `statement`, `rationale`, `source_excerpt`, `status`, `critic_notes`, `summary`, `tags` (JSON text), `conflict_with_id?`, `conflict_note?`, `relation`, `target_knowledge_id?`, `confidence?` (number), `entities` (JSON text), `time_sensitive` (boolean), `created_at` |
+| `proposals` | `id`, `source_id`, `type`, `statement`, `rationale`, `source_excerpt`, `status`, `critic_notes`, `summary`, `tags` (JSON text), `conflict_with_id?`, `conflict_note?`, `relation`, `target_knowledge_id?`, `inferred` (boolean), `derived_from` (JSON text list), `confidence?` (number), `entities` (JSON text), `time_sensitive` (boolean), `created_at` |
 | `proposal_evidence` | `proposal_id`, `source_version_id`, `source_span_id?` |
-| `knowledge` | `id`, `proposal_id`, `source_id`, `type`, `statement`, `rationale`, `source_excerpt`, `status`, `version` (integer), `valid_from?`, `valid_to?`, `superseded_by?`, `summary`, `tags` (JSON text), `approved_at`, `as_of?`, `review_by?`, `expires_at?`, `last_reviewed_at?` |
+| `knowledge` | `id`, `proposal_id`, `source_id`, `type`, `statement`, `rationale`, `source_excerpt`, `status`, `version` (integer), `valid_from?`, `valid_to?`, `superseded_by?`, `inferred` (boolean), `summary`, `tags` (JSON text), `approved_at`, `as_of?`, `review_by?`, `expires_at?`, `last_reviewed_at?` |
+| `knowledge_edges` | `id`, `workspace_id`, `from_knowledge_id`, `to_knowledge_id`, `relation`, `proposal_id?`, `created_at` |
 | `knowledge_revisions` | `id`, `knowledge_id`, `revision` (integer), `statement`, `rationale`, `source_id`, `source_version_id`, `source_span_id?`, `source_excerpt`, `change_note`, `approved_at` |
 | `entities` | `id`, `kind`, `name`, `key`, `aliases` (JSON text), `created_at` |
 | `knowledge_entities` | `knowledge_id`, `entity_id` |
@@ -31,7 +32,7 @@ The source and span hashes are SHA-256 hex digests of the corresponding UTF-8 te
 
 ### Schema compatibility
 
-Current exports write schema v4. The server accepts v3 and v4 payloads for restore, subject to restore preview and workspace checks. Earlier backups can omit fields added since they were written (such as temporal knowledge fields) as well as the `entities`, `knowledge_entities`, and `eval_questions` collections. The other eight collections are required for server restore. Decrypting a file offline does not validate that it can be restored.
+Current exports write schema v4. The server accepts v3 and v4 payloads for restore, subject to restore preview and workspace checks. Earlier backups can omit fields added since they were written (such as temporal knowledge fields) as well as the optional `entities`, `knowledge_entities`, `eval_questions`, and `knowledge_edges` collections. The other eight collections are required for server restore. Decrypting a file offline does not validate that it can be restored.
 
 ## Encrypted backup (`.oib`)
 
