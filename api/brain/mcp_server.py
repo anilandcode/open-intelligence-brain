@@ -22,6 +22,7 @@ from .entities import (
 )
 from .extraction import parse_tags, statement_terms
 from .models import Knowledge, KnowledgeRevision, Proposal, Source, Workspace
+from .profile import get_owner_profile
 from .schemas import SourceCreate
 from .scratchpad import (
     ScratchpadError,
@@ -211,6 +212,28 @@ class ContextPack(BaseModel):
     # knowledge id so the agent can cite it back.
     brief: str
     items: list[BrainHit]
+
+
+class OwnerProfileLine(BaseModel):
+    text: str
+    knowledge_id: str
+    source_id: str
+    source_title: str = ""
+    type: str
+    sensitivity: str
+    approved_at: str
+    expires_at: str | None = None
+
+
+class OwnerProfileResult(BaseModel):
+    workspace_id: str
+    owner_key: str = "workspace"
+    static: list[OwnerProfileLine] = Field(default_factory=list)
+    dynamic: list[OwnerProfileLine] = Field(default_factory=list)
+    total_items: int = 0
+    version: int = 1
+    generator: str = "deterministic"
+    built_at: str
 
 
 class EntitySummary(BaseModel):
@@ -408,6 +431,56 @@ def list_entities_scoped(kind: str | None, query: str, limit: int, scope: ReadSc
             for entity, count in rows
         ]
         return EntityList(count=len(items), items=items)
+
+
+def get_profile_scoped(
+    limit: int,
+    scope: ReadScope,
+    *,
+    scopes_ops: list[str] | None = None,
+    actor: str = "local-mcp",
+) -> OwnerProfileResult:
+    if scopes_ops is not None and "brain:read" not in scopes_ops and "admin" not in scopes_ops:
+        raise PermissionError("This credential lacks the 'brain:read' scope")
+    with SessionLocal() as db:
+        profile = get_owner_profile(db, scope, limit=limit)
+        cited_ids = [entry.knowledge_id for entry in (*profile.static, *profile.dynamic)]
+        if cited_ids:
+            track_batch(db, scope.workspace_id, cited_ids, "get_profile", "", actor)
+        return OwnerProfileResult(
+            workspace_id=profile.workspace_id,
+            owner_key=profile.owner_key,
+            static=[
+                OwnerProfileLine(
+                    text=entry.text,
+                    knowledge_id=entry.knowledge_id,
+                    source_id=entry.source_id,
+                    source_title=entry.source_title,
+                    type=entry.type,
+                    sensitivity=entry.sensitivity,
+                    approved_at=entry.approved_at.isoformat(),
+                    expires_at=entry.expires_at.isoformat() if entry.expires_at else None,
+                )
+                for entry in profile.static
+            ],
+            dynamic=[
+                OwnerProfileLine(
+                    text=entry.text,
+                    knowledge_id=entry.knowledge_id,
+                    source_id=entry.source_id,
+                    source_title=entry.source_title,
+                    type=entry.type,
+                    sensitivity=entry.sensitivity,
+                    approved_at=entry.approved_at.isoformat(),
+                    expires_at=entry.expires_at.isoformat() if entry.expires_at else None,
+                )
+                for entry in profile.dynamic
+            ],
+            total_items=profile.total_items,
+            version=profile.version,
+            generator=profile.generator,
+            built_at=profile.built_at.isoformat(),
+        )
 
 
 def entity_profile_scoped(
@@ -1061,6 +1134,14 @@ def list_entities(
 ) -> EntityList:
     """List the people, companies, projects and topics approved knowledge is about."""
     return list_entities_scoped(kind, query, limit, _scope())
+
+
+@mcp.tool(title="Get the maintained owner profile", annotations=read_only)
+def get_profile(
+    limit: Annotated[int, Field(ge=1, le=50)] = 25,
+) -> OwnerProfileResult:
+    """Read the workspace's maintained owner profile (static facts & preferences + dynamic current context), each line citing its approved knowledge item."""
+    return get_profile_scoped(limit, _scope())
 
 
 @mcp.tool(title="Everything approved about one entity", annotations=read_only)

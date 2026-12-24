@@ -135,6 +135,16 @@ from .plugin_oauth_apps_api import router as plugin_oauth_apps_router
 from .plugins.registry import backfill_enablement, get_manifest, service_enabled, sync_tools
 from .plugins.runtime import fetch_document, owned_connection
 from .plugins_api import router as plugins_router
+
+# Imported at module level on purpose: OwnerProfile and UsageEvent must be
+# registered on Base before lifespan's create_all runs, and OwnerProfile's
+# session listeners must be active for automatic rebuilds. Do not make lazy.
+from .profile import (
+    OwnerProfileRead,
+    get_owner_profile,
+    rebuild_owner_profile,
+    resolve_owner_key,
+)
 from .retrieval import SEARCH_INDEX_VERSION, dialect_name, ensure_fts, rebuild_fts
 from .schemas import (
     AgentActivityRead,
@@ -266,10 +276,6 @@ from .tool_policies_api import router as tool_policies_router
 from .transcripts import normalize_transcript
 from .triggers_api import router as triggers_router
 from .unanswered import build_today, list_unanswered, record_answer
-
-# Imported at module level on purpose: UsageEvent must be registered on Base
-# before lifespan's create_all runs, or usage_events never exists on a fresh
-# database and every /api/v1/usage* route 500s. Do not make this lazy.
 from .usage import UsageEvent, top_used, track_batch, unused_knowledge, usage_summary
 from .vault_admin_api import router as vault_admin_router
 from .vectors import ensure_pgvector
@@ -2356,6 +2362,64 @@ def merge_entity(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return entity_view(keep, item_counts(db, scope, [keep.id])[keep.id])
+
+
+@app.get("/api/v1/profile", response_model=OwnerProfileRead)
+def read_owner_profile(
+    limit: int = Query(default=25, ge=1, le=100),
+    user_id: str | None = Query(default=None, max_length=64),
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Read the maintained owner profile (static + dynamic) from approved canonical knowledge."""
+    require_scope(access, "brain:read")
+    if user_id and not access.can_administer:
+        if not (access.actor_kind == "user" and access.actor_id == user_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an owner or admin can read another user's profile",
+            )
+    scope = ReadScope.of(access)
+    profile = get_owner_profile(db, scope, user_id=user_id, limit=limit)
+    cited_ids = [item.knowledge_id for item in (*profile.static, *profile.dynamic)]
+    if cited_ids:
+        track_batch(db, scope.workspace_id, cited_ids, "profile", "", read_actor(access))
+    return profile
+
+
+@app.post("/api/v1/profile/rebuild", response_model=OwnerProfileRead)
+def rebuild_profile_endpoint(
+    limit: int = Query(default=25, ge=1, le=100),
+    user_id: str | None = Query(default=None, max_length=64),
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Rebuild the workspace's maintained owner profile from active approved canonical knowledge."""
+    require_scope(access, "reviews:write")
+    if not access.can_administer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an owner or admin can rebuild the owner profile",
+        )
+    owner_key = resolve_owner_key(user_id)
+    rebuilt = rebuild_owner_profile(
+        db,
+        access.workspace_id,
+        owner_key=owner_key,
+        user_id=user_id,
+        commit=False,
+    )
+    audit(
+        db,
+        access.workspace_id,
+        "profile.rebuilt",
+        "owner_profile",
+        rebuilt.id,
+        f"Rebuilt profile v{rebuilt.version} from {rebuilt.knowledge_count} canonical items",
+        actor=access,
+    )
+    db.commit()
+    return get_owner_profile(db, ReadScope.of(access), user_id=user_id, limit=limit)
 
 
 @app.post("/api/v1/knowledge/reindex")

@@ -1,6 +1,6 @@
 import { hasToken } from "./api";
 
-export const liveViews = ["overview", "inbox", "brain", "ask", "studio", "activate", "sources", "analytics", "audit", "import", "graph", "connectors", "connections", "people", "checkup", "working-memory", "api-keys", "turns", "proactivity"] as const;
+export const liveViews = ["overview", "inbox", "brain", "profile", "ask", "studio", "activate", "sources", "analytics", "audit", "import", "graph", "connectors", "connections", "people", "checkup", "working-memory", "api-keys", "turns", "proactivity"] as const;
 export const previewViews = ["workspaces", "agents", "requests", "insights", "settings"] as const;
 export type View = typeof liveViews[number] | typeof previewViews[number];
 export type Screen = "landing" | "login" | "console" | "demo" | "architecture";

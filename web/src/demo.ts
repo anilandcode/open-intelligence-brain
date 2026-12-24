@@ -644,6 +644,72 @@ export function createDemoClient(): BrainClient {
         .map(entityView)
         .filter(e => e.item_count > 0)
         .sort((a, b) => b.item_count - a.item_count || a.name.localeCompare(b.name)),
+    profile: async (limit = 25) => {
+      const active = knowledge.filter((item) => item.status === "canonical" && !item.superseded_by && !item.expired);
+      const toEntry = (item: Knowledge) => ({
+        text: item.statement,
+        knowledge_id: item.id,
+        source_id: item.source_id,
+        source_title: item.source_title,
+        type: item.type,
+        sensitivity: sources.find((s) => s.id === item.source_id)?.sensitivity ?? "internal",
+        approved_at: item.approved_at,
+        expires_at: item.expires_at ?? null,
+      });
+      const dynamicEntries = active
+        .filter((item) => Boolean(item.expires_at || item.review_by) || /\b(currently|working on|this week|this month|this quarter|deadline)\b/i.test(item.statement))
+        .slice(0, limit)
+        .map(toEntry);
+      const dynamicIds = new Set(dynamicEntries.map((entry) => entry.knowledge_id));
+      const staticEntries = active
+        .filter((item) => !dynamicIds.has(item.id))
+        .slice(0, limit)
+        .map(toEntry);
+      return {
+        workspace_id: "sample-workspace",
+        owner_key: "workspace",
+        user_id: null,
+        static: staticEntries,
+        dynamic: dynamicEntries,
+        total_items: staticEntries.length + dynamicEntries.length,
+        version: 1,
+        generator: "deterministic",
+        built_at: date(),
+      };
+    },
+    rebuildProfile: async (limit = 25) => {
+      const active = knowledge.filter((item) => item.status === "canonical" && !item.superseded_by && !item.expired);
+      const toEntry = (item: Knowledge) => ({
+        text: item.statement,
+        knowledge_id: item.id,
+        source_id: item.source_id,
+        source_title: item.source_title,
+        type: item.type,
+        sensitivity: sources.find((s) => s.id === item.source_id)?.sensitivity ?? "internal",
+        approved_at: item.approved_at,
+        expires_at: item.expires_at ?? null,
+      });
+      const dynamicEntries = active
+        .filter((item) => Boolean(item.expires_at || item.review_by) || /\b(currently|working on|this week|this month|this quarter|deadline)\b/i.test(item.statement))
+        .slice(0, limit)
+        .map(toEntry);
+      const dynamicIds = new Set(dynamicEntries.map((entry) => entry.knowledge_id));
+      const staticEntries = active
+        .filter((item) => !dynamicIds.has(item.id))
+        .slice(0, limit)
+        .map(toEntry);
+      return {
+        workspace_id: "sample-workspace",
+        owner_key: "workspace",
+        user_id: null,
+        static: staticEntries,
+        dynamic: dynamicEntries,
+        total_items: staticEntries.length + dynamicEntries.length,
+        version: 2,
+        generator: "deterministic",
+        built_at: date(),
+      };
+    },
     entity: async key => {
       const e = find(entities, key);
       const items = linkedTo(e.id);

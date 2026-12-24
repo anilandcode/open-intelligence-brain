@@ -271,6 +271,29 @@ export type EntityRef = { name: string; kind: EntityKind };
 export type Entity = { id: string; name: string; kind: EntityKind; aliases: string[]; item_count: number };
 export type EntityDetail = Entity & { items: Knowledge[]; related: Entity[] };
 
+export type OwnerProfileEntry = {
+  text: string;
+  knowledge_id: string;
+  source_id: string;
+  source_title: string;
+  type: string;
+  sensitivity: string;
+  approved_at: string;
+  expires_at?: string | null;
+};
+
+export type OwnerProfile = {
+  workspace_id: string;
+  owner_key: string;
+  user_id?: string | null;
+  static: OwnerProfileEntry[];
+  dynamic: OwnerProfileEntry[];
+  total_items: number;
+  version: number;
+  generator: string;
+  built_at: string;
+};
+
 export type Knowledge = {
   id: string;
   proposal_id: string;
@@ -1245,6 +1268,10 @@ export const api = {
     request<{ sent: boolean; reason: string; text: string }>(`/api/v1/routines/gardening/send${force ? "?force=true" : ""}`, { method: "POST" }),
   entities: (kind?: EntityKind, query = "") =>
     request<Entity[]>(`/api/v1/entities?${new URLSearchParams({ ...(kind ? { kind } : {}), ...(query ? { q: query } : {}) })}`),
+  profile: (limit = 25) =>
+    request<OwnerProfile>(`/api/v1/profile?${new URLSearchParams({ limit: String(limit) })}`),
+  rebuildProfile: (limit = 25) =>
+    request<OwnerProfile>(`/api/v1/profile/rebuild?${new URLSearchParams({ limit: String(limit) })}`, { method: "POST" }),
   entity: (id: string) => request<EntityDetail>(`/api/v1/entities/${id}`),
   createEntity: (payload: { name: string; kind: EntityKind; aliases?: string[]; link_existing?: boolean }) =>
     request<Entity>("/api/v1/entities", { method: "POST", body: JSON.stringify(payload) }),

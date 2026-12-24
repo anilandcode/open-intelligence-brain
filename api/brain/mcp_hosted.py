@@ -50,6 +50,7 @@ from .mcp_server import (
     context_pack_scoped,
     entity_profile_scoped,
     get_knowledge_scoped,
+    get_profile_scoped,
     inspect_brain_integrity_scoped,
     list_entities_scoped,
     list_pending_reviews_scoped,
@@ -401,6 +402,14 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     ) -> Any:
         """List the people, companies, projects and topics approved knowledge is about."""
         return list_entities_scoped(kind, query, limit, _caller_scope())
+
+    @server.tool(title="Get the maintained owner profile", annotations=read_only)
+    def get_profile(
+        limit: Annotated[int, Field(ge=1, le=50)] = 25,
+    ) -> Any:
+        """Read the workspace's maintained owner profile (static facts & preferences + dynamic current context), each line citing its approved knowledge item."""
+        scope, scopes_ops, actor = _caller_identity()
+        return get_profile_scoped(limit, scope, scopes_ops=scopes_ops, actor=actor)
 
     @server.tool(title="Everything approved about one entity", annotations=read_only)
     def entity_profile(

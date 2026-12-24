@@ -1,7 +1,7 @@
 import { Operations, Proactivity } from "./Operations";
 import { EmptyState, LoadingState, OverviewView, InboxView, BrainView, SourcesView, AskView, StudioView, ActivateView, AnalyticsPreview, AuditView, AgentsView, AgentAccessView, ConnectorsView, CaptureDialog, ExportRestoreDialog } from "./LivePages";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronLeft, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, ListChecks, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, Archive, BarChart3, BookOpen, Boxes, Brain, Check, ChevronLeft, CircleDot, Download, FileText, History, Home, Inbox, GitBranch, KeyRound, Layers3, ListChecks, MessageSquareText, Mic2, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, TriangleAlert, UserCheck, Users, X } from "lucide-react";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
 import { buildGoogleAuthUrl, consumeGoogleRedirect, googleSignInAvailable } from "./google-signin";
@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/arc/tabs/
 import vellum from "./assets/optimism/vellum.webp";
 import { CheckupView } from "./Checkup";
 import { PeopleView } from "./People";
+import { ProfileView } from "./Profile";
 import { WorkingMemoryView } from "./WorkingMemory";
 import { BrandMark } from "./shell/BrandMark";
 import { MobileNav } from "./shell/MobileNav";
@@ -47,6 +48,7 @@ const primaryNav: NavItem[] = [
 ];
 const moreNav: NavItem[] = [
   { id: "import", label: "Import", icon: Plus },
+  { id: "profile", label: "Profile", icon: UserCheck },
   { id: "checkup", label: "Fact check", icon: ListChecks },
   { id: "people", label: "People & projects", icon: Users },
   { id: "working-memory", label: "Working Memory", icon: Layers3 },
@@ -88,6 +90,10 @@ const titleMap: Record<View, { title: string; description: string }> = {
   people: {
     title: "People & projects",
     description: "The people, companies, projects and topics your approved knowledge is about, and what it says about each.",
+  },
+  profile: {
+    title: "Owner profile",
+    description: "Your maintained static facts and dynamic context, built strictly from approved canonical knowledge.",
   },
   brain: {
     title: "Your Brain",
@@ -890,6 +896,7 @@ export default function App() {
               {view === "graph" && <GraphMap onOpenFact={id => navigate("brain", id)} onOpenSource={id => navigate("sources", id)} />}
               {view === "checkup" && <CheckupView onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "people" && <PeopleView recordId={route.record} onSelect={id=>navigate("people", id ?? undefined)} onNotice={setNotice} onError={setError} />}
+              {view === "profile" && <ProfileView onOpenKnowledge={id => navigate("brain", id)} onNotice={setNotice} onError={setError} />}
               {(view === "connectors" || view === "connections") && <ConnectorsView demo={route.screen === "demo"} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "working-memory" && <WorkingMemoryView onOpenKnowledge={id=>navigate("brain", id)} onOpenSource={id=>navigate("sources", id)} onChanged={refresh} onNotice={setNotice} onError={setError} />}
               {view === "api-keys" && route.screen === "console" && <AgentAccessView onNotice={setNotice} onError={setError} />}
