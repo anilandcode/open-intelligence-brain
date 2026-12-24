@@ -19,7 +19,7 @@ steps:
 images:
   - ${_IMAGE}
 substitutions:
-  _SM_VERSION: "0.0.8"
+  _SM_VERSION: "0.0.9"
   _IMAGE: ""
 options:
   machineType: E2_HIGHCPU_8

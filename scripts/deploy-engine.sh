@@ -35,7 +35,7 @@ SERVICE="${SERVICE:-brain-engine}"
 REGION="${REGION:-us-central1}"
 REPO="${REPO:-digital-brain}"
 PROJECT="${PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
-SM_VERSION="${SM_VERSION:-0.0.8}"
+SM_VERSION="${SM_VERSION:-0.0.9}"
 
 # The engine's own inbound credential. It is our deployment's key, not
 # Supermemory's: the self-hosted engine would otherwise mint one on first boot
@@ -153,10 +153,10 @@ say "7/7 verifying it answered, rather than trusting the deploy exit code"
 echo "waking ${URL} (cold start can take ~30s)..."
 CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 240 \
   -H "Authorization: Bearer ${ENGINE_KEY}" \
-  "${URL}/v3/container-tags/healthcheck/inferred" || true)"
-echo "authenticated read: HTTP ${CODE}   (200 and 404 both mean the engine answered)"
+  "${URL}/namespaces?limit=1" || true)"
+echo "authenticated read: HTTP ${CODE}   (200 means the engine answered)"
 UNAUTH="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
-  "${URL}/v3/container-tags/healthcheck/inferred" || true)"
+  "${URL}/namespaces?limit=1" || true)"
 echo "unauthenticated read: HTTP ${UNAUTH}   (401 is the engine's own key check)"
 
 cat <<EOF

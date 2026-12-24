@@ -9,8 +9,8 @@ Two implementations ship:
 - `DeterministicEngine` — the local regex extractor, no network. Always
   available, never the source of a claim about intelligence.
 - `SupermemoryEngine` — the hosted engine. Its graph derives facts it was never
-  told, flags them `isInference: true`, down-weights them in search, and serves
-  a review queue we adopt as our proposal queue.
+  told through Supermemory's v5 API, flags them `isInference: true`, down-weights
+  them in search, and serves a review queue we adopt as our proposal queue.
 
 Two rules this module exists to enforce:
 
@@ -47,11 +47,8 @@ REVIEW_ACTIONS = {"approve", "decline", "undo"}
 # happen. These bound a slow check rather than a request; it is cached, and
 # warm extraction is far quicker than the full window.
 #
-# Hosted cold starts need the long budget: local embeddings load from the baked
-# cache, then the memory agent runs multi-step tool calls against the provider.
-# Live Cloud Run observation: status flipped to "done" with empty memories at
-# ~15s while the agent was still running, and memories appeared only ~80s later.
-# Breaking early on "done"+empty therefore false-degraded a working engine.
+# Keep polling asynchronous states within the same budget. In v5, the terminal
+# signal for an empty result is both document status and dreaming status "done".
 PROBE_POLL_SECONDS = 3
 PROBE_POLLS = 40  # ~120s wall clock (tests patch sleep to a no-op)
 PROBE_TTL_SECONDS = 300.0
@@ -70,9 +67,9 @@ class ContainerTagRejected(ValueError):
 
 
 def container_tag_for(workspace_id: str) -> str:
-    """The container tag that isolates one workspace inside the hosted org.
+    """The namespace that isolates one workspace inside the hosted org.
 
-    Container tags are the engine's hard authorization boundary, so this is the
+    Namespaces are the engine's hard authorization boundary, so this is the
     only place a workspace id becomes an engine identifier. Team and sensitivity
     travel as metadata and are filtered by us, never by a second tag: a hard
     team boundary would break cross-team questions the Brain exists to answer.
@@ -132,7 +129,9 @@ class MemoryEngine(Protocol):
 
     def ingest(self, content: str, container_tag: str, metadata: dict | None = None) -> str: ...
 
-    def derived(self, document_id: str, limit: int = 50) -> list[DerivedFact]: ...
+    def derived(
+        self, document_id: str, container_tag: str, limit: int = 50
+    ) -> list[DerivedFact]: ...
 
     def review(self, container_tag: str, memory_id: str, action: str) -> bool: ...
 
@@ -155,7 +154,7 @@ class DeterministicEngine:
     def ingest(self, content: str, container_tag: str, metadata: dict | None = None) -> str:
         return ""
 
-    def derived(self, document_id: str, limit: int = 50) -> list[DerivedFact]:
+    def derived(self, document_id: str, container_tag: str, limit: int = 50) -> list[DerivedFact]:
         return []
 
     def review(self, container_tag: str, memory_id: str, action: str) -> bool:
@@ -166,7 +165,7 @@ class DeterministicEngine:
 
 
 class SupermemoryEngine:
-    """The hosted engine.
+    """The hosted engine, using Supermemory's v5 API.
 
     Every call is wrapped: a timeout, a 500, or a malformed body must not take
     the API down with it. A failed call returns empty and the caller proceeds on
@@ -190,7 +189,7 @@ class SupermemoryEngine:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
     def available(self) -> EngineStatus:
-        """Probe by listing an inferred queue we do not expect to exist.
+        """Probe by listing namespaces, then verify extraction with a document.
 
         A cheap authenticated read. It proves the key and the network, and it
         is read-only, so a misconfigured engine never writes anything on the
@@ -205,15 +204,13 @@ class SupermemoryEngine:
         """
         try:
             response = httpx.get(
-                f"{self.base_url}/v3/container-tags/healthcheck/inferred",
+                f"{self.base_url}/namespaces?limit=1",
                 headers=self._headers(),
                 timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
             return EngineStatus(name=self.name, available=False, detail=type(exc).__name__)
-        # 200 and 404 both mean the engine answered: the first for a real
-        # queue, the second because the tag is empty. 401 and 5xx do not.
-        if response.status_code not in (200, 404):
+        if response.status_code != 200:
             return EngineStatus(
                 name=self.name, available=False, detail=f"HTTP {response.status_code}"
             )
@@ -239,9 +236,11 @@ class SupermemoryEngine:
         if not document_id:
             return
         try:
-            httpx.delete(
-                f"{self.base_url}/v3/documents/{document_id}",
+            httpx.request(
+                "DELETE",
+                f"{self.base_url}/ns/org_brain_healthcheck/document",
                 headers=self._headers(),
+                json={"ids": [document_id]},
                 timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
@@ -290,9 +289,9 @@ class SupermemoryEngine:
         document_id = ""
         try:
             response = httpx.post(
-                f"{self.base_url}/v3/documents",
+                f"{self.base_url}/ns/{tag}/document",
                 headers=self._headers(),
-                json={"content": probe, "containerTag": tag},
+                json={"content": probe, "dreaming": "instant"},
                 timeout=self.timeout,
             )
             if response.status_code >= 400:
@@ -301,7 +300,8 @@ class SupermemoryEngine:
                 self._probe_result = True
                 return self._probe_result
             try:
-                document_id = str(response.json().get("id") or "")
+                body = response.json()
+                document_id = str(body.get("id") or "") if isinstance(body, dict) else ""
             except ValueError:
                 document_id = ""
         except httpx.HTTPError:
@@ -315,7 +315,7 @@ class SupermemoryEngine:
                     continue
                 try:
                     doc = httpx.get(
-                        f"{self.base_url}/v3/documents/{document_id}",
+                        f"{self.base_url}/ns/{tag}/document/{document_id}?include=memories",
                         headers=self._headers(),
                         timeout=self.timeout,
                     )
@@ -327,6 +327,8 @@ class SupermemoryEngine:
                     body = doc.json()
                 except ValueError:
                     continue
+                if not isinstance(body, dict):
+                    continue
                 if body.get("memories"):
                     # The document finished with at least one memory: a model
                     # ran. Any memory counts, not only inferences — a short
@@ -335,11 +337,12 @@ class SupermemoryEngine:
                     # extraction works.
                     self._probe_result = True
                     return self._probe_result
-                # "failed" is terminal. "done" with empty memories is not: the
-                # live engine has been observed marking done while the memory
-                # agent is still running multi-step tool calls. Keep polling
-                # until the budget expires; only then treat empty as degraded.
-                if body.get("status") == "failed":
+                system = body.get("system") or {}
+                if not isinstance(system, dict):
+                    system = {}
+                status = system.get("status")
+                dreaming_status = system.get("dreamingStatus")
+                if status == "failed" or (status == "done" and dreaming_status == "done"):
                     break
 
             self._probe_result = False
@@ -352,18 +355,18 @@ class SupermemoryEngine:
             # that has to be retried does not stack documents in the engine.
             self._delete_probe_document(document_id)
 
-    def ingest(self, content: str, container_tag: str, metadata: dict | None = None) -> bool:
+    def ingest(self, content: str, container_tag: str, metadata: dict | None = None) -> str:
         """Send content for extraction. Accepts fast, indexes in the background.
 
         The engine queues this, so a slow ingest is expected and must not block
         the capture request that triggered it.
         """
-        payload: dict = {"content": content, "containerTag": container_tag}
+        payload: dict = {"content": content}
         if metadata:
             payload["metadata"] = metadata
         try:
             response = httpx.post(
-                f"{self.base_url}/v3/documents",
+                f"{self.base_url}/ns/{container_tag}/document",
                 headers=self._headers(),
                 json=payload,
                 timeout=self.timeout,
@@ -375,26 +378,21 @@ class SupermemoryEngine:
             log.warning("engine ingest returned %s", response.status_code)
             return ""
         try:
-            return str(response.json().get("id") or "")
+            body = response.json()
+            return str(body.get("id") or "") if isinstance(body, dict) else ""
         except ValueError:
             return ""
 
-    def derived(self, document_id: str, limit: int = 50) -> list[DerivedFact]:
+    def derived(self, document_id: str, container_tag: str, limit: int = 50) -> list[DerivedFact]:
         """The inferred facts one ingested document produced.
 
-        Read from the document itself, not the container's `/inferred` list:
-        live testing against the self-hosted engine showed the list endpoint
-        reports an empty queue even when the document carries inferred
-        memories, while `GET /v3/documents/{id}` returns every memory with its
-        `isInference` flag. Matching by container was also wrong for a second
-        reason — it attached one source's facts to whichever source synced
-        first. The document id is the only key that knows what it came from.
+        The document id identifies the source; its namespace scopes the read.
         """
-        if not document_id:
+        if not document_id or not container_tag:
             return []
         try:
             response = httpx.get(
-                f"{self.base_url}/v3/documents/{document_id}",
+                f"{self.base_url}/ns/{container_tag}/document/{document_id}?include=memories",
                 headers=self._headers(),
                 timeout=self.timeout,
             )
@@ -407,18 +405,25 @@ class SupermemoryEngine:
             body = response.json()
         except ValueError:
             return []
+        if not isinstance(body, dict):
+            return []
         facts = []
         for row in body.get("memories") or []:
+            if not isinstance(row, dict):
+                continue
             text = (row.get("memory") or "").strip()
-            if not text or not row.get("isInference"):
-                # Only inferences need a human decision. Verbatim memories
-                # already carry their own provenance and skip the queue.
+            if (
+                not text
+                or row.get("isInference") is not True
+                or row.get("isForgotten") is True
+                or row.get("isLatest") is False
+            ):
                 continue
             facts.append(
                 DerivedFact(
                     memory_id=row.get("id", ""),
                     text=text,
-                    support_count=int(row.get("parentCount") or 0),
+                    support_count=0,  # v5 does not expose parentCount.
                     created_at=row.get("createdAt") or "",
                 )
             )
@@ -432,7 +437,37 @@ class SupermemoryEngine:
         """
         if action not in REVIEW_ACTIONS:
             raise ValueError(f"Unknown review action: {action}")
+        if action == "decline":
+            try:
+                response = httpx.request(
+                    "DELETE",
+                    f"{self.base_url}/ns/{container_tag}/memories",
+                    headers=self._headers(),
+                    json={"ids": [memory_id]},
+                    timeout=self.timeout,
+                )
+            except httpx.HTTPError as exc:
+                log.warning("engine review failed: %s", type(exc).__name__)
+                return False
+            if response.status_code >= 400:
+                log.info("engine review decline returned HTTP %s", response.status_code)
+                return False
+            try:
+                body = response.json()
+            except ValueError:
+                return False
+            if not isinstance(body, dict):
+                return False
+            errors = body.get("errors") or []
+            if not isinstance(errors, list):
+                return False
+            if any(error.get("id") == memory_id for error in errors if isinstance(error, dict)):
+                log.info("engine review decline failed for memory %s", memory_id)
+                return False
+            return True
         try:
+            # This is the only legacy route: our table is the system of record,
+            # and this call only syncs ranking because v5 has no review route.
             response = httpx.post(
                 f"{self.base_url}/v3/container-tags/{container_tag}/inferred/{memory_id}/review",
                 headers=self._headers(),
@@ -442,13 +477,16 @@ class SupermemoryEngine:
         except httpx.HTTPError as exc:
             log.warning("engine review failed: %s", type(exc).__name__)
             return False
+        if response.status_code >= 400:
+            log.info("engine review returned HTTP %s", response.status_code)
+            return False
         return response.status_code < 400
 
     def forget(self, container_tag: str) -> None:
-        """Drop a container. Only used when a workspace itself is removed."""
+        """Permanently delete a namespace when a workspace itself is removed."""
         try:
             httpx.delete(
-                f"{self.base_url}/v3/container-tags/{container_tag}",
+                f"{self.base_url}/ns/{container_tag}",
                 headers=self._headers(),
                 timeout=self.timeout,
             )
@@ -701,7 +739,7 @@ class LLMExtractionEngine:
         self._documents[doc_id] = verified_facts
         return doc_id
 
-    def derived(self, document_id: str, limit: int = 50) -> list[DerivedFact]:
+    def derived(self, document_id: str, container_tag: str, limit: int = 50) -> list[DerivedFact]:
         return self._documents.get(document_id, [])[:limit]
 
     def review(self, container_tag: str, memory_id: str, action: str) -> bool:
