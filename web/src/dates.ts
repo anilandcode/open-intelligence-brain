@@ -16,6 +16,12 @@ export function fromDateInput(value: string): string | null {
   return value ? `${value}T00:00:00Z` : null;
 }
 
+export function expiryFromDateInput(value: string, suggested: string | null | undefined): string | null {
+  if (!value) return null;
+  if (suggested && dateInput(suggested) === value) return suggested;
+  return `${value}T23:59:59.999999Z`;
+}
+
 export function shortDate(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);

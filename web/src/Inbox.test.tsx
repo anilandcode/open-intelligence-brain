@@ -168,7 +168,7 @@ describe("review inbox", () => {
       ],
     };
     renderInbox({}, [extension, derived]);
-    expect(screen.getByRole("button", { name: /Approve as extension/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve as extension" })).toBeInTheDocument();
     expect(screen.getByText(/Adds detail to:/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Northstar may expand to Europe/ }));
     expect(screen.getByText("Inferred from:")).toBeInTheDocument();
@@ -191,7 +191,7 @@ describe("review inbox", () => {
       </BrainClientContext.Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Approve as extension/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve as extension" }));
     await waitFor(() =>
       expect(approveProposal).toHaveBeenCalledWith(
         "p10",
@@ -323,6 +323,69 @@ describe("review inbox", () => {
     fireEvent.change(screen.getByLabelText("True as of"), { target: { value: "2026-10-01" } });
     fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
     await waitFor(() => expect(approveProposal).toHaveBeenCalledWith("p8", price.statement, "", [], false, [], { review_by: "2027-01-15T00:00:00Z", as_of: "2026-10-01T00:00:00Z" }));
+  });
+
+  it("prefills the suggested expiry and omits it when cleared", async () => {
+    const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
+    const temporary: Proposal = {
+      ...proposal("p-expiry", "s-expiry", "Staging", "We are using the staging DB until Friday."),
+      suggested_expires_at: "2026-10-30T23:59:59.999999Z",
+      expiry_phrase: "until Friday",
+    };
+    render(
+      <BrainClientContext.Provider value={{ ...createDemoClient(), approveProposal } as BrainClient}>
+        <InboxView proposals={[temporary]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()} />
+      </BrainClientContext.Provider>,
+    );
+    expect(screen.getByText(/Temporary: expires .* \(from “until Friday”\)/)).toBeInTheDocument();
+    const expires = screen.getByLabelText("Expires") as HTMLInputElement;
+    expect(expires.value).toBe("2026-10-30");
+    fireEvent.change(expires, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
+    await waitFor(() => expect(approveProposal).toHaveBeenCalled());
+    const clearedDates = (approveProposal.mock.calls[0] as unknown[])[6];
+    expect(clearedDates).not.toHaveProperty("expires_at");
+  });
+
+  it("sends the suggested expiry timestamp unchanged when its date is kept", async () => {
+    const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
+    const temporary: Proposal = {
+      ...proposal("p-expiry-unchanged", "s-expiry-unchanged", "Staging", "The staging DB is in use until Friday."),
+      suggested_expires_at: "2026-10-30T23:59:59.999999Z",
+      expiry_phrase: "until Friday",
+    };
+    render(
+      <BrainClientContext.Provider value={{ ...createDemoClient(), approveProposal } as BrainClient}>
+        <InboxView proposals={[temporary]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()} />
+      </BrainClientContext.Provider>,
+    );
+    expect(screen.getByLabelText("Expires")).toHaveValue("2026-10-30");
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
+    await waitFor(() => expect(approveProposal).toHaveBeenCalled());
+    const unchangedDates = (approveProposal.mock.calls[0] as unknown[])[6];
+    expect(unchangedDates).toHaveProperty(
+      "expires_at",
+      "2026-10-30T23:59:59.999999Z",
+    );
+  });
+
+  it("sends a reviewer-changed expiry", async () => {
+    const approveProposal = vi.fn(async () => ({}) as Awaited<ReturnType<BrainClient["approveProposal"]>>);
+    const temporary: Proposal = {
+      ...proposal("p-expiry-change", "s-expiry-change", "Staging", "The staging DB is in use until Friday."),
+      suggested_expires_at: "2026-10-30T23:59:59.999999Z",
+      expiry_phrase: "until Friday",
+    };
+    render(
+      <BrainClientContext.Provider value={{ ...createDemoClient(), approveProposal } as BrainClient}>
+        <InboxView proposals={[temporary]} onChanged={vi.fn(async () => {})} onNotice={vi.fn()} onError={vi.fn()} />
+      </BrainClientContext.Provider>,
+    );
+    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "2026-11-02" } });
+    fireEvent.click(screen.getByRole("button", { name: /Approve wording/ }));
+    await waitFor(() => expect(approveProposal).toHaveBeenCalled());
+    const changedDates = (approveProposal.mock.calls[0] as unknown[])[6];
+    expect(changedDates).toHaveProperty("expires_at", "2026-11-02T23:59:59.999999Z");
   });
 
   it("opens proposal details on mobile and returns to the queue", () => {

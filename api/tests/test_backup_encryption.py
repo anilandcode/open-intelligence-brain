@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from brain.access import grant_workspace
 from brain.database import SessionLocal
 from brain.main import app
-from brain.models import Knowledge, Workspace
+from brain.models import Knowledge, Proposal, Workspace, new_id
 from brain.services import (
     decrypt_backup_data,
     restore_preview,
@@ -79,6 +79,82 @@ def test_schema_v4_export_contains_temporal_and_conflict_fields(
     p = backup["proposals"][0]
     assert "conflict_with_id" in p
     assert "conflict_note" in p
+
+
+def test_proposal_expiry_fields_round_trip_through_export_and_restore(
+    client: TestClient, db: Session, test_workspace: Workspace
+):
+    owner_token = f"tok_owner_{test_workspace.id[:8]}"
+    grant_workspace(db, test_workspace, owner_token, role="owner")
+    db.commit()
+    headers = {"X-Brain-Token": owner_token, "X-Brain-Workspace": test_workspace.slug}
+    response = client.post(
+        "/api/v1/sources",
+        headers=headers,
+        json={
+            "title": "Staging database",
+            "kind": "note",
+            "sensitivity": "internal",
+            "content": "We are using the staging DB until Friday.",
+        },
+    )
+    assert response.status_code == 201, response.text
+    proposal = next(
+        row
+        for row in client.get("/api/v1/proposals", headers=headers).json()
+        if row["source_id"] == response.json()["id"]
+    )
+    backup = client.get("/api/v1/export", headers=headers).json()
+    exported = next(row for row in backup["proposals"] if row["id"] == proposal["id"])
+    assert exported["suggested_expires_at"]
+    assert exported["expiry_phrase"] == "until Friday"
+
+    target = Workspace(
+        id=f"ws_restore_{test_workspace.id[-8:]}",
+        slug=f"restore-{test_workspace.slug}",
+        name="Restore Target",
+    )
+    db.add(target)
+    db.commit()
+    backup["workspace"]["id"] = target.id
+    source_ids = {row["id"]: new_id("src") for row in backup["sources"]}
+    version_ids = {row["id"]: new_id("srcv") for row in backup["source_versions"]}
+    span_ids = {row["id"]: new_id("span") for row in backup["source_spans"]}
+    proposal_ids = {row["id"]: new_id("prop") for row in backup["proposals"]}
+    for source in backup["sources"]:
+        source["id"] = source_ids[source["id"]]
+        source["workspace_id"] = target.id
+    for version in backup["source_versions"]:
+        version["id"] = version_ids[version["id"]]
+        version["source_id"] = source_ids[version["source_id"]]
+    for span in backup["source_spans"]:
+        span["id"] = span_ids[span["id"]]
+        span["source_version_id"] = version_ids[span["source_version_id"]]
+    for row in backup["proposals"]:
+        row["id"] = proposal_ids[row["id"]]
+        row["source_id"] = source_ids[row["source_id"]]
+    for evidence in backup["proposal_evidence"]:
+        evidence["proposal_id"] = proposal_ids[evidence["proposal_id"]]
+        evidence["source_version_id"] = version_ids[evidence["source_version_id"]]
+        if evidence["source_span_id"]:
+            evidence["source_span_id"] = span_ids[evidence["source_span_id"]]
+    for event in backup["audit_events"]:
+        event["id"] = new_id("audit")
+    restore_workspace(db, backup, target.id)
+    db.commit()
+    restored = db.get(Proposal, proposal_ids[proposal["id"]])
+    assert restored is not None
+    restored_expiry = restored.suggested_expires_at
+    assert restored_expiry is not None
+    if restored_expiry.tzinfo is None:
+        restored_expiry = restored_expiry.replace(tzinfo=UTC)
+    exported_expiry = datetime.fromisoformat(
+        exported["suggested_expires_at"].replace("Z", "+00:00")
+    )
+    if exported_expiry.tzinfo is None:
+        exported_expiry = exported_expiry.replace(tzinfo=UTC)
+    assert restored_expiry == exported_expiry
+    assert restored.expiry_phrase == "until Friday"
 
 
 def test_schema_v3_backwards_compatibility_restore(db: Session):

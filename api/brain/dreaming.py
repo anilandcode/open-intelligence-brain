@@ -398,6 +398,9 @@ def _derive(
         role="member",
         actor_kind="system",
         scopes=frozenset(),
+        max_sensitivity=None,
+        credential_id=None,
+        legacy_read_access=False,
     )
     canon_terms = [(item.id, statement_terms(item.statement)) for item in canonical]
     proposal_terms = [(item.id, statement_terms(item.statement)) for item in pending]

@@ -146,6 +146,7 @@ class WorkspaceAccess:
     scopes: frozenset[str] | None = None
     max_sensitivity: str | None = None
     credential_id: str | None = None
+    legacy_read_access: bool = False
 
     @property
     def workspace_id(self) -> str:
@@ -187,6 +188,27 @@ def require_scope(access: WorkspaceAccess, needed: str) -> None:
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"This credential lacks scope {needed}",
+    )
+
+
+def require_any_scope(access: WorkspaceAccess, *needed: str) -> None:
+    """Refuse a scoped credential without any listed read operation.
+
+    Unrestricted credentials, admin-scoped credentials, and existing keys
+    explicitly marked for legacy broad read access retain their prior reads.
+    """
+    if not needed:
+        raise ValueError("At least one scope is required")
+    if (
+        access.scopes is None
+        or access.legacy_read_access
+        or "admin" in access.scopes
+        or any(scope in access.scopes for scope in needed)
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"This credential lacks scope {' or '.join(needed)}",
     )
 
 
@@ -331,6 +353,7 @@ def resolve_workspace(
             scopes=scopes,
             max_sensitivity=hashed.max_sensitivity,
             credential_id=hashed.id,
+            legacy_read_access=hashed.legacy_read_access,
         )
 
     grants = list(db.scalars(select(WorkspaceGrant).where(WorkspaceGrant.principal == token)).all())

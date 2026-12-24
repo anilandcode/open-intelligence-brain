@@ -13,7 +13,9 @@ from brain.migrate import ensure_dream_runs_table
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
     DreamRun,
+    Entity,
     Knowledge,
+    KnowledgeEntity,
     Proposal,
     ProposalEvidence,
     SourceSpan,
@@ -77,8 +79,10 @@ class FakeModel:
 
     def __init__(self, reply):
         self.reply = reply
+        self.calls = []
 
     def complete_json(self, system, user):
+        self.calls.append(user)
         return self.reply
 
 
@@ -236,6 +240,61 @@ def test_dream_refreshes_new_relation_after_later_approval_and_skips_derives_wit
             assert refreshed.relation == "extends"
             assert refreshed.target_knowledge_id == approved["id"]
             assert db.scalar(select(func.count(Knowledge.id))) == before
+    finally:
+        llm.reset_chat_model()
+
+
+def test_dream_excludes_expired_canonical_items_from_all_inputs(client, headers):
+    first, second = _create_canonical_facts(client, headers)
+    _, pending = _capture(
+        client,
+        headers,
+        "Pending update",
+        "A separate source with a pending update for review.",
+    )
+    reply = {
+        "statement": "Field devices can synchronize after reconnecting to a network.",
+        "premise_ids": [first["id"], second["id"]],
+        "rationale": "The two approved facts support this conclusion.",
+    }
+    model = FakeModel(reply)
+    llm.set_chat_model(model)
+    try:
+        with SessionLocal() as db:
+            expired_at = datetime.now(UTC) - timedelta(days=1)
+            entity = Entity(
+                id="ent_expired_dream_group",
+                workspace_id=DEFAULT_WORKSPACE_ID,
+                kind="project",
+                name="Expired dreaming group",
+                key="expired dreaming group",
+                aliases="[]",
+            )
+            db.add(entity)
+            db.flush()
+            for item_id in (first["id"], second["id"]):
+                item = db.get(Knowledge, item_id)
+                item.expires_at = expired_at
+                db.add(KnowledgeEntity(knowledge_id=item_id, entity_id=entity.id))
+            pending_row = db.get(Proposal, pending["id"])
+            pending_row.statement = first["statement"]
+            db.commit()
+
+        with SessionLocal() as db:
+            stats = dream(db, DEFAULT_WORKSPACE_ID)
+            db.commit()
+            pending_row = db.get(Proposal, pending["id"])
+
+            assert stats["duplicates_flagged"] == 0
+            assert stats["relations_refreshed"] == 0
+            assert stats["derived_created"] == 0
+            assert pending_row.status == "proposed"
+            assert pending_row.relation == "new"
+            assert pending_row.target_knowledge_id is None
+            assert model.calls == []
+            assert (
+                db.scalar(select(func.count(Proposal.id)).where(Proposal.inferred.is_(True))) == 0
+            )
     finally:
         llm.reset_chat_model()
 

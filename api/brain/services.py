@@ -55,10 +55,12 @@ from .extraction import (
     sentence_spans,
     statement_key,
     statement_terms,
+    suggest_expiry,
     summarize,
 )
 from .llm import get_chat_model
 from .models import (
+    ApiCredential,
     AuditEvent,
     Entity,
     EvalQuestion,
@@ -525,6 +527,9 @@ def add_source_version(
         conflict_id, conflict_note = check_proposal_conflict(
             db, source.workspace_id, candidate.statement, candidate.kind, read_scope
         )
+        suggested_expires_at, expiry_phrase = suggest_expiry(
+            candidate.statement, source.created_at or version.created_at
+        )
         proposal = Proposal(
             id=new_id("prop"),
             workspace_id=source.workspace_id,
@@ -546,6 +551,8 @@ def add_source_version(
                 else list(candidate.entities)
             ),
             time_sensitive=candidate.time_sensitive,
+            suggested_expires_at=suggested_expires_at,
+            expiry_phrase=expiry_phrase,
         )
         db.add(proposal)
         db.flush()
@@ -1248,6 +1255,7 @@ def get_or_create_workspace_policy(db: Session, workspace_id: str) -> WorkspaceP
         policy = WorkspacePolicy(
             id=new_id("wspol"),
             workspace_id=workspace_id,
+            capture_approval_mode="always_review",
             auto_approve_enabled=False,
             auto_approve_types="note,lesson,evidence,fact",
             auto_approve_max_sensitivity="internal",
@@ -1264,8 +1272,13 @@ def update_workspace_policy(
     db: Session, workspace_id: str, payload: WorkspacePolicyUpdate
 ) -> WorkspacePolicy:
     policy = get_or_create_workspace_policy(db, workspace_id)
-    if payload.auto_approve_enabled is not None:
-        policy.auto_approve_enabled = payload.auto_approve_enabled
+    if payload.capture_approval_mode is not None:
+        policy.capture_approval_mode = payload.capture_approval_mode
+    elif payload.auto_approve_enabled is not None:
+        policy.capture_approval_mode = (
+            "auto_approve_all" if payload.auto_approve_enabled else "always_review"
+        )
+    policy.auto_approve_enabled = policy.capture_approval_mode != "always_review"
     if payload.auto_approve_types is not None:
         policy.auto_approve_types = payload.auto_approve_types
     if payload.auto_approve_max_sensitivity is not None:
@@ -1295,18 +1308,33 @@ def evaluate_auto_approval(
         return False
 
     policy = db.scalar(select(WorkspacePolicy).where(WorkspacePolicy.workspace_id == workspace_id))
-    if policy is None or not policy.auto_approve_enabled:
+    if policy is None:
+        return False
+    mode = policy.capture_approval_mode or (
+        "auto_approve_all" if policy.auto_approve_enabled else "always_review"
+    )
+    if mode == "always_review":
+        return False
+    if mode == "by_sensitivity":
+        if source.sensitivity not in {"public", "internal"}:
+            return False
+    elif mode == "trusted_keys":
+        if actor is None or actor.actor_kind != "token" or actor.credential_id is None:
+            return False
+        credential = db.get(ApiCredential, actor.credential_id)
+        if credential is None or credential.workspace_id != workspace_id or not credential.trusted:
+            return False
+    elif mode == "auto_approve_all":
+        src_rank = SENSITIVITY_RANK.get(source.sensitivity, 2)
+        max_rank = SENSITIVITY_RANK.get(policy.auto_approve_max_sensitivity, 1)
+        if src_rank > max_rank:
+            return False
+    else:
         return False
 
     # Check allowed types
     allowed_types = {t.strip().lower() for t in policy.auto_approve_types.split(",") if t.strip()}
     if proposal.type.lower() not in allowed_types:
-        return False
-
-    # Check sensitivity ladder
-    src_rank = SENSITIVITY_RANK.get(source.sensitivity, 2)
-    max_rank = SENSITIVITY_RANK.get(policy.auto_approve_max_sensitivity, 1)
-    if src_rank > max_rank:
         return False
 
     # Check conflicts
@@ -1325,6 +1353,11 @@ def evaluate_auto_approval(
             statement=None,
             rationale=None,
             actor=actor,
+            timeframe=(
+                {"expires_at": proposal.suggested_expires_at}
+                if proposal.suggested_expires_at is not None
+                else None
+            ),
             as_new=False,
             confirmed=False,
         )
@@ -1334,7 +1367,17 @@ def evaluate_auto_approval(
             "proposal.auto_approved",
             "proposal",
             proposal.id,
-            f"Auto-approved via deterministic policy {policy.id} (type={proposal.type}, sensitivity={source.sensitivity})",
+            (
+                f"Auto-approved via deterministic policy {policy.id} "
+                f"(capture_approval_mode={mode}, type={proposal.type}, "
+                f"sensitivity={source.sensitivity})"
+                + (
+                    f"; expires_at={proposal.suggested_expires_at.isoformat()} "
+                    f"from “{proposal.expiry_phrase}”"
+                    if proposal.suggested_expires_at is not None
+                    else ""
+                )
+            ),
             actor=actor,
         )
         db.commit()
@@ -1738,6 +1781,12 @@ def search_knowledge(
         ["canonical", "superseded"] if (as_of is not None or include_superseded) else ["canonical"]
     )
     filters = _knowledge_filters(knowledge_type, tag, entity_id)
+    filters.append(
+        or_(
+            Knowledge.expires_at.is_(None),
+            Knowledge.expires_at > datetime.now(UTC),
+        )
+    )
     base = scope.apply(
         select(Knowledge).where(Knowledge.status.in_(valid_statuses), *filters),
         Knowledge,
@@ -2119,15 +2168,14 @@ def grounded_candidates(
 ) -> tuple[list[Knowledge], list[Knowledge]]:
     """Return the search pool and all ranked answers before any display limits."""
     candidates = search_knowledge(db, scope, question, limit=12)
+    candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
     scores = {item.id: coverage(weights, item) for item in candidates}
-    # Expired knowledge can still appear as a labelled near match in Ask.
     answering = [
         item
         for item in candidates
-        if not is_expired(item)
-        and (item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9)
+        if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
@@ -2512,6 +2560,10 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 "confidence": row.confidence,
                 "entities": row.entities or "[]",
                 "time_sensitive": bool(row.time_sensitive),
+                "suggested_expires_at": (
+                    timestamp(row.suggested_expires_at) if row.suggested_expires_at else None
+                ),
+                "expiry_phrase": row.expiry_phrase or "",
                 "created_at": timestamp(row.created_at),
             }
             for row in proposals
@@ -2826,13 +2878,16 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
         db.add(SourceSpan(**row))
     db.flush()
     for row in backup["proposals"]:
+        proposal_data = {
+            key: value for key, value in row.items() if key not in ("created_at", "workspace_id")
+        }
+        if proposal_data.get("suggested_expires_at"):
+            proposal_data["suggested_expires_at"] = _parse_timestamp(
+                proposal_data["suggested_expires_at"]
+            )
         db.add(
             Proposal(
-                **{
-                    key: value
-                    for key, value in row.items()
-                    if key not in ("created_at", "workspace_id")
-                },
+                **proposal_data,
                 workspace_id=workspace_id,
                 created_at=_parse_timestamp(row["created_at"]),
             )

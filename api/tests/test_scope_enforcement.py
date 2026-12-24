@@ -43,6 +43,24 @@ def scoped_admin(client, headers):
     }
 
 
+def test_brain_ask_only_key_cannot_list_sources_or_knowledge(client, headers):
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={"role": "member", "scopes": ["brain:ask"]},
+    )
+    assert created.status_code == 201, created.text
+    key_headers = {"X-Brain-Token": created.json()["principal"]}
+
+    responses = [
+        client.get("/api/v1/sources", headers=key_headers),
+        client.get("/api/v1/knowledge", headers=key_headers),
+    ]
+    assert [response.status_code for response in responses] == [403, 403], [
+        response.status_code for response in responses
+    ]
+
+
 _RESTRICTED_REQUESTS = [
     pytest.param(
         "POST",

@@ -67,10 +67,18 @@ const moreNav: NavItem[] = [
 ];
 
 /** Preview pages are mock-ups: the demo shows them, the live console leaves them out. */
-function visibleNav(showPreviews: boolean) {
+function visibleNav(showPreviews: boolean, canManageSettings = false) {
   return {
     primary: primaryNav.filter((item) => showPreviews || !item.future),
-    more: moreNav.filter((item) => showPreviews || !item.future),
+    more: moreNav
+      .filter((item) =>
+        item.id === "settings"
+          ? showPreviews || canManageSettings
+          : showPreviews || !item.future,
+      )
+      .map((item) =>
+        item.id === "settings" && canManageSettings ? { ...item, future: false } : item,
+      ),
   };
 }
 
@@ -156,8 +164,9 @@ type PaletteItem = {
   run: () => void;
 };
 
-function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose, focusFallbackRef }: {
+function CommandPalette({ knowledge, sources, showPreviews, canManageSettings, onNavigate, onClose, focusFallbackRef }: {
   showPreviews: boolean;
+  canManageSettings: boolean;
   knowledge: Knowledge[]; sources: Source[]; onNavigate: (view: View, record?: string) => void; onClose: () => void; focusFallbackRef: RefObject<HTMLButtonElement | null>;
 }) {
   const [query, setQuery] = useState("");
@@ -183,7 +192,7 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
   const items = useMemo<PaletteItem[]>(() => {
     const needle = query.toLowerCase().trim();
     const hit = (value: string) => !needle || value.toLowerCase().includes(needle);
-    const navGroups = visibleNav(showPreviews);
+    const navGroups = visibleNav(showPreviews, canManageSettings);
     const navRows = [
       ...navGroups.primary.map((item) => ({ item, group: "Primary" })),
       ...navGroups.more.map((item) => ({ item, group: "More" })),
@@ -223,7 +232,7 @@ function CommandPalette({ knowledge, sources, showPreviews, onNavigate, onClose,
       }));
     const filteredNav = nav.filter((item) => hit(item.label));
     return [...filteredNav, ...canon, ...library];
-  }, [query, knowledge, sources, onNavigate, showPreviews]);
+  }, [query, knowledge, sources, onNavigate, showPreviews, canManageSettings]);
 
   useEffect(() => {
     dialogRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -547,6 +556,7 @@ export default function App() {
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [canRunDreaming, setCanRunDreaming] = useState(false);
+  const [canManageSettings, setCanManageSettings] = useState(false);
   const [interviews, setInterviews] = useState<InterviewSession[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [mcpConnections, setMcpConnections] = useState<McpConnection[] | null>([]);
@@ -624,6 +634,7 @@ export default function App() {
   function recordRequestError(requestError: unknown) {
     if (requestError instanceof Unauthorized) {
       setCurrentUser(null);
+      setCanManageSettings(false);
       clearToken();
       setTokenRefused(true);
       setTokenRequired(true);
@@ -645,6 +656,7 @@ export default function App() {
       return;
     }
     setCurrentUser(null);
+    setCanManageSettings(false);
     setNeedsMembership(false);
     setTokenRefused(false);
     setTokenRequired(true);
@@ -653,6 +665,7 @@ export default function App() {
 
   function unlock() {
     setCurrentUser(null);
+    setCanManageSettings(false);
     setTokenRefused(false);
     setLoading(true);
     setTokenRequired(false);
@@ -731,11 +744,14 @@ export default function App() {
         .then((me) => {
           if (!active) return;
           setCurrentUser(me.user);
-          setCanRunDreaming(me.memberships.some(
-            (membership) =>
-              membership.workspace_id === "ws_default" &&
-              (membership.role === "owner" || membership.role === "admin"),
-          ));
+          const canManageWorkspace = me.memberships.some((membership) => {
+            if (!membership || typeof membership !== "object") return false;
+            const details = membership as { workspace_id?: unknown; role?: unknown };
+            return details.workspace_id === "ws_default" &&
+              (details.role === "owner" || details.role === "admin");
+          });
+          setCanRunDreaming(canManageWorkspace);
+          setCanManageSettings(canManageWorkspace);
           if (me.memberships.length === 0) {
             setNeedsMembership(true);
             setLoading(false);
@@ -782,7 +798,7 @@ export default function App() {
   useWebMcp(client, workspaceOpen, { navigate, refresh });
 
   const current = titleMap[view];
-  const navigation = visibleNav(route.screen === "demo");
+  const navigation = visibleNav(route.screen === "demo", canManageSettings);
   const proposalCount = loadedClient === client ? proposals.length : 0;
   const accountStatus = route.screen === "demo"
     ? "Demo workspace"
@@ -945,6 +961,7 @@ export default function App() {
           knowledge={loadedClient === client ? knowledge : []}
           sources={loadedClient === client ? sources : []}
           showPreviews={route.screen === "demo"}
+          canManageSettings={canManageSettings}
           onNavigate={navigate}
           focusFallbackRef={searchButtonRef}
           onClose={() => setPaletteOpen(false)}

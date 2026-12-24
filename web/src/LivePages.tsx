@@ -11,7 +11,7 @@ import { MotionToggle } from "./motion/MotionToggle";
 import { prefersReducedMotion } from "./motion/preference";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
-import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
+import { addDays, calendarDate, dateInput, expiryFromDateInput, fromDateInput, shortDate } from "./dates";
 import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
@@ -696,6 +696,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
   const [entityText, setEntityText] = useState(formatEntityText(proposal.entities));
   const [reviewBy, setReviewBy] = useState(proposal.time_sensitive ? dateInput(addDays(90)) : "");
   const [asOf, setAsOf] = useState("");
+  const [expiresAt, setExpiresAt] = useState(proposal.suggested_expires_at?.slice(0, 10) || "");
   const detailsId = `details-${proposal.id}`;
   const [outcome, setOutcome] = useState<"approved" | "rejected">();
 
@@ -711,7 +712,11 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
     try {
       const edited = tagText.split(",").map((tag) => tag.trim()).filter(Boolean);
       const parsedEntities = parseEntityText(entityText);
-      const dates = { review_by: fromDateInput(reviewBy), ...(asOf ? { as_of: fromDateInput(asOf) } : {}) };
+      const dates = {
+        review_by: fromDateInput(reviewBy),
+        ...(asOf ? { as_of: fromDateInput(asOf) } : {}),
+        ...(expiresAt ? { expires_at: expiryFromDateInput(expiresAt, proposal.suggested_expires_at) } : {}),
+      };
       if (supersedeConflict && proposal.conflict_with_id) {
         await client.approveProposal(proposal.id, statement, rationale, {
           tags: edited,
@@ -835,7 +840,12 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
               placeholder="pricing, onboarding"
             />
           </div>
-          <details className="ob-date-details" open={proposal.time_sensitive || undefined} id={detailsId}>
+          {proposal.suggested_expires_at && proposal.expiry_phrase && (
+            <p className="ob-field-description">
+              Temporary: expires {new Date(proposal.suggested_expires_at).toLocaleDateString(undefined, { timeZone: "UTC" })} (from “{proposal.expiry_phrase}”)
+            </p>
+          )}
+          <details className="ob-date-details" open={proposal.time_sensitive || Boolean(proposal.suggested_expires_at) || undefined} id={detailsId}>
             <summary>Dates, people and projects</summary>
             <div className="ob-date-details__fields">
               <div className="ob-review-field">
@@ -847,6 +857,11 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
                 <label className="ob-field-label" htmlFor={`review-by-${proposal.id}`}>Review by</label>
                 <small className="ob-field-description" id={`review-by-help-${proposal.id}`}>{proposal.time_sensitive ? "Suggested: this looks like something that changes." : "Optional. When someone should check it again."}</small>
                 <input id={`review-by-${proposal.id}`} className="ob-field-control" aria-describedby={`review-by-help-${proposal.id}`} type="date" value={reviewBy} onChange={(event) => setReviewBy(event.target.value)}/>
+              </div>
+              <div className="ob-review-field">
+                <label className="ob-field-label" htmlFor={`expires-at-${proposal.id}`}>Expires</label>
+                <small className="ob-field-description" id={`expires-at-help-${proposal.id}`}>Optional. Clear the date to keep the approved item permanent.</small>
+                <input id={`expires-at-${proposal.id}`} className="ob-field-control" aria-describedby={`expires-at-help-${proposal.id}`} type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)}/>
               </div>
               <div className="ob-review-field">
                 <label className="ob-field-label" htmlFor={`entities-${proposal.id}`}>People, companies and projects</label>
@@ -4600,6 +4615,7 @@ export function AgentAccessView({
   const client = useBrainClient();
   const [workspaceSlug, setWorkspaceSlug] = useState("");
   const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [canManageTrust, setCanManageTrust] = useState(false);
   const [activity, setActivity] = useState<AgentActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -4607,6 +4623,7 @@ export function AgentAccessView({
   const [ceiling, setCeiling] = useState<"public" | "internal" | "private" | "role">("public");
   const [canAddNotes, setCanAddNotes] = useState(false);
   const [canStageTools, setCanStageTools] = useState(false);
+  const [canRestrictLegacyReadAccess, setCanRestrictLegacyReadAccess] = useState(false);
   const [expiry, setExpiry] = useState("2160");
   const [actorInput, setActorInput] = useState("");
   const [actorFilter, setActorFilter] = useState("");
@@ -4631,15 +4648,25 @@ export function AgentAccessView({
           );
         }
         const slug = workspaces[0].slug;
+        const workspaceId = workspaces[0].id;
         setWorkspaceSlug(slug);
         return Promise.all([
+          client.me().catch(() => null),
           client.agentTokens(slug),
           client.agentActivity(filter || undefined, 100),
           client.plugins(),
           client.toolGrants(),
-        ] as const);
+        ] as const).then((results) => ({ workspaceId, results }));
       })
-      .then(async ([listedTokens, events, pluginRows, grants]) => {
+      .then(async ({ workspaceId, results: [identity, listedTokens, events, pluginRows, grants] }) => {
+        const canManageWorkspace = Boolean(identity?.user && identity.memberships.some(membership => {
+          if (typeof membership !== "object" || membership === null) return false;
+          const row = membership as { workspace_id?: unknown; role?: unknown };
+          return row.workspace_id === workspaceId &&
+            (row.role === "owner" || row.role === "admin");
+        }));
+        setCanManageTrust(canManageWorkspace);
+        setCanRestrictLegacyReadAccess(canManageWorkspace);
         const connectionGroups = await Promise.all(
           pluginRows.filter(plugin => plugin.enabled).map(async plugin => {
             try {
@@ -4758,6 +4785,37 @@ export function AgentAccessView({
     }
   }
 
+  async function restrictLegacyReadAccess(token: AgentToken) {
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.restrictAgentTokenReadAccess(token.id, workspaceSlug);
+      onNotice(`${token.name || token.principal_preview} is restricted to its scopes.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Legacy read access could not be restricted.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateTrust(token: AgentToken, trusted: boolean) {
+    if (!workspaceSlug) return;
+    setBusy(true);
+    try {
+      await client.setAgentTrusted(token.id, trusted, workspaceSlug);
+      onNotice(`${token.name || token.principal_preview} is ${trusted ? "trusted" : "untrusted"} for capture approval.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Key trust could not be updated.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyText(value: string, label: string) {
     setCopyState("");
     try {
@@ -4808,6 +4866,37 @@ export function AgentAccessView({
                     <span><strong>Last used</strong> {token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Never"}</span>
                     <span><strong>Expires</strong> {token.expires_at ? new Date(token.expires_at).toLocaleDateString() : "Never"}</span>
                   </div>
+                  {canRestrictLegacyReadAccess && token.kind === "api_key" && token.legacy_read_access && (
+                    <div className="agent-key-legacy-read">
+                      <Badge tone="warning" size="sm">Broad read (legacy)</Badge>
+                      <p className="connection-meta">
+                        This existing key keeps broad REST read access until you restrict it.
+                      </p>
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void restrictLegacyReadAccess(token)}
+                      >
+                        Restrict to its scopes
+                      </button>
+                    </div>
+                  )}
+                  {canManageTrust && state === "active" && token.kind === "api_key" && (
+                    <label className="toggle-row agent-trust-toggle">
+                      <span>
+                        <strong>Trusted</strong>
+                        <small>Eligible captures from this key may auto-approve in Trusted keys mode.</small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label={`Trusted ${token.name || token.principal_preview}`}
+                        checked={token.trusted}
+                        disabled={busy}
+                        onChange={event => void updateTrust(token, event.target.checked)}
+                      />
+                    </label>
+                  )}
                   {state === "active" && token.kind === "api_key" && (() => {
                     const selectedId =
                       selectedToolConnections[token.id] && toolConnections.some(item => item.connection.id === selectedToolConnections[token.id])

@@ -27,8 +27,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import UTC, datetime
 
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import bindparam, or_, select, text
 from sqlalchemy.orm import Session
 
 from .models import Knowledge
@@ -412,6 +413,7 @@ def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[st
         SELECT id
         FROM knowledge
         WHERE status = 'canonical'
+          AND (expires_at IS NULL OR expires_at > :now)
           AND {PG_TSV_EXPR} @@ to_tsquery('english', :tsq)
           {scope_sql}
         ORDER BY ts_rank_cd({PG_TSV_EXPR}, to_tsquery('english', :tsq)) DESC
@@ -422,7 +424,7 @@ def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[st
     try:
         rows = db.execute(
             statement,
-            {"tsq": tsquery, "limit": limit, **scope_params},
+            {"tsq": tsquery, "limit": limit, "now": datetime.now(UTC), **scope_params},
         ).fetchall()
         return [row[0] for row in rows]
     except Exception as exc:
@@ -463,13 +465,20 @@ def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list
     fts_query = " OR ".join(f'"{term}"' for term in terms)
     if scope is None:
         statement = text(f"""
-            SELECT knowledge_id, rank
+            SELECT {FTS_TABLE}.knowledge_id, {FTS_TABLE}.rank
             FROM {FTS_TABLE}
+            LEFT JOIN knowledge AS k ON k.id = {FTS_TABLE}.knowledge_id
             WHERE {FTS_TABLE} MATCH :query
+              AND (k.id IS NULL OR k.status = 'canonical')
+              AND (k.id IS NULL OR k.expires_at IS NULL OR k.expires_at > :now)
             ORDER BY rank
             LIMIT :limit
         """)
-        params: dict = {"query": fts_query, "limit": limit}
+        params: dict = {
+            "query": fts_query,
+            "limit": limit,
+            "now": datetime.now(UTC).replace(tzinfo=None),
+        }
     else:
         scope_sql, scope_params = _scope_clause(scope, "k")
         statement = text(f"""
@@ -478,11 +487,17 @@ def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list
             JOIN knowledge AS k ON k.id = {FTS_TABLE}.knowledge_id
             WHERE {FTS_TABLE} MATCH :query
               AND k.status = 'canonical'
+              AND (k.expires_at IS NULL OR k.expires_at > :now)
               {scope_sql}
             ORDER BY {FTS_TABLE}.rank
             LIMIT :limit
         """).bindparams(bindparam("scope_sens", expanding=True))
-        params = {"query": fts_query, "limit": limit, **scope_params}
+        params = {
+            "query": fts_query,
+            "limit": limit,
+            "now": datetime.now(UTC).replace(tzinfo=None),
+            **scope_params,
+        }
     try:
         rows = db.execute(statement, params).fetchall()
         # Drop NULL ids. A truthy `[None]` once told search_knowledge that the
@@ -529,7 +544,13 @@ def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -
         rows = list(
             db.scalars(
                 scope.apply(
-                    select(Knowledge).where(Knowledge.status == "canonical"),
+                    select(Knowledge).where(
+                        Knowledge.status == "canonical",
+                        or_(
+                            Knowledge.expires_at.is_(None),
+                            Knowledge.expires_at > datetime.now(UTC),
+                        ),
+                    ),
                     Knowledge,
                 )
             ).all()

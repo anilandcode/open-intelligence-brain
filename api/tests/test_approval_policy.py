@@ -114,6 +114,49 @@ def test_auto_approval_enabled_approves_clean_proposal(db: Session, test_workspa
         )
     ).all()
     assert len(events) >= 1
+    assert any("capture_approval_mode=auto_approve_all" in event.detail for event in events)
+
+
+def test_auto_approval_applies_suggested_expiry_and_audits_phrase(
+    db: Session, test_workspace: Workspace
+):
+    update_workspace_policy(
+        db,
+        test_workspace.id,
+        WorkspacePolicyUpdate(
+            auto_approve_enabled=True,
+            auto_approve_types="fact",
+            auto_approve_max_sensitivity="internal",
+            require_clean_critic=False,
+            require_zero_conflicts=False,
+        ),
+    )
+    source = create_source_with_proposals(
+        db,
+        SourceCreate(
+            title="Staging database",
+            kind="note",
+            sensitivity="internal",
+            content="We are using the staging DB until Friday.",
+        ),
+        test_workspace.id,
+    )
+    proposal = db.scalar(select(Proposal).where(Proposal.source_id == source.id))
+    assert proposal is not None and proposal.status == "approved"
+    assert proposal.suggested_expires_at is not None
+    knowledge = db.scalar(select(Knowledge).where(Knowledge.proposal_id == proposal.id))
+    assert knowledge is not None
+    assert knowledge.expires_at == proposal.suggested_expires_at
+    event = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.workspace_id == test_workspace.id,
+            AuditEvent.action == "proposal.auto_approved",
+            AuditEvent.resource_id == proposal.id,
+        )
+    )
+    assert event is not None
+    assert "until Friday" in event.detail
+    assert "expires_at=" in event.detail
 
 
 def test_conflict_gate_prevents_auto_approval(db: Session, test_workspace: Workspace):
@@ -254,7 +297,6 @@ def test_workspace_policy_api_endpoints(client: TestClient, db: Session, test_wo
         f"/api/v1/workspaces/{test_workspace.slug}/policy",
         headers={"X-Brain-Token": admin_token, "X-Brain-Workspace": test_workspace.slug},
         json={
-            "auto_approve_enabled": True,
             "auto_approve_types": "belief,lesson",
             "auto_approve_max_sensitivity": "internal",
             "require_clean_critic": True,
@@ -263,5 +305,6 @@ def test_workspace_policy_api_endpoints(client: TestClient, db: Session, test_wo
     )
     assert resp_put.status_code == 200, resp_put.text
     updated = resp_put.json()
-    assert updated["auto_approve_enabled"] is True
+    assert updated["auto_approve_enabled"] is False
+    assert updated["capture_approval_mode"] == "always_review"
     assert updated["auto_approve_types"] == "belief,lesson"

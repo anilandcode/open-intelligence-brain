@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+- Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.
+- REST read routes now enforce their operation scopes; existing scoped API keys are flagged for legacy broad reads rather than tightened automatically, and owners/admins can restrict them.
+- Suggest expiry dates for temporary facts; confirmed expiries leave current reads while preserving history.
 - Add a debounced workspace dreaming pass for duplicate annotations, relation refresh, and optional inferred proposals; canonical knowledge still requires review.
-
 ## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.

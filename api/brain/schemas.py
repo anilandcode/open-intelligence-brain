@@ -209,6 +209,8 @@ class ProposalRead(BaseModel):
     entities: list[EntityChip] = Field(default_factory=list)
     # Likely to change; approval suggests a review-by date.
     time_sensitive: bool = False
+    suggested_expires_at: datetime | None = None
+    expiry_phrase: str = ""
     created_at: datetime
 
     @field_validator("relation", mode="before")
@@ -577,6 +579,7 @@ class OverviewRead(BaseModel):
     pending_reviews: int
     recent_activity: list[dict]
     engine: EngineRead
+    legacy_read_access_count: int | None = None
 
 
 class WorkspaceCreate(BaseModel):
@@ -641,7 +644,17 @@ class TokenListRead(BaseModel):
     created_at: datetime
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
+    legacy_read_access: bool = False
     kind: str = "api_key"  # api_key | legacy_grant
+    trusted: bool = False
+
+
+class TokenTrustUpdate(BaseModel):
+    trusted: bool
+
+
+class LegacyReadAccessUpdate(BaseModel):
+    legacy_read_access: Literal[False]
 
 
 class McpConnectionRead(BaseModel):
@@ -821,6 +834,9 @@ class WorkspacePolicyRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     workspace_id: str
+    capture_approval_mode: Literal[
+        "always_review", "by_sensitivity", "trusted_keys", "auto_approve_all"
+    ]
     auto_approve_enabled: bool
     auto_approve_types: str
     auto_approve_max_sensitivity: str
@@ -830,6 +846,9 @@ class WorkspacePolicyRead(BaseModel):
 
 
 class WorkspacePolicyUpdate(BaseModel):
+    capture_approval_mode: (
+        Literal["always_review", "by_sensitivity", "trusted_keys", "auto_approve_all"] | None
+    ) = None
     auto_approve_enabled: bool | None = None
     auto_approve_types: str | None = Field(default=None, max_length=200)
     auto_approve_max_sensitivity: str | None = Field(
