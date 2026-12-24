@@ -4514,6 +4514,7 @@ export function AgentAccessView({
   const client = useBrainClient();
   const [workspaceSlug, setWorkspaceSlug] = useState("");
   const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [canManageTrust, setCanManageTrust] = useState(false);
   const [activity, setActivity] = useState<AgentActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -4546,16 +4547,25 @@ export function AgentAccessView({
           );
         }
         const slug = workspaces[0].slug;
+        const workspaceId = workspaces[0].id;
         setWorkspaceSlug(slug);
         return Promise.all([
+          client.me().catch(() => null),
           client.agentTokens(slug),
           client.agentActivity(filter || undefined, 100),
           client.plugins(),
           client.toolGrants(),
-          client.me().catch(() => null),
-        ] as const).then(results => ({ results, workspaceId: workspaces[0].id }));
+        ] as const).then((results) => ({ workspaceId, results }));
       })
-      .then(async ({ results: [listedTokens, events, pluginRows, grants, identity], workspaceId }) => {
+      .then(async ({ workspaceId, results: [identity, listedTokens, events, pluginRows, grants] }) => {
+        const canManageWorkspace = Boolean(identity?.user && identity.memberships.some(membership => {
+          if (typeof membership !== "object" || membership === null) return false;
+          const row = membership as { workspace_id?: unknown; role?: unknown };
+          return row.workspace_id === workspaceId &&
+            (row.role === "owner" || row.role === "admin");
+        }));
+        setCanManageTrust(canManageWorkspace);
+        setCanRestrictLegacyReadAccess(canManageWorkspace);
         const connectionGroups = await Promise.all(
           pluginRows.filter(plugin => plugin.enabled).map(async plugin => {
             try {
@@ -4571,13 +4581,6 @@ export function AgentAccessView({
         setActivity(events);
         setToolConnections(connectionGroups.flat());
         setToolGrants(grants);
-        setCanRestrictLegacyReadAccess(
-          identity?.memberships.some(
-            membership =>
-              membership.workspace_id === workspaceId &&
-              (membership.role === "owner" || membership.role === "admin"),
-          ) ?? false,
-        );
       })
       .catch((requestError: unknown) => {
         onError(requestError instanceof Error ? requestError.message : "Agent access could not be loaded.");
@@ -4698,6 +4701,20 @@ export function AgentAccessView({
     }
   }
 
+  async function updateTrust(token: AgentToken, trusted: boolean) {
+    if (!workspaceSlug) return;
+    setBusy(true);
+    try {
+      await client.setAgentTrusted(token.id, trusted, workspaceSlug);
+      onNotice(`${token.name || token.principal_preview} is ${trusted ? "trusted" : "untrusted"} for capture approval.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Key trust could not be updated.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyText(value: string, label: string) {
     setCopyState("");
     try {
@@ -4763,6 +4780,21 @@ export function AgentAccessView({
                         Restrict to its scopes
                       </button>
                     </div>
+                  )}
+                  {canManageTrust && state === "active" && token.kind === "api_key" && (
+                    <label className="toggle-row agent-trust-toggle">
+                      <span>
+                        <strong>Trusted</strong>
+                        <small>Eligible captures from this key may auto-approve in Trusted keys mode.</small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label={`Trusted ${token.name || token.principal_preview}`}
+                        checked={token.trusted}
+                        disabled={busy}
+                        onChange={event => void updateTrust(token, event.target.checked)}
+                      />
+                    </label>
                   )}
                   {state === "active" && token.kind === "api_key" && (() => {
                     const selectedId =

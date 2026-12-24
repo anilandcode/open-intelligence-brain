@@ -568,6 +568,7 @@ export type AgentToken = {
   revoked_at: string | null;
   legacy_read_access: boolean;
   kind: "api_key" | "legacy_grant";
+  trusted: boolean;
 };
 
 export type Workspace = {
@@ -859,11 +860,12 @@ export type Graph = { documents: GraphDocument[]; edges: GraphEdge[]; entities?:
 
 export type WorkspacePolicy = {
   workspace_id?: string;
+  capture_approval_mode: "always_review" | "by_sensitivity" | "trusted_keys" | "auto_approve_all";
   auto_approve_enabled: boolean;
-  allowed_types: string[];
-  max_sensitivity: string;
-  require_critic_approval: boolean;
-  disallow_conflicts: boolean;
+  auto_approve_types: string;
+  auto_approve_max_sensitivity: string;
+  require_clean_critic: boolean;
+  require_zero_conflicts: boolean;
 };
 
 export type RestorePreview = {
@@ -984,6 +986,11 @@ export const api = {
   mcpConnections: () => request<McpConnection[]>("/api/v1/mcp/connections"),
   agentTokens: (workspaceSlug: string) =>
     request<AgentToken[]>(`/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens`),
+  setAgentTrusted: (credentialId: string, trusted: boolean, workspaceSlug: string) =>
+    request<AgentToken>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens/${encodeURIComponent(credentialId)}/trust`,
+      { method: "PATCH", body: JSON.stringify({ trusted }) },
+    ),
   createAgentToken: (
     payload: {
       name: string;

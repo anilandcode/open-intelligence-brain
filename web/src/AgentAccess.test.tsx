@@ -20,6 +20,7 @@ const legacyToken: AgentToken = {
   revoked_at: null,
   legacy_read_access: true,
   kind: "api_key",
+  trusted: false,
 };
 
 function renderAgentAccess(role: string) {

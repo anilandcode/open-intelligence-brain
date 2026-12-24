@@ -91,6 +91,7 @@ from .middleware import (
 from .migrate import (
     add_agent_access_columns,
     add_audit_actor_columns,
+    add_capture_approval_mode_schema,
     add_content_screening_columns,
     add_engine_link_columns,
     add_grant_scope_and_expiry,
@@ -218,6 +219,7 @@ from .schemas import (
     TokenCreate,
     TokenListRead,
     TokenRead,
+    TokenTrustUpdate,
     TransferPreview,
     TransferRequest,
     TriageRead,
@@ -325,6 +327,14 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added legacy read access column: %s", ", ".join(legacy_read_columns)
         )
+    policies = ensure_workspace_policies_table()
+    if policies:
+        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
+    approval_modes = add_capture_approval_mode_schema()
+    if approval_modes:
+        logging.getLogger(__name__).info(
+            "Added capture approval schema: %s", ", ".join(approval_modes)
+        )
     oauth_links = backfill_mcp_oauth_credential_links()
     if oauth_links:
         logging.getLogger(__name__).info(
@@ -391,10 +401,6 @@ async def lifespan(app: FastAPI):
     sync_columns = add_sync_job_columns()
     if sync_columns:
         logging.getLogger(__name__).info("Added sync job columns: %s", ", ".join(sync_columns))
-    # Ensure workspace auto-approval policies table exists
-    policies = ensure_workspace_policies_table()
-    if policies:
-        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
     # Records how each proposal relates to approved knowledge (new/update/contradiction).
     related = add_proposal_relation()
     if related:
@@ -1014,6 +1020,7 @@ def list_workspace_tokens(
                 revoked_at=cred.revoked_at,
                 legacy_read_access=cred.legacy_read_access,
                 kind="api_key",
+                trusted=cred.trusted,
             )
         )
     grants = db.scalars(
@@ -1036,6 +1043,62 @@ def list_workspace_tokens(
             )
         )
     return rows
+
+
+@app.patch(
+    "/api/v1/workspaces/{workspace_slug}/tokens/{token_id}/trust",
+    response_model=TokenListRead,
+)
+def update_workspace_token_trust(
+    workspace_slug: str,
+    token_id: str,
+    payload: TokenTrustUpdate,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Set whether an API key is trusted for workspace capture approval."""
+    require_scope(access, "admin")
+    if access.actor_kind != "user" or access.role not in {"owner", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a human owner or admin can change key trust",
+        )
+    workspace = db.scalar(select(Workspace).where(Workspace.slug == workspace_slug))
+    if workspace is None or workspace.id != access.workspace_id:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+    from .credentials import scopes_for_credential
+    from .models import ApiCredential
+
+    credential = db.get(ApiCredential, token_id)
+    if credential is None or credential.workspace_id != workspace.id:
+        raise HTTPException(status_code=404, detail="API credential not found")
+    credential.trusted = payload.trusted
+    audit_access(
+        db,
+        access,
+        "token.trust_updated",
+        f"Set API credential {token_id} trusted={payload.trusted}",
+    )
+    db.commit()
+    db.refresh(credential)
+    scopes = scopes_for_credential(db, credential)
+    return TokenListRead(
+        id=credential.id,
+        workspace_id=credential.workspace_id,
+        principal_preview=token_preview(credential.key_prefix),
+        role=credential.role,
+        name=credential.name,
+        max_sensitivity=credential.max_sensitivity,
+        scope=",".join(scopes) if scopes else None,
+        scopes=scopes,
+        expires_at=credential.expires_at,
+        created_at=credential.created_at,
+        last_used_at=credential.last_used_at,
+        revoked_at=credential.revoked_at,
+        kind="api_key",
+        trusted=credential.trusted,
+    )
 
 
 @app.delete("/api/v1/workspaces/{workspace_slug}/tokens/{token_id}", status_code=204)
@@ -1154,6 +1217,13 @@ def update_workspace_policy_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an owner or admin can update workspace policy",
         )
+    if (payload.capture_approval_mode is not None or payload.auto_approve_enabled is not None) and (
+        access.actor_kind != "user" or access.role not in {"owner", "admin"}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a human owner or admin can change capture approval mode",
+        )
     workspace = db.scalar(
         select(Workspace).where(
             or_(Workspace.slug == workspace_slug, Workspace.id == workspace_slug)
@@ -1166,7 +1236,8 @@ def update_workspace_policy_endpoint(
         db,
         access,
         "workspace.policy_updated",
-        f"Updated policy: auto_approve={updated.auto_approve_enabled}, types={updated.auto_approve_types}",
+        f"Updated policy: capture_approval_mode={updated.capture_approval_mode}, "
+        f"auto_approve={updated.auto_approve_enabled}, types={updated.auto_approve_types}",
     )
     db.commit()
     return updated
@@ -1349,11 +1420,11 @@ def quick_capture(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    """Capture a note, clipped page, shared link or voice note for review.
+    """Capture a note, clipped page, shared link or voice note as a source.
 
     The text is kept as given (a link is appended as "Source: <url>"), so the
-    capture is an ordinary source: its sentences become proposals and nothing
-    is approved automatically.
+    capture is an ordinary source. Eligible proposals may be auto-approved by
+    workspace policy.
     """
     require_scope(access, "sources:write")
     content, title = capture_content(payload)
