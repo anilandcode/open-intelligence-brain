@@ -118,6 +118,7 @@ export type Overview = {
   proposals: number;
   canonical: number;
   pending_reviews: number;
+  legacy_read_access_count?: number | null;
   recent_activity: Array<{ id: string; action: string; detail: string; created_at: string }>;
   engine: Engine;
 };
@@ -526,6 +527,13 @@ export type AuthUser = {
   picture_url?: string;
 };
 
+export type WorkspaceMembership = {
+  workspace_id: string;
+  workspace_slug: string;
+  workspace_name: string;
+  role: string;
+};
+
 export const KNOWN_SCOPES = [
   "brain:read",
   "brain:ask",
@@ -560,7 +568,9 @@ export type AgentToken = {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  legacy_read_access: boolean;
   kind: "api_key" | "legacy_grant";
+  trusted: boolean;
 };
 
 export type Workspace = {
@@ -852,11 +862,12 @@ export type Graph = { documents: GraphDocument[]; edges: GraphEdge[]; entities?:
 
 export type WorkspacePolicy = {
   workspace_id?: string;
+  capture_approval_mode: "always_review" | "by_sensitivity" | "trusted_keys" | "auto_approve_all";
   auto_approve_enabled: boolean;
-  allowed_types: string[];
-  max_sensitivity: string;
-  require_critic_approval: boolean;
-  disallow_conflicts: boolean;
+  auto_approve_types: string;
+  auto_approve_max_sensitivity: string;
+  require_clean_critic: boolean;
+  require_zero_conflicts: boolean;
 };
 
 export type RestorePreview = {
@@ -970,13 +981,18 @@ export const api = {
     }
     clearToken();
   },
-  me: () => request<{ user: AuthUser; memberships: unknown[] }>("/api/v1/auth/me"),
+  me: () => request<{ user: AuthUser; memberships: WorkspaceMembership[] }>("/api/v1/auth/me"),
   bootstrap: () =>
-    request<{ user: AuthUser; memberships: unknown[] }>("/api/v1/auth/bootstrap", { method: "POST" }),
+    request<{ user: AuthUser; memberships: WorkspaceMembership[] }>("/api/v1/auth/bootstrap", { method: "POST" }),
   workspaces: () => request<Workspace[]>("/api/v1/workspaces"),
   mcpConnections: () => request<McpConnection[]>("/api/v1/mcp/connections"),
   agentTokens: (workspaceSlug: string) =>
     request<AgentToken[]>(`/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens`),
+  setAgentTrusted: (credentialId: string, trusted: boolean, workspaceSlug: string) =>
+    request<AgentToken>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens/${encodeURIComponent(credentialId)}/trust`,
+      { method: "PATCH", body: JSON.stringify({ trusted }) },
+    ),
   createAgentToken: (
     payload: {
       name: string;
@@ -1005,6 +1021,14 @@ export const api = {
     request<void>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens/${encodeURIComponent(credentialId)}`,
       { method: "DELETE" },
+    ),
+  restrictAgentTokenReadAccess: (credentialId: string, workspaceSlug: string) =>
+    request<void>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/tokens/${encodeURIComponent(credentialId)}/read-access`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ legacy_read_access: false }),
+      },
     ),
   agentActivity: (actor?: string, limit = 100) =>
     request<AgentActivity[]>(

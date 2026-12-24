@@ -31,6 +31,7 @@ from .access import (
     ensure_default_workspace,
     grant_workspace,
     read_actor,
+    require_any_scope,
     require_in_workspace,
     require_scope,
     resolve_request_access,
@@ -90,12 +91,14 @@ from .middleware import (
 from .migrate import (
     add_agent_access_columns,
     add_audit_actor_columns,
+    add_capture_approval_mode_schema,
     add_content_screening_columns,
     add_engine_link_columns,
     add_grant_scope_and_expiry,
     add_knowledge_embedding,
     add_knowledge_summary_tags,
     add_knowledge_timeframe,
+    add_legacy_read_access_column,
     add_memory_relation_schema,
     add_nullable_evidence_span,
     add_proposal_expiry_fields,
@@ -115,6 +118,7 @@ from .migrate import (
     ensure_workspace_policies_table,
 )
 from .models import (
+    ApiCredential,
     AuditEvent,
     Entity,
     EvalQuestion,
@@ -186,6 +190,7 @@ from .schemas import (
     IntegrityRead,
     KnowledgeRead,
     KnowledgeRevisionRead,
+    LegacyReadAccessUpdate,
     LocalClaimRequest,
     McpConnectionRead,
     OverviewRead,
@@ -215,6 +220,7 @@ from .schemas import (
     TokenCreate,
     TokenListRead,
     TokenRead,
+    TokenTrustUpdate,
     TransferPreview,
     TransferRequest,
     TriageRead,
@@ -317,6 +323,19 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added agent access columns: %s", ", ".join(agent_access_columns)
         )
+    legacy_read_columns = add_legacy_read_access_column()
+    if legacy_read_columns:
+        logging.getLogger(__name__).info(
+            "Added legacy read access column: %s", ", ".join(legacy_read_columns)
+        )
+    policies = ensure_workspace_policies_table()
+    if policies:
+        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
+    approval_modes = add_capture_approval_mode_schema()
+    if approval_modes:
+        logging.getLogger(__name__).info(
+            "Added capture approval schema: %s", ", ".join(approval_modes)
+        )
     oauth_links = backfill_mcp_oauth_credential_links()
     if oauth_links:
         logging.getLogger(__name__).info(
@@ -383,10 +402,6 @@ async def lifespan(app: FastAPI):
     sync_columns = add_sync_job_columns()
     if sync_columns:
         logging.getLogger(__name__).info("Added sync job columns: %s", ", ".join(sync_columns))
-    # Ensure workspace auto-approval policies table exists
-    policies = ensure_workspace_policies_table()
-    if policies:
-        logging.getLogger(__name__).info("Ensured tables: %s", ", ".join(policies))
     # Records how each proposal relates to approved knowledge (new/update/contradiction).
     related = add_proposal_relation()
     if related:
@@ -421,6 +436,18 @@ async def lifespan(app: FastAPI):
     # depends on the dialect: FTS5 on SQLite, a tsvector GIN index on
     # PostgreSQL. `ensure_fts` picks; we only log which one answered.
     with SessionLocal() as db:
+        legacy_read_count = (
+            db.scalar(
+                select(func.count(ApiCredential.id)).where(
+                    ApiCredential.revoked_at.is_(None),
+                    ApiCredential.legacy_read_access.is_(True),
+                )
+            )
+            or 0
+        )
+        logging.getLogger(__name__).info(
+            "%d API keys keep legacy broad read access", legacy_read_count
+        )
         if ensure_fts(db):
             count = rebuild_fts(db)
             logging.getLogger(__name__).info(
@@ -997,7 +1024,9 @@ def list_workspace_tokens(
                 created_at=cred.created_at,
                 last_used_at=cred.last_used_at,
                 revoked_at=cred.revoked_at,
+                legacy_read_access=cred.legacy_read_access,
                 kind="api_key",
+                trusted=cred.trusted,
             )
         )
     grants = db.scalars(
@@ -1015,10 +1044,67 @@ def list_workspace_tokens(
                 scopes=[grant.scope] if grant.scope else [],
                 expires_at=grant.expires_at,
                 created_at=grant.created_at,
+                legacy_read_access=False,
                 kind="legacy_grant",
             )
         )
     return rows
+
+
+@app.patch(
+    "/api/v1/workspaces/{workspace_slug}/tokens/{token_id}/trust",
+    response_model=TokenListRead,
+)
+def update_workspace_token_trust(
+    workspace_slug: str,
+    token_id: str,
+    payload: TokenTrustUpdate,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Set whether an API key is trusted for workspace capture approval."""
+    require_scope(access, "admin")
+    if access.actor_kind != "user" or access.role not in {"owner", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a human owner or admin can change key trust",
+        )
+    workspace = db.scalar(select(Workspace).where(Workspace.slug == workspace_slug))
+    if workspace is None or workspace.id != access.workspace_id:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+    from .credentials import scopes_for_credential
+    from .models import ApiCredential
+
+    credential = db.get(ApiCredential, token_id)
+    if credential is None or credential.workspace_id != workspace.id:
+        raise HTTPException(status_code=404, detail="API credential not found")
+    credential.trusted = payload.trusted
+    audit_access(
+        db,
+        access,
+        "token.trust_updated",
+        f"Set API credential {token_id} trusted={payload.trusted}",
+    )
+    db.commit()
+    db.refresh(credential)
+    scopes = scopes_for_credential(db, credential)
+    return TokenListRead(
+        id=credential.id,
+        workspace_id=credential.workspace_id,
+        principal_preview=token_preview(credential.key_prefix),
+        role=credential.role,
+        name=credential.name,
+        max_sensitivity=credential.max_sensitivity,
+        scope=",".join(scopes) if scopes else None,
+        scopes=scopes,
+        expires_at=credential.expires_at,
+        created_at=credential.created_at,
+        last_used_at=credential.last_used_at,
+        revoked_at=credential.revoked_at,
+        kind="api_key",
+        trusted=credential.trusted,
+    )
 
 
 @app.delete("/api/v1/workspaces/{workspace_slug}/tokens/{token_id}", status_code=204)
@@ -1060,6 +1146,46 @@ def revoke_workspace_token(
     return None
 
 
+@app.patch(
+    "/api/v1/workspaces/{workspace_slug}/tokens/{token_id}/read-access",
+    status_code=204,
+)
+def restrict_legacy_read_access(
+    workspace_slug: str,
+    token_id: str,
+    payload: LegacyReadAccessUpdate,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    require_scope(access, "admin")
+    if access.actor_kind != "user" or not access.can_administer:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a human owner or admin can restrict legacy read access",
+        )
+    workspace = db.scalar(select(Workspace).where(Workspace.slug == workspace_slug))
+    if workspace is None or workspace.id != access.workspace_id:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    credential = db.scalar(
+        select(ApiCredential).where(
+            ApiCredential.id == token_id,
+            ApiCredential.workspace_id == workspace.id,
+        )
+    )
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Token not found")
+    if credential.legacy_read_access and payload.legacy_read_access is False:
+        credential.legacy_read_access = False
+        audit_access(
+            db,
+            access,
+            "token.legacy_read_restricted",
+            f"Restricted API credential {token_id} to its scopes",
+        )
+        db.commit()
+    return None
+
+
 @app.get("/api/v1/workspaces/{workspace_slug}/policy", response_model=WorkspacePolicyRead)
 def get_workspace_policy(
     workspace_slug: str,
@@ -1097,6 +1223,13 @@ def update_workspace_policy_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an owner or admin can update workspace policy",
         )
+    if (payload.capture_approval_mode is not None or payload.auto_approve_enabled is not None) and (
+        access.actor_kind != "user" or access.role not in {"owner", "admin"}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a human owner or admin can change capture approval mode",
+        )
     workspace = db.scalar(
         select(Workspace).where(
             or_(Workspace.slug == workspace_slug, Workspace.id == workspace_slug)
@@ -1109,7 +1242,8 @@ def update_workspace_policy_endpoint(
         db,
         access,
         "workspace.policy_updated",
-        f"Updated policy: auto_approve={updated.auto_approve_enabled}, types={updated.auto_approve_types}",
+        f"Updated policy: capture_approval_mode={updated.capture_approval_mode}, "
+        f"auto_approve={updated.auto_approve_enabled}, types={updated.auto_approve_types}",
     )
     db.commit()
     return updated
@@ -1162,13 +1296,31 @@ def list_mcp_connections(
 
 
 @app.get("/api/v1/overview", response_model=OverviewRead)
-def get_overview(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
-    return overview(db, scope)
+def get_overview(
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    require_any_scope(access, "brain:read")
+    result = overview(db, scope)
+    if access.can_administer:
+        result["legacy_read_access_count"] = (
+            db.scalar(
+                select(func.count(ApiCredential.id)).where(
+                    ApiCredential.workspace_id == scope.workspace_id,
+                    ApiCredential.revoked_at.is_(None),
+                    ApiCredential.legacy_read_access.is_(True),
+                )
+            )
+            or 0
+        )
+    return result
 
 
 @app.get("/api/v1/graph")
 def get_graph(
     include_superseded: bool = False,
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
@@ -1178,13 +1330,19 @@ def get_graph(
     render it (and later drop in their force engine). Scope-narrowed like every
     other read; never returns proposals or anything above the caller's ceiling.
     """
+    require_any_scope(access, "brain:read", "graph:read")
     from .graph import build_graph
 
     return build_graph(db, scope, include_superseded=include_superseded)
 
 
 @app.get("/api/v1/sources", response_model=list[SourceRead])
-def list_sources(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
+def list_sources(
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    require_any_scope(access, "sources:read")
     rows = db.execute(
         scope.apply(
             select(Source, func.count(Proposal.id)).outerjoin(
@@ -1268,11 +1426,11 @@ def quick_capture(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    """Capture a note, clipped page, shared link or voice note for review.
+    """Capture a note, clipped page, shared link or voice note as a source.
 
     The text is kept as given (a link is appended as "Source: <url>"), so the
-    capture is an ordinary source: its sentences become proposals and nothing
-    is approved automatically.
+    capture is an ordinary source. Eligible proposals may be auto-approved by
+    workspace policy.
     """
     require_scope(access, "sources:write")
     content, title = capture_content(payload)
@@ -1314,6 +1472,7 @@ def list_scratchpad(
     db: Session = Depends(get_db),
 ):
     """Agents' live working notes in this workspace, at sensitivities the caller may read."""
+    require_any_scope(access, "memory:read")
     return list_notes(db, ReadScope.of(access), author=None, topic=topic, limit=200)
 
 
@@ -1370,6 +1529,7 @@ def search_source_text(
     db: Session = Depends(get_db),
 ):
     """Sentences in readable sources, each labelled unreviewed or approved."""
+    require_any_scope(access, "sources:read")
     return [hit.__dict__ for hit in search_sources(db, ReadScope.of(access), q, limit=limit)]
 
 
@@ -1642,6 +1802,7 @@ def list_source_versions(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "sources:read")
     require_in_workspace(db, access, Source, source_id)
     versions = list(
         db.scalars(
@@ -1715,6 +1876,7 @@ def preview_source_deletion(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "sources:read")
     require_in_workspace(db, access, Source, source_id)
     versions = (
         db.scalar(select(func.count(SourceVersion.id)).where(SourceVersion.source_id == source_id))
@@ -1787,6 +1949,7 @@ def list_proposals(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "reviews:read")
     rows = db.execute(
         scope.apply(
             select(Proposal, Source.title)
@@ -2023,6 +2186,7 @@ def list_knowledge(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     if entity and readable_entity(db, scope, entity) is None:
         return []
     items = search_knowledge(
@@ -2051,10 +2215,12 @@ def list_knowledge(
 @app.get("/api/v1/knowledge/checkup", response_model=CheckupRead)
 def knowledge_checkup(
     limit: int = Query(default=20, ge=1, le=500),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
     """Approved items no person has confirmed one by one, worst wording first."""
+    require_any_scope(access, "brain:read")
     report = build_checkup(db, scope, limit)
     views = knowledge_views(db, scope, [row.item for row in report.items])
     return CheckupRead(
@@ -2069,17 +2235,24 @@ def knowledge_checkup(
 
 
 @app.get("/api/v1/knowledge/retired", response_model=list[KnowledgeRead])
-def retired_knowledge(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
+def retired_knowledge(
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
     """Items taken out of answers, kept with their history so they can be restored."""
+    require_any_scope(access, "brain:read")
     return knowledge_views(db, scope, list_retired(db, scope))
 
 
 @app.get("/api/v1/knowledge/{knowledge_id}", response_model=KnowledgeRead)
 def get_knowledge_record(
     knowledge_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     item = db.scalar(
         scope.apply(
             select(Knowledge).where(
@@ -2100,6 +2273,7 @@ def list_knowledge_revisions(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     require_in_workspace(db, access, Knowledge, knowledge_id)
     scope = ReadScope.of(access)
     return list(
@@ -2122,6 +2296,7 @@ def list_knowledge_edges(
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     require_in_workspace(db, access, Knowledge, knowledge_id)
     rows = list(
         db.scalars(
@@ -2276,9 +2451,11 @@ def _entity_or_404(db: Session, scope: ReadScope, entity_id: str) -> Entity:
 def get_entities(
     kind: str | None = Query(default=None, pattern="^(person|company|project|topic)$"),
     q: str = Query(default="", max_length=80),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     return [
         entity_view(entity, count) for entity, count in list_entities(db, scope, kind=kind, q=q)
     ]
@@ -2286,8 +2463,12 @@ def get_entities(
 
 @app.get("/api/v1/entities/{entity_id}", response_model=EntityDetail)
 def get_entity(
-    entity_id: str, scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)
+    entity_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     entity = _entity_or_404(db, scope, entity_id)
     items = entity_items(db, scope, entity.id)
     related = co_mentioned(db, scope, entity.id, [item.id for item in items])
@@ -2445,7 +2626,12 @@ def reindex_knowledge(
 
 
 @app.get("/api/v1/integrity", response_model=IntegrityRead)
-def get_integrity(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
+def get_integrity(
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    require_any_scope(access, "reviews:read")
     return integrity_snapshot(db, scope)
 
 
@@ -2497,9 +2683,11 @@ def _resolve_backup_payload(payload: RestoreRequest) -> dict:
 def export_workspace(
     passphrase: str | None = Query(default=None),
     x_brain_encryption_passphrase: str | None = Header(default=None),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "admin")
     _reject_url_passphrase(passphrase)
     return _workspace_export(x_brain_encryption_passphrase, scope, db)
 
@@ -2723,6 +2911,7 @@ def operations_overview(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ) -> operations.Operations:
+    require_any_scope(access, "turns:read")
     return operations.overview(db, access, bucket, limit, offset)
 
 
@@ -2732,6 +2921,7 @@ def operation_detail(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ) -> operations.RunDetail:
+    require_any_scope(access, "turns:read")
     return operations.describe_run(db, access, turn_id)
 
 
@@ -2758,9 +2948,11 @@ def list_turns(
     status_filter: str | None = Query(default=None, alias="status"),
     channel: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "turns:read")
     if not _turn_access_allowed(scope):
         return []
     return harness_turns.list_turns(
@@ -2774,6 +2966,7 @@ def get_turn(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "turns:read")
     return turn_detail(db, load_turn_or_404(db, access, turn_id), access)
 
 
@@ -2873,6 +3066,7 @@ def list_proactivity(
     access: WorkspaceAccess = Depends(resolve_access), db: Session = Depends(get_db)
 ):
     """Only channels with an explicit policy. Unset channels follow the default."""
+    require_any_scope(access, "brain:read")
     return harness_turns.list_policies(db, access)
 
 
@@ -2915,6 +3109,7 @@ def get_routine_digest(
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "brain:read")
     from .access import ReadScope
     from .routines import build_digest, format_digest
 
@@ -2934,9 +3129,14 @@ def get_routine_digest(
 
 
 @app.get("/api/v1/gardening")
-def get_gardening(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
+def get_gardening(
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
     """Approved knowledge that needs a person: due, expired, changed, conflicting,
     duplicated or unused. Scoped like every read."""
+    require_any_scope(access, "reviews:read")
     from .gardening import build_gardening
 
     return build_gardening(db, scope).to_dict()
@@ -2972,9 +3172,11 @@ def send_gardening_digest(
 
 @app.get("/api/v1/usage")
 def get_usage_summary(
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "admin")
     return usage_summary(db, scope)
 
 
@@ -2982,18 +3184,22 @@ def get_usage_summary(
 def get_usage_top(
     limit: int = 10,
     days: int = 30,
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "admin")
     return top_used(db, scope, limit=limit, since_days=days)
 
 
 @app.get("/api/v1/usage/unused")
 def get_usage_unused(
     limit: int = 10,
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "admin")
     return unused_knowledge(db, scope, limit=limit)
 
 
@@ -3152,6 +3358,7 @@ def today_summary(
     db: Session = Depends(get_db),
 ):
     """What needs a person today, each item naming the console view that handles it."""
+    require_any_scope(access, "brain:read")
     return build_today(db, scope, can_administer=access.can_administer).to_dict()
 
 
@@ -3273,6 +3480,7 @@ def list_eval_runs(
 def messaging_status(
     access: WorkspaceAccess = Depends(resolve_access),
 ):
+    require_any_scope(access, "admin")
     from .messaging import HermesMessenger
 
     messenger = HermesMessenger()

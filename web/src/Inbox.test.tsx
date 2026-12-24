@@ -95,7 +95,7 @@ describe("review inbox", () => {
       ],
     };
     renderInbox({}, [extension, derived]);
-    expect(screen.getByRole("button", { name: /Approve as extension/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve as extension" })).toBeInTheDocument();
     expect(screen.getByText(/Adds detail to:/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Northstar may expand to Europe/ }));
     expect(screen.getByText("Inferred from:")).toBeInTheDocument();
@@ -118,7 +118,7 @@ describe("review inbox", () => {
       </BrainClientContext.Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Approve as extension/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve as extension" }));
     await waitFor(() =>
       expect(approveProposal).toHaveBeenCalledWith(
         "p10",

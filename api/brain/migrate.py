@@ -557,6 +557,42 @@ def add_agent_access_columns() -> list[str]:
     return added
 
 
+def add_legacy_read_access_column() -> list[str]:
+    """Preserve existing scoped API-key reads once, without widening new keys."""
+    columns = _existing_columns(engine)
+    credential_columns = columns.get("api_credentials", set())
+    if not credential_columns or "legacy_read_access" in credential_columns:
+        return []
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE api_credentials ADD COLUMN legacy_read_access "
+                "BOOLEAN NOT NULL DEFAULT false"
+            )
+        )
+        if "api_credential_scopes" in columns and "revoked_at" in credential_columns:
+            connection.execute(
+                text(
+                    """
+                    UPDATE api_credentials
+                    SET legacy_read_access = true
+                    WHERE revoked_at IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM api_credential_scopes s
+                          WHERE s.credential_id = api_credentials.id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM api_credential_scopes s
+                          WHERE s.credential_id = api_credentials.id
+                            AND s.scope = 'admin'
+                      )
+                    """
+                )
+            )
+    return ["api_credentials.legacy_read_access"]
+
+
 def backfill_mcp_oauth_credential_links() -> int:
     """Link unique OAuth matches and discard rows with ambiguous credentials."""
     from .access import token_preview
@@ -746,6 +782,37 @@ def ensure_workspace_policies_table() -> list[str]:
         WorkspacePolicy.__table__.create(bind=engine, checkfirst=True)
         return ["workspace_policies"]
     return []
+
+
+def add_capture_approval_mode_schema() -> list[str]:
+    """Add capture modes and trusted API credentials, backfilling old policies."""
+    columns = _existing_columns(engine)
+    added: list[str] = []
+    with engine.begin() as connection:
+        if (
+            "workspace_policies" in columns
+            and "capture_approval_mode" not in columns["workspace_policies"]
+        ):
+            connection.execute(
+                text("ALTER TABLE workspace_policies ADD COLUMN capture_approval_mode VARCHAR(30)")
+            )
+            added.append("workspace_policies.capture_approval_mode")
+        if "workspace_policies" in columns:
+            connection.execute(
+                text(
+                    "UPDATE workspace_policies SET capture_approval_mode = "
+                    "CASE WHEN auto_approve_enabled THEN 'auto_approve_all' "
+                    "ELSE 'always_review' END WHERE capture_approval_mode IS NULL"
+                )
+            )
+        if "api_credentials" in columns and "trusted" not in columns["api_credentials"]:
+            connection.execute(
+                text(
+                    "ALTER TABLE api_credentials ADD COLUMN trusted BOOLEAN NOT NULL DEFAULT false"
+                )
+            )
+            added.append("api_credentials.trusted")
+    return added
 
 
 def add_knowledge_timeframe() -> list[str]:

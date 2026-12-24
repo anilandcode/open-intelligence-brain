@@ -114,6 +114,7 @@ def test_auto_approval_enabled_approves_clean_proposal(db: Session, test_workspa
         )
     ).all()
     assert len(events) >= 1
+    assert any("capture_approval_mode=auto_approve_all" in event.detail for event in events)
 
 
 def test_auto_approval_applies_suggested_expiry_and_audits_phrase(
@@ -296,7 +297,6 @@ def test_workspace_policy_api_endpoints(client: TestClient, db: Session, test_wo
         f"/api/v1/workspaces/{test_workspace.slug}/policy",
         headers={"X-Brain-Token": admin_token, "X-Brain-Workspace": test_workspace.slug},
         json={
-            "auto_approve_enabled": True,
             "auto_approve_types": "belief,lesson",
             "auto_approve_max_sensitivity": "internal",
             "require_clean_critic": True,
@@ -305,5 +305,6 @@ def test_workspace_policy_api_endpoints(client: TestClient, db: Session, test_wo
     )
     assert resp_put.status_code == 200, resp_put.text
     updated = resp_put.json()
-    assert updated["auto_approve_enabled"] is True
+    assert updated["auto_approve_enabled"] is False
+    assert updated["capture_approval_mode"] == "always_review"
     assert updated["auto_approve_types"] == "belief,lesson"

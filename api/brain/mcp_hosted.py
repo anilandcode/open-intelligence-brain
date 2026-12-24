@@ -125,7 +125,7 @@ def _caller_scope() -> ReadScope:
     )
 
 
-def _caller_identity() -> tuple[ReadScope, list[str] | None, str]:
+def _caller_identity(*, with_credential_id: bool = False) -> tuple:
     """The caller's read scope, operation scopes (None = unrestricted), preview.
 
     Intake (capture) needs the op scopes to enforce `sources:write` exactly like
@@ -148,6 +148,9 @@ def _caller_identity() -> tuple[ReadScope, list[str] | None, str]:
         str(role),
         str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
     )
+    if with_credential_id:
+        credential_id = str(claims.get("credential_id") or "") or None
+        return scope, scopes_ops, principal_preview, credential_id
     return scope, scopes_ops, principal_preview
 
 
@@ -351,12 +354,14 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         ] = "note",
         sensitivity: Annotated[str, Field(pattern="^(private|internal|public)$")] = "private",
     ) -> Any:
-        """Capture raw material as a source and extract candidate proposals for HUMAN review.
+        """Capture raw material as a source and extract candidate proposals.
 
-        Never approves and never writes canonical knowledge — a person must
-        approve each candidate in the console before it becomes retrievable truth.
+        Eligible proposals may be auto-approved by workspace policy; inspect
+        the result status before treating captured material as approved.
         """
-        scope, scopes_ops, principal_preview = _caller_identity()
+        scope, scopes_ops, principal_preview, credential_id = _caller_identity(
+            with_credential_id=True
+        )
         return capture_source_scoped(
             scope,
             title=title,
@@ -365,6 +370,7 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
             sensitivity=sensitivity,
             scopes_ops=scopes_ops,
             principal_preview=principal_preview,
+            credential_id=credential_id,
         )
 
     @server.tool(title="Get one approved knowledge item", annotations=read_only)
@@ -485,13 +491,16 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         title: Annotated[str, Field(max_length=240)] = "",
     ) -> Any:
         """File one of your notes as a source; its claims go to the human review queue."""
-        scope, scopes_ops, principal_preview = _caller_identity()
+        scope, scopes_ops, principal_preview, credential_id = _caller_identity(
+            with_credential_id=True
+        )
         return scratch_promote_scoped(
             scope,
             note_id=note_id,
             title=title,
             scopes_ops=scopes_ops,
             principal_preview=principal_preview,
+            credential_id=credential_id,
         )
 
     @server.tool(title="Search unreviewed source text", annotations=read_only)

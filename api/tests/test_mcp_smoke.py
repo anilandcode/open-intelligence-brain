@@ -10,14 +10,16 @@ from sqlalchemy.orm import Session
 
 from brain.access import ReadScope, ensure_default_workspace
 from brain.database import SessionLocal
-from brain.models import Proposal
-from brain.schemas import SourceCreate
+from brain.models import Knowledge, Proposal
+from brain.schemas import SourceCreate, WorkspacePolicyUpdate
 from brain.services import (
     approve_proposal,
     create_source_with_proposals,
+    get_or_create_workspace_policy,
     integrity_snapshot,
     overview,
     search_knowledge,
+    update_workspace_policy,
 )
 
 
@@ -56,6 +58,63 @@ def _seed_full(db: Session, workspace_id: str):
 
 class TestMCPSmoke:
     """Verify the MCP tools work as expected."""
+
+    def test_capture_source_reports_auto_approval_status(self):
+        from brain.mcp_server import capture_source_scoped
+
+        with SessionLocal() as db:
+            ws = ensure_default_workspace(db)
+            get_or_create_workspace_policy(db, ws.id)
+            update_workspace_policy(
+                db,
+                ws.id,
+                WorkspacePolicyUpdate(
+                    auto_approve_enabled=True,
+                    auto_approve_types="belief,lesson,fact,decision",
+                    auto_approve_max_sensitivity="private",
+                    require_clean_critic=False,
+                    require_zero_conflicts=False,
+                ),
+            )
+            scope = ReadScope(ws.id, "owner")
+
+        result = capture_source_scoped(
+            scope,
+            title="Auto-approved MCP capture",
+            content="We believe test automation is essential for reliable distributed production deployments.",
+            sensitivity="internal",
+            principal_preview="owner-key",
+        )
+
+        with SessionLocal() as db:
+            source_proposals = list(
+                db.scalars(select(Proposal).where(Proposal.source_id == result.source_id)).all()
+            )
+            canonical = list(
+                db.scalars(select(Knowledge).where(Knowledge.source_id == result.source_id)).all()
+            )
+        assert source_proposals
+        assert any(proposal.status == "approved" for proposal in source_proposals)
+        assert canonical
+        assert result.status == "approved"
+        assert result.approved_count == sum(
+            proposal.status == "approved" for proposal in source_proposals
+        )
+        assert set(result.knowledge_ids) == {item.id for item in canonical}
+
+    def test_capture_status_classification(self):
+        from types import SimpleNamespace
+
+        from brain.mcp_server import _capture_status
+
+        assert _capture_status([]) == "no_proposals"
+        assert _capture_status([SimpleNamespace(status="proposed")]) == "awaiting_review"
+        assert (
+            _capture_status(
+                [SimpleNamespace(status="approved"), SimpleNamespace(status="proposed")]
+            )
+            == "partially_approved"
+        )
 
     def test_brain_status(self):
         db = SessionLocal()
