@@ -959,3 +959,5 @@
 .connection-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border, #e5e5e5); border-radius: 10px; }
 .connection-alias { font-weight: 500; }
 .connection-meta { color: var(--muted-foreground, #6b7280); font-size: 13px; }
+.agent-key-legacy-read { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.agent-key-legacy-read .connection-meta { flex: 1 1 20rem; margin: 0; }

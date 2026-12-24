@@ -189,6 +189,7 @@ def test_public_credential_ceiling_covers_rest_mem0_mcp_chat_and_export(client):
             "memory:read",
             "memory:write",
             "graph:read",
+            "admin",
         ],
     )
     public_key = created["principal"]
@@ -485,7 +486,10 @@ def test_revision_reads_filter_each_revision_source(client):
         revision.source_id = private_source
         db.commit()
 
-    public_key = _mint(client)["principal"]
+    public_key = _mint(
+        client,
+        scopes=["brain:read", "sources:read", "reviews:read", "admin"],
+    )["principal"]
     headers = {"X-Brain-Token": public_key}
     revisions = client.get(f"/api/v1/knowledge/{public_id}/revisions", headers=headers)
     assert revisions.status_code == 200
