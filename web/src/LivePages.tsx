@@ -11,7 +11,7 @@ import { MotionToggle } from "./motion/MotionToggle";
 import { prefersReducedMotion } from "./motion/preference";
 import { oauthNavigation } from "./oauthNavigation";
 import { formatEntityText, parseEntityText } from "./entities";
-import { addDays, calendarDate, dateInput, fromDateInput, shortDate } from "./dates";
+import { addDays, calendarDate, dateInput, expiryFromDateInput, fromDateInput, shortDate } from "./dates";
 import { GardeningPanel } from "./Gardening";
 import { EvalPanel } from "./Eval";
 import { TodayPanel, UnansweredPanel } from "./Today";
@@ -629,7 +629,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
       const dates = {
         review_by: fromDateInput(reviewBy),
         ...(asOf ? { as_of: fromDateInput(asOf) } : {}),
-        ...(expiresAt ? { expires_at: fromDateInput(expiresAt) } : {}),
+        ...(expiresAt ? { expires_at: expiryFromDateInput(expiresAt, proposal.suggested_expires_at) } : {}),
       };
       if (supersedeConflict && proposal.conflict_with_id) {
         await client.approveProposal(proposal.id, statement, rationale, {
