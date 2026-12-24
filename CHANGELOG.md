@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.
+
 ## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.

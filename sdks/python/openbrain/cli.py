@@ -115,6 +115,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             else yellow("Disabled (Human review)")
         )
         print(f"  {dim('Auto-Gov:')}  {auto_status}")
+        print(
+            f"  {dim('Mode:')}      {policy.get('capture_approval_mode', 'always_review')}"
+        )
         if policy.get("auto_approve_enabled"):
             print(f"  {dim('Allowed:')}   {policy.get('auto_approve_types')}")
             print(f"  {dim('Max Sens:')}  {policy.get('auto_approve_max_sensitivity')}")
@@ -532,6 +535,8 @@ def cmd_policy(args: argparse.Namespace) -> int:
 
     if args.action == "set":
         updates: dict[str, Any] = {}
+        if args.capture_approval_mode is not None:
+            updates["capture_approval_mode"] = args.capture_approval_mode
         if args.auto_approve is not None:
             updates["auto_approve_enabled"] = args.auto_approve.lower() in (
                 "true",
@@ -560,6 +565,12 @@ def cmd_policy(args: argparse.Namespace) -> int:
             return 1
 
         policy = client.update_policy(**updates)
+        if "detail" in policy:
+            if args.json:
+                print(json.dumps(policy, indent=2))
+            else:
+                print(f"Policy update failed: {policy['detail']}")
+            return 1
         if args.json:
             print(json.dumps(policy, indent=2))
         else:
@@ -1539,6 +1550,11 @@ def build_parser() -> argparse.ArgumentParser:
         "policy", parents=[common], help="Inspect or update auto-approval policy"
     )
     p_policy.add_argument("action", choices=["get", "set"], help="get or set")
+    p_policy.add_argument(
+        "--capture-approval-mode",
+        choices=["always_review", "by_sensitivity", "trusted_keys", "auto_approve_all"],
+        help="Capture approval mode",
+    )
     p_policy.add_argument("--auto-approve", help="true or false")
     p_policy.add_argument(
         "--types", help="Allowed types: comma-separated e.g. note,fact,evidence"

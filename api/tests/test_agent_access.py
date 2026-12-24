@@ -381,18 +381,17 @@ def test_public_credential_ceiling_covers_rest_mem0_mcp_chat_and_export(client):
 
 
 def _enable_zero_conflict_auto_approval(client):
-    response = client.put(
-        "/api/v1/workspaces/default/policy",
-        headers=OWNER,
-        json={
-            "auto_approve_enabled": True,
-            "auto_approve_types": "belief,lesson,fact,decision",
-            "auto_approve_max_sensitivity": "private",
-            "require_clean_critic": False,
-            "require_zero_conflicts": True,
-        },
-    )
-    assert response.status_code == 200, response.text
+    from brain.services import get_or_create_workspace_policy
+
+    with SessionLocal() as db:
+        policy = get_or_create_workspace_policy(db, "ws_default")
+        policy.capture_approval_mode = "auto_approve_all"
+        policy.auto_approve_enabled = True
+        policy.auto_approve_types = "belief,lesson,fact,decision"
+        policy.auto_approve_max_sensitivity = "private"
+        policy.require_clean_critic = False
+        policy.require_zero_conflicts = True
+        db.commit()
 
 
 def test_public_ceiling_capture_cannot_auto_approve_with_partial_conflict_view(client):

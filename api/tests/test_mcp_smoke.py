@@ -91,14 +91,30 @@ class TestMCPSmoke:
                 db.scalars(select(Proposal).where(Proposal.source_id == result.source_id)).all()
             )
             canonical = list(
-                db.scalars(
-                    select(Knowledge).where(Knowledge.source_id == result.source_id)
-                ).all()
+                db.scalars(select(Knowledge).where(Knowledge.source_id == result.source_id)).all()
             )
         assert source_proposals
         assert any(proposal.status == "approved" for proposal in source_proposals)
         assert canonical
         assert result.status == "approved"
+        assert result.approved_count == sum(
+            proposal.status == "approved" for proposal in source_proposals
+        )
+        assert set(result.knowledge_ids) == {item.id for item in canonical}
+
+    def test_capture_status_classification(self):
+        from types import SimpleNamespace
+
+        from brain.mcp_server import _capture_status
+
+        assert _capture_status([]) == "no_proposals"
+        assert _capture_status([SimpleNamespace(status="proposed")]) == "awaiting_review"
+        assert (
+            _capture_status(
+                [SimpleNamespace(status="approved"), SimpleNamespace(status="proposed")]
+            )
+            == "partially_approved"
+        )
 
     def test_brain_status(self):
         db = SessionLocal()
