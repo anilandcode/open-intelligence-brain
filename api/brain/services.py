@@ -780,8 +780,13 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
         return 0
     if not source.engine_document_id:
         return 0
+    try:
+        tag = container_tag_for(source.workspace_id)
+    except ContainerTagRejected as exc:
+        log.warning("engine derived sync skipped: %s", exc)
+        return 0
     allow_auto_approval = _AUTO_APPROVAL_READ_SENSITIVITIES.issubset(scope.permitted)
-    facts = engine.derived(source.engine_document_id, limit=limit)
+    facts = engine.derived(source.engine_document_id, container_tag=tag, limit=limit)
     if not facts:
         return 0
     facts = [f for f in facts if f.memory_id and f.text]

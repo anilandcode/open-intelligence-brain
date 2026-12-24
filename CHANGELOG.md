@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.
+
 ## 2.13.1 — Official app logos on Connectors (2026-12-23)
 
 - Connectors cards show each app's official logo, bundled with the console; custom MCP servers show a monogram.
