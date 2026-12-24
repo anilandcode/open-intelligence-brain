@@ -75,6 +75,8 @@ approvals).
 | Open Brain 154-question baseline ([baseline.md](baseline.md)) | 154 | 80/104 correct | Recall@8 0.846 | | | 24/50 | pass rate 0.675 |
 | LongMemEval-S, 2 per type | 12 | 0.500 | 0.583 | 0.667 | 0.167 | (none in sample) | gold-token recall 0.053 |
 | LoCoMo `conv-26` | 199 | 0.566 | 0.625 | 0.743 | 0.336 | 0.489 | F1 0.134 (categories 1-4: 0.024) |
+| LongMemEval-S, 2 per type, `--max-proposals 0` | 12 | 0.833 | 1.000 | 1.000 | 0.750 | (none in sample) | gold-token recall 0.243 |
+| LoCoMo `conv-26`, `--max-proposals 0` | 199 | 0.737 | 0.770 | 0.868 | 0.520 | 0.255 | F1 0.092 (categories 1-4: 0.042) |
 
 LoCoMo by category (answered / recall@10 / F1): single-hop 0.571 / 0.743 / 0.042,
 multi-hop 0.562 / 0.906 / 0.004, temporal 0.649 / 0.649 / 0.010, open-domain
@@ -89,7 +91,11 @@ Reading the samples:
   answers is near zero. Answer-quality numbers comparable with memorybench's
   published ones need `--with-model --judge`.
 - The deterministic extractor keeps 12 proposals per session (the review-queue cap),
-  so facts outside the 12 best-scoring sentences never become canonical.
+  so facts outside the 12 best-scoring sentences never become canonical. Lifting the
+  cap (`--max-proposals 0`) raises LongMemEval recall@10 from 0.667 to 1.000 and LoCoMo
+  from 0.743 to 0.868. The tradeoff is far more approvals: 47,576 instead of 6,600 for
+  the LongMemEval sample, and about an hour of ingestion instead of four minutes.
+  Answering more often also lowers LoCoMo's correct abstentions from 0.489 to 0.255.
 - Transcript proposals keep the speaker on the evidence span, not in the statement,
   so LoCoMo questions that name a speaker ("What did Caroline…") cannot use the name
   for retrieval, and adversarial questions that swap speakers get answered.
