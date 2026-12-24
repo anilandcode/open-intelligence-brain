@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Opt-in memorybench runner (`benchmarks/run_memorybench.py`): plays LongMemEval-S and LoCoMo through capture, approval and chat in throwaway workspaces, offline by default. Datasets download at run time against memorybench's sha256 pins. Sample scores in `docs/eval/memorybench.md`.
+
 ## 2.13.1 — Official app logos on Connectors (2026-12-23)
 
 - Connectors cards show each app's official logo, bundled with the console; custom MCP servers show a monogram.

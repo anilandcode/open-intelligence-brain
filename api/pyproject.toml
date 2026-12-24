@@ -44,6 +44,11 @@ identity = [
   "google-auth>=2.30,<3",
   "requests>=2.32,<3",
 ]
+# Optional: memorybench runner (benchmarks/run_memorybench.py). LoCoMo's own
+# token-F1 metric stems with NLTK's Porter stemmer.
+bench = [
+  "nltk>=3.9,<4",
+]
 # Optional: OCI KMS-backed vault key wrapping with instance-principal auth.
 oci = [
   "oci>=2.130,<3",

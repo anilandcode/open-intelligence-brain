@@ -25,3 +25,6 @@ web/test-results/
 # engine store + generated review exports — never committed
 /.supermemory/
 /docs/review-shortlist*
+
+# memorybench reports (benchmarks/run_memorybench.py); datasets are cached outside the repo
+benchmarks/results/

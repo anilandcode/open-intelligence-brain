@@ -1,4 +1,4 @@
-.PHONY: install dev-api dev-web test lint build wheel
+.PHONY: install dev-api dev-web test lint build wheel memorybench
 
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
@@ -20,6 +20,13 @@ test:
 	.venv/bin/python benchmarks/run_provenance_benchmark.py
 	npm --prefix web run test
 	npm --prefix sdks/typescript test
+
+# Opt-in, never part of `make test`: downloads pinned public datasets at run time.
+memorybench:
+	.venv/bin/pytest benchmarks/tests -q
+	mkdir -p benchmarks/results
+	.venv/bin/python benchmarks/run_memorybench.py longmemeval --per-type 2 --json benchmarks/results/longmemeval.json
+	.venv/bin/python benchmarks/run_memorybench.py locomo --conversations 1 --json benchmarks/results/locomo.json
 
 lint:
 	.venv/bin/ruff check api sdks/python benchmarks
