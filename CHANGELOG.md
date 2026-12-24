@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Suggest expiry dates for temporary facts; confirmed expiries leave current reads while preserving history.
+
 ## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)
 
 - The optional SupermemoryEngine uses Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9.

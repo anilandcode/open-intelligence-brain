@@ -296,6 +296,26 @@ def add_proposal_relation() -> list[str]:
     return added
 
 
+def add_proposal_expiry_fields() -> list[str]:
+    """Store deterministic expiry suggestions on review proposals."""
+    added: list[str] = []
+    columns = _existing_columns(engine)
+    if "proposals" not in columns:
+        return added
+    kind = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+    wanted = (
+        ("suggested_expires_at", kind),
+        ("expiry_phrase", "VARCHAR(80) NOT NULL DEFAULT ''"),
+    )
+    with engine.begin() as connection:
+        for column, definition in wanted:
+            if column in columns["proposals"]:
+                continue
+            connection.execute(text(f"ALTER TABLE proposals ADD COLUMN {column} {definition}"))
+            added.append(f"proposals.{column}")
+    return added
+
+
 def add_nullable_evidence_span() -> list[str]:
     """Make `proposal_evidence.source_span_id` nullable for derived proposals.
 

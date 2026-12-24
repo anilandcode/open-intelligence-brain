@@ -18,7 +18,7 @@ import logging
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .access import ReadScope
@@ -165,6 +165,37 @@ def build_today(
         )
 
     report = build_gardening(db, scope, now=now)
+    current_ids = set(
+        db.scalars(
+            scope.apply(
+                select(Knowledge.id).where(
+                    Knowledge.status == "canonical",
+                    or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > now),
+                ),
+                Knowledge,
+            )
+        ).all()
+    )
+    for section, _ in report.SECTIONS:
+        entries = getattr(report, section)
+        if section == "expired":
+            setattr(report, section, [])
+        elif section == "conflicts":
+            setattr(
+                report,
+                section,
+                [
+                    entry
+                    for entry in entries
+                    if entry.knowledge_id in current_ids and entry.related_id in current_ids
+                ],
+            )
+        else:
+            setattr(
+                report,
+                section,
+                [entry for entry in entries if entry.knowledge_id in current_ids],
+            )
     if report.total():
         counts = {key: value for key, value in report.counts().items() if value}
         labels = dict(report.SECTIONS)
@@ -225,7 +256,9 @@ def build_today(
     approved = db.scalar(
         scope.apply(
             select(func.count(Knowledge.id)).where(
-                Knowledge.status == "canonical", Knowledge.approved_at >= now - timedelta(days=7)
+                Knowledge.status == "canonical",
+                Knowledge.approved_at >= now - timedelta(days=7),
+                or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > now),
             ),
             Knowledge,
         )

@@ -116,6 +116,48 @@ def test_auto_approval_enabled_approves_clean_proposal(db: Session, test_workspa
     assert len(events) >= 1
 
 
+def test_auto_approval_applies_suggested_expiry_and_audits_phrase(
+    db: Session, test_workspace: Workspace
+):
+    update_workspace_policy(
+        db,
+        test_workspace.id,
+        WorkspacePolicyUpdate(
+            auto_approve_enabled=True,
+            auto_approve_types="fact",
+            auto_approve_max_sensitivity="internal",
+            require_clean_critic=False,
+            require_zero_conflicts=False,
+        ),
+    )
+    source = create_source_with_proposals(
+        db,
+        SourceCreate(
+            title="Staging database",
+            kind="note",
+            sensitivity="internal",
+            content="We are using the staging DB until Friday.",
+        ),
+        test_workspace.id,
+    )
+    proposal = db.scalar(select(Proposal).where(Proposal.source_id == source.id))
+    assert proposal is not None and proposal.status == "approved"
+    assert proposal.suggested_expires_at is not None
+    knowledge = db.scalar(select(Knowledge).where(Knowledge.proposal_id == proposal.id))
+    assert knowledge is not None
+    assert knowledge.expires_at == proposal.suggested_expires_at
+    event = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.workspace_id == test_workspace.id,
+            AuditEvent.action == "proposal.auto_approved",
+            AuditEvent.resource_id == proposal.id,
+        )
+    )
+    assert event is not None
+    assert "until Friday" in event.detail
+    assert "expires_at=" in event.detail
+
+
 def test_conflict_gate_prevents_auto_approval(db: Session, test_workspace: Workspace):
     update_workspace_policy(
         db,

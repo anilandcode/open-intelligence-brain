@@ -254,6 +254,8 @@ export type Proposal = {
   entities?: EntityChip[];
   /** Likely to change (a price, owner, plan); approval suggests a review-by date. */
   time_sensitive?: boolean;
+  suggested_expires_at?: string | null;
+  expiry_phrase?: string;
   created_at: string;
 };
 

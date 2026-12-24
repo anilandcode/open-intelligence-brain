@@ -98,6 +98,7 @@ from .migrate import (
     add_knowledge_timeframe,
     add_memory_relation_schema,
     add_nullable_evidence_span,
+    add_proposal_expiry_fields,
     add_proposal_relation,
     add_proposal_summary_tags,
     add_staged_action_plugin_columns,
@@ -390,6 +391,11 @@ async def lifespan(app: FastAPI):
     related = add_proposal_relation()
     if related:
         logging.getLogger(__name__).info("Added proposal relation columns: %s", ", ".join(related))
+    expiry_fields = add_proposal_expiry_fields()
+    if expiry_fields:
+        logging.getLogger(__name__).info(
+            "Added proposal expiry fields: %s", ", ".join(expiry_fields)
+        )
     timeframe = add_knowledge_timeframe()
     if timeframe:
         logging.getLogger(__name__).info(
