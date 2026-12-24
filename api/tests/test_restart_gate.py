@@ -37,7 +37,7 @@ VENV_PY = str(REPO / ".venv" / "bin" / "python")
 
 STATEMENT = "We charge enterprise customers an annual fee"
 RATIONALE = "because monthly billing caused churn"
-QUESTION = "What is our enterprise pricing model?"
+QUESTION = "What annual fee do enterprise customers pay?"
 # A substring that must appear in the returned citation excerpt, proving the
 # citation still resolves to real source text rather than an empty stub.
 EXCERPT_PROBE = "annual fee"

@@ -260,6 +260,9 @@ export type Proposal = {
 export type Timeframe = { as_of?: string | null; review_by?: string | null; expires_at?: string | null };
 export type GardenItem = { knowledge_id: string; statement: string; detail: string; related_id?: string | null };
 export type GardenSection = "due_for_review" | "expired" | "source_changed" | "conflicts" | "duplicates" | "unused";
+export type CheckupProblem = "cut_off" | "formatting" | "short";
+export type CheckupItem = { knowledge: Knowledge; problems: CheckupProblem[]; suggestion: string | null };
+export type Checkup = { remaining: number; kept: number; retired: number; items: CheckupItem[] };
 export type Gardening = Record<GardenSection, GardenItem[]> & { generated_at: string; counts: Record<GardenSection, number>; total: number };
 
 export type EntityKind = "person" | "company" | "project" | "topic";
@@ -1232,6 +1235,11 @@ export const api = {
     request<Knowledge>(`/api/v1/knowledge/${id}/timeframe`, { method: "PATCH", body: JSON.stringify(changes) }),
   markReviewed: (id: string, nextReviewDays: number | null = 90) =>
     request<Knowledge>(`/api/v1/knowledge/${id}/reviewed`, { method: "POST", body: JSON.stringify({ next_review_days: nextReviewDays }) }),
+  checkup: (limit = 300) => request<Checkup>(`/api/v1/knowledge/checkup?limit=${limit}`),
+  retiredKnowledge: () => request<Knowledge[]>("/api/v1/knowledge/retired"),
+  retireKnowledge: (id: string, reason: string) =>
+    request<Knowledge>(`/api/v1/knowledge/${id}/retire`, { method: "POST", body: JSON.stringify({ reason }) }),
+  restoreKnowledge: (id: string) => request<Knowledge>(`/api/v1/knowledge/${id}/restore`, { method: "POST" }),
   gardening: () => request<Gardening>("/api/v1/gardening"),
   sendGardening: (force = false) =>
     request<{ sent: boolean; reason: string; text: string }>(`/api/v1/routines/gardening/send${force ? "?force=true" : ""}`, { method: "POST" }),
