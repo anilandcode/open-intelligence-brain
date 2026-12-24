@@ -2,45 +2,63 @@
   "set": "baseline",
   "summary": {
     "questions": 154,
-    "passed": 104,
-    "pass_rate": 0.675,
+    "passed": 111,
+    "pass_rate": 0.721,
     "answerable": 104,
     "recall_at_8": 0.846,
     "mrr": 0.758,
-    "answered_correctly": 80,
+    "answered_correctly": 71,
     "abstain_questions": 50,
-    "abstained_correctly": 24,
-    "false_answers": 26,
+    "abstained_correctly": 40,
+    "false_answers": 10,
     "stale_questions": 0
   },
   "by_kind": {
     "keyword": {
       "questions": 70,
-      "passed": 70,
-      "pass_rate": 1.0
+      "passed": 69,
+      "pass_rate": 0.986
     },
     "paraphrase": {
       "questions": 34,
-      "passed": 10,
-      "pass_rate": 0.294
+      "passed": 2,
+      "pass_rate": 0.059
     },
     "unrelated": {
       "questions": 25,
-      "passed": 20,
-      "pass_rate": 0.8
+      "passed": 24,
+      "pass_rate": 0.96
     },
     "near_miss": {
       "questions": 25,
-      "passed": 4,
-      "pass_rate": 0.16
+      "passed": 16,
+      "pass_rate": 0.64
     }
   },
   "misses": [
+    {
+      "kind": "keyword",
+      "question": "What is the refund window?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
+    },
     {
       "kind": "paraphrase",
       "question": "Are customers leaving us?",
       "reason": "Answered without citing an expected item",
       "hit_rank": null
+    },
+    {
+      "kind": "paraphrase",
+      "question": "Can I fly business class on a four hour flight to Lisbon?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
+    },
+    {
+      "kind": "paraphrase",
+      "question": "Can I work from home?",
+      "reason": "Answered without citing an expected item",
+      "hit_rank": 4
     },
     {
       "kind": "paraphrase",
@@ -62,6 +80,12 @@
     },
     {
       "kind": "paraphrase",
+      "question": "Do we keep EU personal data inside Europe?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
+    },
+    {
+      "kind": "paraphrase",
       "question": "Do we pay people for recommending candidates?",
       "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
@@ -75,13 +99,19 @@
     {
       "kind": "paraphrase",
       "question": "How happy are our customers?",
-      "reason": "Answered without citing an expected item",
+      "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
     },
     {
       "kind": "paraphrase",
-      "question": "How long do we keep copies of the database?",
+      "question": "How long can the company survive on its current cash?",
       "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
+    },
+    {
+      "kind": "paraphrase",
+      "question": "How long do we keep copies of the database?",
+      "reason": "Answered without citing an expected item",
       "hit_rank": 8
     },
     {
@@ -89,6 +119,12 @@
       "question": "How long does it usually take to close a large deal?",
       "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
+    },
+    {
+      "kind": "paraphrase",
+      "question": "How many calls can a workspace make to our API?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
     },
     {
       "kind": "paraphrase",
@@ -116,6 +152,12 @@
     },
     {
       "kind": "paraphrase",
+      "question": "Is there a change freeze around the holidays?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 1
+    },
+    {
+      "kind": "paraphrase",
       "question": "Is there money for courses and conferences?",
       "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
@@ -134,6 +176,12 @@
     },
     {
       "kind": "paraphrase",
+      "question": "What do we do after a major incident?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 3
+    },
+    {
+      "kind": "paraphrase",
       "question": "What does a seat cost for big companies on a yearly contract?",
       "reason": "Abstained; an expected item was retrieved but not used",
       "hit_rank": 5
@@ -147,8 +195,14 @@
     {
       "kind": "paraphrase",
       "question": "When can a customer reach a person for help?",
-      "reason": "Answered without citing an expected item",
+      "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
+    },
+    {
+      "kind": "paraphrase",
+      "question": "Where is customer data hosted geographically?",
+      "reason": "Abstained; an expected item was retrieved but not used",
+      "hit_rank": 2
     },
     {
       "kind": "paraphrase",
@@ -187,30 +241,6 @@
       "hit_rank": null
     },
     {
-      "kind": "unrelated",
-      "question": "What is the dress code for client meetings?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "unrelated",
-      "question": "When is the annual company picnic?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "unrelated",
-      "question": "Which charity does the company sponsor?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "unrelated",
-      "question": "Who designed the company mascot?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
       "kind": "near_miss",
       "question": "How many days of sick leave do employees get?",
       "reason": "Answered a question it should abstain on",
@@ -218,19 +248,7 @@
     },
     {
       "kind": "near_miss",
-      "question": "How many designers are on the product team today?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
       "question": "How many seats does our second largest customer have?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "How much do enterprise customers pay for onboarding services?",
       "reason": "Answered a question it should abstain on",
       "hit_rank": null
     },
@@ -248,12 +266,6 @@
     },
     {
       "kind": "near_miss",
-      "question": "What are the support desk hours on public holidays?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
       "question": "What bonus do account executives get for hitting quota?",
       "reason": "Answered a question it should abstain on",
       "hit_rank": null
@@ -266,67 +278,13 @@
     },
     {
       "kind": "near_miss",
-      "question": "What is the storage limit on the Starter plan?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "What late fee do we charge on unpaid invoices?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "What was the net promoter score two years ago?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
       "question": "What will the Android tablet app cost?",
       "reason": "Answered a question it should abstain on",
       "hit_rank": null
     },
     {
       "kind": "near_miss",
-      "question": "When is the annual customer conference?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
       "question": "Which firm ran the SOC 2 audit?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "Which office has a gym?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "Which region hosts the staging database?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "Who administers the Zendesk account?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "Who leads the Lisbon engineering team?",
-      "reason": "Answered a question it should abstain on",
-      "hit_rank": null
-    },
-    {
-      "kind": "near_miss",
-      "question": "Who owns the PostHog contract?",
       "reason": "Answered a question it should abstain on",
       "hit_rank": null
     },

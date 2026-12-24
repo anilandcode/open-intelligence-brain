@@ -46,6 +46,7 @@ from .chat_imports import (
     conversation_title,
     read_export,
 )
+from .checkup import build_checkup, list_retired, restore_knowledge, retire_knowledge
 from .config import get_settings
 from .connections_api import router as connections_router
 from .connectors import ConnectorError, ingest_fetched
@@ -147,6 +148,8 @@ from .schemas import (
     CaptureRequest,
     ChatRequest,
     ChatResponse,
+    CheckupItemRead,
+    CheckupRead,
     ConnectorIngestRequest,
     DeletionPreview,
     DeletionResult,
@@ -180,6 +183,7 @@ from .schemas import (
     RestorePreview,
     RestoreRequest,
     ResumeRequest,
+    RetireRequest,
     ReviewedRequest,
     SourceCreate,
     SourceHitRead,
@@ -458,7 +462,7 @@ def _workspaces() -> list[str]:
 app = FastAPI(
     title="Open Intelligence Brain API",
     description="A local-first governed knowledge workspace.",
-    version="2.13.1",
+    version="2.14.0",
     lifespan=lifespan,
 )
 app.include_router(mcp_http_router)
@@ -1728,6 +1732,7 @@ def approve(
                 else None
             ),
             timeframe=payload.timeframe(),
+            confirmed=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1942,6 +1947,32 @@ def list_knowledge(
     return knowledge_views(db, scope, items)
 
 
+@app.get("/api/v1/knowledge/checkup", response_model=CheckupRead)
+def knowledge_checkup(
+    limit: int = Query(default=20, ge=1, le=500),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    """Approved items no person has confirmed one by one, worst wording first."""
+    report = build_checkup(db, scope, limit)
+    views = knowledge_views(db, scope, [row.item for row in report.items])
+    return CheckupRead(
+        remaining=report.remaining,
+        kept=report.kept,
+        retired=report.retired,
+        items=[
+            CheckupItemRead(knowledge=view, problems=row.problems, suggestion=row.suggestion)
+            for view, row in zip(views, report.items, strict=True)
+        ],
+    )
+
+
+@app.get("/api/v1/knowledge/retired", response_model=list[KnowledgeRead])
+def retired_knowledge(scope: ReadScope = Depends(read_scope), db: Session = Depends(get_db)):
+    """Items taken out of answers, kept with their history so they can be restored."""
+    return knowledge_views(db, scope, list_retired(db, scope))
+
+
 @app.get("/api/v1/knowledge/{knowledge_id}", response_model=KnowledgeRead)
 def get_knowledge_record(
     knowledge_id: str,
@@ -1952,7 +1983,7 @@ def get_knowledge_record(
         scope.apply(
             select(Knowledge).where(
                 Knowledge.id == knowledge_id,
-                Knowledge.status.in_(["canonical", "superseded"]),
+                Knowledge.status.in_(["canonical", "superseded", "retired"]),
             ),
             Knowledge,
         )
@@ -2030,6 +2061,39 @@ def post_reviewed(
     item = require_in_workspace(db, access, Knowledge, knowledge_id)
     try:
         item = mark_reviewed(db, item, payload.next_review_days, actor=access)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return knowledge_views(db, ReadScope.of(access), [item])[0]
+
+
+@app.post("/api/v1/knowledge/{knowledge_id}/retire", response_model=KnowledgeRead)
+def retire_item(
+    knowledge_id: str,
+    payload: RetireRequest,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Take an item out of search, answers and agent context. Its history stays."""
+    require_scope(access, "reviews:write")
+    item = require_in_workspace(db, access, Knowledge, knowledge_id)
+    try:
+        item = retire_knowledge(db, item, payload.reason, actor=access)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return knowledge_views(db, ReadScope.of(access), [item])[0]
+
+
+@app.post("/api/v1/knowledge/{knowledge_id}/restore", response_model=KnowledgeRead)
+def restore_retired(
+    knowledge_id: str,
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    """Put a retired item back into approved knowledge."""
+    require_scope(access, "reviews:write")
+    item = require_in_workspace(db, access, Knowledge, knowledge_id)
+    try:
+        item = restore_knowledge(db, item, actor=access)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return knowledge_views(db, ReadScope.of(access), [item])[0]
