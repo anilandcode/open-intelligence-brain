@@ -579,7 +579,7 @@
   display: flex;
   width: 100%;
   min-height: 48px;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--ob-space-2);
   padding: var(--ob-space-2) 0;
   border: 0;
@@ -591,9 +591,33 @@
   text-align: start;
 }
 
-:root[data-surface="console"] .ob-graph-facts li > button > span:first-child {
+:root[data-surface="console"] .ob-graph-fact-content {
+  display: flex;
   min-width: 0;
   flex: 1;
+  flex-direction: column;
+  gap: var(--ob-space-1);
+}
+
+:root[data-surface="console"] .ob-graph-fact-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:root[data-surface="console"] .ob-graph-fact-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ob-space-1) var(--ob-space-2);
+}
+
+:root[data-surface="console"] .ob-graph-fact-meta:empty {
+  display: none;
+}
+
+:root[data-surface="console"] .ob-graph-fact-meta small {
+  overflow-wrap: anywhere;
 }
 
 :root[data-surface="console"] .ob-graph-facts li > button em {
@@ -608,6 +632,7 @@
 
 :root[data-surface="console"] .ob-graph-facts li > button svg {
   flex: none;
+  align-self: center;
   color: var(--ob-color-muted);
 }
 

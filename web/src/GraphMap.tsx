@@ -384,17 +384,21 @@ export function GraphMap({ onOpenFact, onOpenSource }: {
           {selected.memories.map((memory: GraphMemory) => (
             <li key={memory.id}>
               <button type="button" onClick={() => onOpenFact(memory.id)} aria-label={plainText(memory.memory)}>
-                <span>{plainText(memory.memory)}</span>
-                {memory.isInferred && <em>Inferred</em>}
-                {replacementMemory(memory) && <em>Replaced</em>}
-                {Object.entries(memory.memoryRelations).map(([targetId, relation]) => (
-                  <small
-                    key={`${targetId}-${relation}`}
-                    className={`ob-graph-relation${relation === "sibling" || relation === "similar" ? " ob-graph-relation--light" : ""}`}
-                  >
-                    {relation === "extends" ? "Extends" : relation === "derives" ? "Derived from" : relation === "updates" ? "Updates" : relation === "sibling" ? "Sibling" : "Similar"}: {memoryLabels.get(targetId) ?? targetId}
-                  </small>
-                ))}
+                <span className="ob-graph-fact-content">
+                  <span className="ob-graph-fact-text">{plainText(memory.memory)}</span>
+                  <span className="ob-graph-fact-meta">
+                    {memory.isInferred && <em>Inferred</em>}
+                    {replacementMemory(memory) && <em>Replaced</em>}
+                    {Object.entries(memory.memoryRelations).map(([targetId, relation]) => (
+                      <small
+                        key={`${targetId}-${relation}`}
+                        className={`ob-graph-relation${relation === "sibling" || relation === "similar" ? " ob-graph-relation--light" : ""}`}
+                      >
+                        {relation === "extends" ? "Extends" : relation === "derives" ? "Derived from" : relation === "updates" ? "Updates" : relation === "sibling" ? "Sibling" : "Similar"}: {memoryLabels.get(targetId) ?? targetId}
+                      </small>
+                    ))}
+                  </span>
+                </span>
                 <ChevronRight size={16} aria-hidden="true" />
               </button>
             </li>

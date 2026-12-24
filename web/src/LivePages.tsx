@@ -601,6 +601,12 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
   const [tagText, setTagText] = useState(tags.join(", "));
   const target = proposal.relation && proposal.relation !== "new" && proposal.target_knowledge_id ? proposal.target_statement || "" : null;
   const [asNew, setAsNew] = useState(false);
+  const approvalLabel =
+    target !== null && !asNew
+      ? proposal.relation === "extends"
+        ? "Approve as extension"
+        : "Approve as revision"
+      : "Approve wording";
   const [entityText, setEntityText] = useState(formatEntityText(proposal.entities));
   const [reviewBy, setReviewBy] = useState(proposal.time_sensitive ? dateInput(addDays(90)) : "");
   const [asOf, setAsOf] = useState("");
@@ -632,7 +638,11 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
       } else {
         await client.approveProposal(proposal.id, statement, rationale, edited, asNew, parsedEntities, dates);
         if (target !== null && !asNew) {
-          onNotice("Approved. The existing item was revised and keeps its history.");
+          onNotice(
+            proposal.relation === "extends"
+              ? "Approved as a new item that adds detail. Both items stay current."
+              : "Approved. The existing item was revised and keeps its history.",
+          );
         } else {
           onNotice("Proposal approved and added to canonical knowledge.");
         }
@@ -825,7 +835,7 @@ function ReviewEditor({ proposal, onChanged, onNotice, onError, onOpenEvidence, 
           <div className="ob-review-actions__buttons">
             <button className="ob-review-button ob-review-button--secondary" type="button" disabled={busy} onClick={() => setRejectMode(true)}><X size={16} aria-hidden="true"/>Reject</button>
             <button className="ob-review-button ob-review-button--primary" type="submit" disabled={busy}>
-              <Check size={17} aria-hidden="true"/>{target !== null && !asNew ? "Approve as revision" : "Approve wording"}
+              <Check size={17} aria-hidden="true"/>{approvalLabel}
             </button>
           </div>
         </footer>
