@@ -537,6 +537,42 @@ def add_agent_access_columns() -> list[str]:
     return added
 
 
+def add_legacy_read_access_column() -> list[str]:
+    """Preserve existing scoped API-key reads once, without widening new keys."""
+    columns = _existing_columns(engine)
+    credential_columns = columns.get("api_credentials", set())
+    if not credential_columns or "legacy_read_access" in credential_columns:
+        return []
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE api_credentials ADD COLUMN legacy_read_access "
+                "BOOLEAN NOT NULL DEFAULT false"
+            )
+        )
+        if "api_credential_scopes" in columns and "revoked_at" in credential_columns:
+            connection.execute(
+                text(
+                    """
+                    UPDATE api_credentials
+                    SET legacy_read_access = true
+                    WHERE revoked_at IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM api_credential_scopes s
+                          WHERE s.credential_id = api_credentials.id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM api_credential_scopes s
+                          WHERE s.credential_id = api_credentials.id
+                            AND s.scope = 'admin'
+                      )
+                    """
+                )
+            )
+    return ["api_credentials.legacy_read_access"]
+
+
 def backfill_mcp_oauth_credential_links() -> int:
     """Link unique OAuth matches and discard rows with ambiguous credentials."""
     from .access import token_preview

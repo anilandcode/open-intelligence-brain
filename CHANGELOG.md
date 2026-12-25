@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- REST read routes now enforce their operation scopes; existing scoped API keys are flagged for legacy broad reads rather than tightened automatically, and owners/admins can restrict them.
 - Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.
 
 ## 2.15.0 — Memory relations, owner profile, Supermemory v5 and memorybench (2026-12-24)

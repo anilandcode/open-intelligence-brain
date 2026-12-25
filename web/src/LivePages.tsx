@@ -4522,6 +4522,7 @@ export function AgentAccessView({
   const [ceiling, setCeiling] = useState<"public" | "internal" | "private" | "role">("public");
   const [canAddNotes, setCanAddNotes] = useState(false);
   const [canStageTools, setCanStageTools] = useState(false);
+  const [canRestrictLegacyReadAccess, setCanRestrictLegacyReadAccess] = useState(false);
   const [expiry, setExpiry] = useState("2160");
   const [actorInput, setActorInput] = useState("");
   const [actorFilter, setActorFilter] = useState("");
@@ -4557,12 +4558,14 @@ export function AgentAccessView({
         ] as const).then((results) => ({ workspaceId, results }));
       })
       .then(async ({ workspaceId, results: [identity, listedTokens, events, pluginRows, grants] }) => {
-        setCanManageTrust(Boolean(identity?.user && identity.memberships.some(membership => {
+        const canManageWorkspace = Boolean(identity?.user && identity.memberships.some(membership => {
           if (typeof membership !== "object" || membership === null) return false;
           const row = membership as { workspace_id?: unknown; role?: unknown };
           return row.workspace_id === workspaceId &&
             (row.role === "owner" || row.role === "admin");
-        })));
+        }));
+        setCanManageTrust(canManageWorkspace);
+        setCanRestrictLegacyReadAccess(canManageWorkspace);
         const connectionGroups = await Promise.all(
           pluginRows.filter(plugin => plugin.enabled).map(async plugin => {
             try {
@@ -4681,6 +4684,23 @@ export function AgentAccessView({
     }
   }
 
+  async function restrictLegacyReadAccess(token: AgentToken) {
+    if (!workspaceSlug) {
+      onError("No active workspace is available for agent keys.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.restrictAgentTokenReadAccess(token.id, workspaceSlug);
+      onNotice(`${token.name || token.principal_preview} is restricted to its scopes.`);
+      await load();
+    } catch (requestError) {
+      onError(requestError instanceof Error ? requestError.message : "Legacy read access could not be restricted.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function updateTrust(token: AgentToken, trusted: boolean) {
     if (!workspaceSlug) return;
     setBusy(true);
@@ -4745,6 +4765,22 @@ export function AgentAccessView({
                     <span><strong>Last used</strong> {token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Never"}</span>
                     <span><strong>Expires</strong> {token.expires_at ? new Date(token.expires_at).toLocaleDateString() : "Never"}</span>
                   </div>
+                  {canRestrictLegacyReadAccess && token.kind === "api_key" && token.legacy_read_access && (
+                    <div className="agent-key-legacy-read">
+                      <Badge tone="warning" size="sm">Broad read (legacy)</Badge>
+                      <p className="connection-meta">
+                        This existing key keeps broad REST read access until you restrict it.
+                      </p>
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void restrictLegacyReadAccess(token)}
+                      >
+                        Restrict to its scopes
+                      </button>
+                    </div>
+                  )}
                   {canManageTrust && state === "active" && token.kind === "api_key" && (
                     <label className="toggle-row agent-trust-toggle">
                       <span>
