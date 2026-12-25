@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.16.0 — Governed capture, scoped reads, expiring facts and dreaming (2026-12-25)
 
 - Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.
 - REST read routes now enforce their operation scopes; existing scoped API keys are flagged for legacy broad reads rather than tightened automatically, and owners/admins can restrict them.
