@@ -7,5 +7,8 @@ COPY brain ./brain
 RUN pip install --no-cache-dir ".[identity]"
 RUN mkdir -p /app/data
 EXPOSE 8000
+# The container listens on every interface, so assume the port is exposed unless
+# the runner says otherwise (docker-compose.yml sets it to the published host).
+ENV BRAIN_BIND_HOST=0.0.0.0
 CMD ["uvicorn", "brain.main:app", "--host", "0.0.0.0", "--port", "8000"]
 

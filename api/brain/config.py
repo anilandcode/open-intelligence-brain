@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     # the service URL so Cursor/Claude can complete OAuth redirects.
     public_base_url: str = "http://127.0.0.1:8000"
 
+    # Address the API port is reachable on: uvicorn's --host, or the host IP a
+    # container publishes it on. Anything but loopback means other machines can
+    # reach the API, so the boot guard refuses the published default owner token.
+    bind_host: str = "127.0.0.1"
+
     # Gmail push is disabled unless the operator configures a Pub/Sub topic and
     # the authenticated push subscription's audience and service account.
     google_pubsub_topic: str = ""
@@ -221,6 +226,19 @@ class Settings(BaseSettings):
         parsed = urlparse(self.public_base_url)
         host = (parsed.hostname or "").lower()
         return parsed.scheme == "https" and host not in {"", "localhost", "127.0.0.1", "::1"}
+
+    @property
+    def binds_non_loopback(self) -> bool:
+        """True when the API port is reachable from other machines."""
+        import ipaddress
+
+        host = self.bind_host.strip().strip("[]").lower()
+        if host in {"", "localhost"}:
+            return False
+        try:
+            return not ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return True
 
     @property
     def bootstrap_emails(self) -> set[str]:

@@ -5,7 +5,9 @@ known owner token, seeded demo data, an open first-owner claim. Those are the
 right defaults on loopback and the wrong ones on the internet, and nothing used
 to notice the difference. A deployment advertising an HTTPS public origin
 (`BRAIN_PUBLIC_BASE_URL`) is treated as public, and boot refuses to grant owner
-to a token anyone can read in this repository.
+to a token anyone can read in this repository. The same token is also refused
+when the API port is bound to a non-loopback address (`BRAIN_BIND_HOST`), since
+the network can reach it whatever origin it advertises.
 """
 
 import logging
@@ -28,15 +30,18 @@ class UnsafeDeployment(RuntimeError):
 
 
 def check_owner_token(settings: Settings) -> None:
-    if not settings.is_public_deployment:
+    public = settings.is_public_deployment
+    exposed = settings.binds_non_loopback
+    if not public and not exposed:
         return
     token = settings.owner_token
     if not token or token == DEFAULT_OWNER_TOKEN:
+        where = settings.public_base_url if public else f"bound to {settings.bind_host}"
         raise UnsafeDeployment(
-            "BRAIN_OWNER_TOKEN is unset or the published default on a public deployment "
-            f"({settings.public_base_url}). Set a long random value before starting."
+            "BRAIN_OWNER_TOKEN is unset or the published default on a network-reachable "
+            f"deployment ({where}). Set a long random value before starting."
         )
-    if len(token) < MIN_PUBLIC_TOKEN_LENGTH:
+    if public and len(token) < MIN_PUBLIC_TOKEN_LENGTH:
         logger.warning(
             "BRAIN_OWNER_TOKEN is shorter than %d characters on a public deployment; "
             "it is a long-lived owner credential and should be long and random.",
