@@ -356,6 +356,10 @@ def resolve_workspace(
             legacy_read_access=hashed.legacy_read_access,
         )
 
+    if is_identifier_principal(token):
+        # Key prefixes and user ids are public identifiers, never secrets; a grant
+        # row naming one must not turn it into a password.
+        raise AccessDenied("Invalid Brain token")
     grants = list(db.scalars(select(WorkspaceGrant).where(WorkspaceGrant.principal == token)).all())
     if not grants:
         raise AccessDenied("Invalid Brain token")
@@ -404,6 +408,16 @@ def resolve_workspace(
     )
 
 
+# Prefixes of non-secret identifiers: hashed-key prefixes (`brn_live_<id>`) and
+# user ids (`usr_<id>`). They appear in listings and audit rows, so they can never
+# act as a legacy plaintext grant principal.
+IDENTIFIER_PRINCIPAL_PREFIXES = ("brn_", "usr_")
+
+
+def is_identifier_principal(principal: str) -> bool:
+    return principal.startswith(IDENTIFIER_PRINCIPAL_PREFIXES)
+
+
 def grant_workspace(
     db: Session,
     workspace: Workspace | None,
@@ -415,6 +429,8 @@ def grant_workspace(
     """Give a principal access to a workspace, replacing any existing grant."""
     if workspace is None:
         raise ValueError("Cannot grant access to a workspace that does not exist")
+    if is_identifier_principal(principal):
+        raise ValueError("A key prefix or user id is not a secret and cannot be a grant principal")
     existing = db.scalar(
         select(WorkspaceGrant).where(
             WorkspaceGrant.workspace_id == workspace.id,

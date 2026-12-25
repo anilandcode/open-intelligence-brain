@@ -544,6 +544,24 @@ def add_grant_scope_and_expiry() -> list[str]:
     return added
 
 
+def retire_identifier_grants() -> int:
+    """Delete workspace grants whose principal is a public identifier.
+
+    Workspace creation once stored the creator's key prefix (`brn_live_<id>`) or
+    user id as a plaintext owner grant, which turned that non-secret value into
+    an owner password. Idempotent: returns how many rows it removed.
+    """
+    tables = set(inspect(engine).get_table_names())
+    if "workspace_grants" not in tables:
+        return 0
+    condition = "principal LIKE 'brn\\_%' ESCAPE '\\' OR principal LIKE 'usr\\_%' ESCAPE '\\'"
+    if "users" in tables:
+        condition += " OR principal IN (SELECT id FROM users)"
+    with engine.begin() as connection:
+        result = connection.execute(text(f"DELETE FROM workspace_grants WHERE {condition}"))
+    return result.rowcount or 0
+
+
 def add_agent_access_columns() -> list[str]:
     """Add credential ceilings, OAuth credential links, and usage actors."""
     added: list[str] = []

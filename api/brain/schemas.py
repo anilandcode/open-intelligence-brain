@@ -595,6 +595,13 @@ class WorkspaceRead(BaseModel):
     created_at: datetime
 
 
+class WorkspaceCreated(WorkspaceRead):
+    """A new workspace. `owner_token` is set only when an API key created it:
+    a fresh hashed owner key for the new workspace, returned exactly once."""
+
+    owner_token: str | None = None
+
+
 class TokenCreate(BaseModel):
     """Create a hashed, optionally scoped access token for a workspace."""
 

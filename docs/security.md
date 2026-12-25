@@ -39,6 +39,7 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - Agent access ceilings, OAuth links and revocation, and activity visibility are covered by regression tests in `api/tests/test_agent_access.py`.
 - Role-preserving access to Studio records and harness turns is covered by regression tests in `api/tests/test_studio.py` and `api/tests/test_turns_api.py`.
 - Scratch notes require at least internal sensitivity; public-only credentials cannot write them.
+- Creating a workspace never stores a public identifier as a grant: a signed-in person becomes an owner member, an API key receives a new hashed owner key (returned once as `owner_token`), and only the bootstrap token gets a plaintext grant. The legacy grant lookup refuses `brn_`/`usr_` values, and boot deletes any such grant left from earlier versions.
 
 ## Known gaps (deliberate, documented)
 
