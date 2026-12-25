@@ -59,6 +59,7 @@ READ_SCOPE_ROUTE_CASES = [
     ("/api/v1/sources/missing-source/versions", "sources:read"),
     ("/api/v1/sources/missing-source/deletion-preview", "sources:read"),
     ("/api/v1/proposals", "reviews:read"),
+    ("/api/v1/dreaming", "reviews:read"),
     ("/api/v1/gardening", "reviews:read"),
     ("/api/v1/integrity", "reviews:read"),
     ("/api/v1/scratchpad", "memory:read"),

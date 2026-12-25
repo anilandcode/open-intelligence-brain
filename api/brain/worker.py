@@ -309,6 +309,15 @@ class Worker:
             db.rollback()
             logger.error("Sync sweep failed: %s", exc, exc_info=True)
         try:
+            from .dreaming import run_due
+
+            dreamed = run_due(db, self.worker_id)
+            if dreamed:
+                logger.info("Completed %d dreaming pass(es)", dreamed)
+        except Exception:
+            db.rollback()
+            logger.error("Dreaming sweep failed")
+        try:
             from .plugins.triggers import renew_due
 
             renewed = renew_due(db)

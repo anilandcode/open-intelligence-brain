@@ -2,7 +2,7 @@ import { EvidenceCitation } from "./Evidence";
 import { FormEvent, ReactNode, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Archive, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, AudioLines, BookOpen, Brain, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, Copy, Download, FileText, Fingerprint, History, Inbox, Info, KeyRound, Layers3, MessageSquareText, Mic2, MoreHorizontal, Pencil, Plus, Search, ShieldCheck, Sparkles, TriangleAlert, Upload, X } from "lucide-react";
 import { KNOWN_SCOPES, mcpServerUrl } from "./api";
-import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeEdge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
+import type { AgentActivity, AgentToken, ChatResult, ConnectedAccount, Draft, DraftDetail, DreamRun, Gardening, Integrity, InterviewSession, InterviewSessionDetail, Knowledge, KnowledgeEdge, KnowledgeRevision, McpCatalogEntry, McpConnection, McpServer, McpServerTool, Overview, Plugin, PluginConnection, PluginOAuthApp, PluginTool, Proposal, RestorePreview, Source, SourceVersion, StagedAction, SyncJob, ToolCall, ToolGrant, ToolPolicy, ToolPolicyChange, ToolRunResult, TransferPreview, VaultStatus } from "./api";
 import { useBrainClient } from "./client";
 import { AppLogo } from "./AppLogo";
 import vellum from "./assets/optimism/vellum.webp";
@@ -357,7 +357,7 @@ function Metric({ label, value, detail, icon, tone, share, shareNote }: {
   );
 }
 
-export function InboxView({ proposals, onChanged, onNotice, onError }: { proposals: Proposal[]; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+export function InboxView({ proposals, canRunDreaming = false, onChanged, onNotice, onError }: { proposals: Proposal[]; canRunDreaming?: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
   const client = useBrainClient();
   const [selectedId, setSelectedId] = useState(proposals[0]?.id ?? "");
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -437,7 +437,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [ordered, selected, sourceDialogProposal]);
 
-  if (!selected) return <section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section>;
+  if (!selected) return <><DreamingStatus canRun={canRunDreaming} onChanged={onChanged} onNotice={onNotice} onError={onError}/><section className="ob-review-empty"><EmptyState icon={<CheckCircle2 />} title="Your inbox is clear">Every current proposal has been reviewed. Capture new material when you are ready.</EmptyState></section></>;
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -503,6 +503,7 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
 
   return (
     <section className="ob-review-shell">
+      <DreamingStatus canRun={canRunDreaming} onChanged={onChanged} onNotice={onNotice} onError={onError}/>
       <div className="ob-review-mobile-bar">
         {pane === "detail"
           ? <button type="button" className="ob-review-mobile-back" onClick={() => setPane("queue")}><ChevronLeft size={17} aria-hidden="true"/>Back to queue</button>
@@ -586,6 +587,91 @@ export function InboxView({ proposals, onChanged, onNotice, onError }: { proposa
       {sourceDialogProposal && <SourceEvidenceDialog key={`source-evidence-${sourceDialogProposal.id}`} proposal={sourceDialogProposal} onClose={() => setSourceDialogProposal(null)} sourceTriggerRef={sourceTriggerRef}/>}
       </div>
     </section>
+  );
+}
+
+function DreamingStatus({ canRun, onChanged, onNotice, onError }: { canRun: boolean; onChanged: () => Promise<void>; onNotice: (value: string) => void; onError: (value: string) => void }) {
+  const client = useBrainClient();
+  const [runs, setRuns] = useState<DreamRun[]>([]);
+  const [busy, setBusy] = useState(false);
+  const onChangedRef = useRef(onChanged);
+  const pollStartedAt = useRef<{ runId: string; timestamp: number } | null>(null);
+  useEffect(() => {
+    onChangedRef.current = onChanged;
+  }, [onChanged]);
+  useEffect(() => {
+    let live = true;
+    client.dreaming().then((value) => { if (live) setRuns(Array.isArray(value) ? value : []); }).catch(() => {});
+    return () => { live = false; };
+  }, [client]);
+  const latest = runs[0];
+  const activeRun = latest && (latest.status === "pending" || latest.status === "running")
+    ? latest
+    : null;
+  const activeRunId = activeRun?.id;
+  const activeRunStatus = activeRun?.status;
+  useEffect(() => {
+    if (!activeRunId || (activeRunStatus !== "pending" && activeRunStatus !== "running")) {
+      pollStartedAt.current = null;
+      return;
+    }
+    if (pollStartedAt.current?.runId !== activeRunId) {
+      pollStartedAt.current = { runId: activeRunId, timestamp: Date.now() };
+    }
+    const deadline = (pollStartedAt.current?.timestamp ?? Date.now()) + 120_000;
+    let live = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      if (!live || Date.now() >= deadline) return;
+      try {
+        const value = await client.dreaming();
+        if (!live) return;
+        const refreshed = Array.isArray(value) ? value : [];
+        const currentRun = refreshed.find((run) => run.id === activeRunId);
+        if (currentRun) setRuns(refreshed.slice(0, 10));
+        if (currentRun?.status === "done" || currentRun?.status === "failed") {
+          pollStartedAt.current = null;
+          if (currentRun.status === "done") await onChangedRef.current();
+          return;
+        }
+      } catch {
+        if (live && Date.now() < deadline) timer = window.setTimeout(poll, 3000);
+        return;
+      }
+      if (live && Date.now() < deadline) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 3000);
+    return () => {
+      live = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeRunId, activeRunStatus, client]);
+  const last = runs.find((run) => run.status === "done" || run.status === "failed");
+
+  async function runNow() {
+    setBusy(true);
+    try {
+      const run = await client.runDreaming();
+      setRuns((current) => [run, ...current].slice(0, 10));
+      onNotice("Dreaming pass queued.");
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Could not queue a dreaming pass.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="ob-dreaming-status">
+      <p>
+        {activeRun
+          ? `Dreaming pass ${activeRun.status === "pending" ? "queued" : "running"}`
+          : last
+          ? `Last dreaming pass: ${new Date(last.finished_at ?? last.requested_at).toLocaleString()} — ${last.stats.duplicates_flagged ?? 0} duplicates flagged, ${last.stats.relations_refreshed ?? 0} relations refreshed, ${last.stats.derived_created ?? 0} inferred proposals`
+          : "Last dreaming pass: none yet"}
+      </p>
+      {canRun && <button type="button" className="ob-review-button ob-review-button--secondary" onClick={runNow} disabled={busy}>{busy ? "Queueing…" : "Run now"}</button>}
+    </div>
   );
 }
 

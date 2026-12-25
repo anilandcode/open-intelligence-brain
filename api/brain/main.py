@@ -114,12 +114,14 @@ from .migrate import (
     add_workspace_columns,
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
+    ensure_dream_runs_table,
     ensure_plugin_oauth_apps_table,
     ensure_workspace_policies_table,
 )
 from .models import (
     ApiCredential,
     AuditEvent,
+    DreamRun,
     Entity,
     EvalQuestion,
     EvalRun,
@@ -172,6 +174,7 @@ from .schemas import (
     DeletionResult,
     DerivedProposalCreate,
     DismissSourceResult,
+    DreamRunRead,
     EntityChip,
     EntityCreate,
     EntityDetail,
@@ -427,6 +430,11 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Added memory relation schema: %s", ", ".join(memory_relations)
         )
+    dream_tables = ensure_dream_runs_table()
+    if dream_tables:
+        logging.getLogger(__name__).info(
+            "Ensured dreaming queue table: %s", ", ".join(dream_tables)
+        )
     rls_tables = apply_workspace_rls()
     if rls_tables:
         logging.getLogger(__name__).info(
@@ -630,6 +638,25 @@ def proposal_view(
             if premise_id in premises
         ]
     return view.model_copy(update=updates) if updates else view
+
+
+def dream_run_view(run: DreamRun) -> DreamRunRead:
+    try:
+        stats = json.loads(run.stats or "{}")
+    except (TypeError, ValueError):
+        stats = {}
+    if not isinstance(stats, dict):
+        stats = {}
+    return DreamRunRead(
+        id=run.id,
+        status=run.status,
+        requested_at=run.requested_at,
+        not_before=run.not_before,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        stats=stats,
+        error=run.error or "",
+    )
 
 
 def readable_targets(db: Session, scope: ReadScope, proposals: list[Proposal]) -> dict[str, str]:
@@ -1961,6 +1988,44 @@ def list_proposals(
     targets = readable_targets(db, scope, [proposal for proposal, _ in rows])
     premises = readable_premises(db, scope, [proposal for proposal, _ in rows])
     return [proposal_view(proposal, title, targets, premises) for proposal, title in rows]
+
+
+@app.get("/api/v1/dreaming", response_model=list[DreamRunRead])
+def list_dreaming_runs(
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    require_any_scope(access, "reviews:read")
+    runs = db.scalars(
+        select(DreamRun)
+        .where(DreamRun.workspace_id == access.workspace_id)
+        .order_by(DreamRun.requested_at.desc(), DreamRun.id.desc())
+        .limit(10)
+    ).all()
+    return [dream_run_view(run) for run in runs]
+
+
+@app.post("/api/v1/dreaming/run", response_model=DreamRunRead, status_code=202)
+def request_dreaming_run(
+    access: WorkspaceAccess = Depends(resolve_access),
+    db: Session = Depends(get_db),
+):
+    if access.actor_kind != "user" or access.role not in ("owner", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only human owners and admins can run dreaming",
+        )
+    from .dreaming import enqueue
+
+    run = enqueue(db, access.workspace_id, immediate=True)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dreaming is disabled",
+        )
+    db.commit()
+    db.refresh(run)
+    return dream_run_view(run)
 
 
 @app.post("/api/v1/proposals/{proposal_id}/approve", response_model=KnowledgeRead)

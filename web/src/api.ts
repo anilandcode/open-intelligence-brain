@@ -260,6 +260,22 @@ export type Proposal = {
   created_at: string;
 };
 
+export type DreamRun = {
+  id: string;
+  status: "pending" | "running" | "done" | "failed";
+  requested_at: string;
+  not_before: string;
+  started_at: string | null;
+  finished_at: string | null;
+  stats: {
+    duplicates_flagged?: number;
+    relations_refreshed?: number;
+    derived_created?: number;
+    derives_skipped?: string;
+  };
+  error: string;
+};
+
 export type Timeframe = { as_of?: string | null; review_by?: string | null; expires_at?: string | null };
 export type GardenItem = { knowledge_id: string; statement: string; detail: string; related_id?: string | null };
 export type GardenSection = "due_for_review" | "expired" | "source_changed" | "conflicts" | "duplicates" | "unused";
@@ -533,6 +549,7 @@ export type WorkspaceMembership = {
   workspace_name: string;
   role: string;
 };
+export type Membership = WorkspaceMembership;
 
 export const KNOWN_SCOPES = [
   "brain:read",
@@ -981,9 +998,9 @@ export const api = {
     }
     clearToken();
   },
-  me: () => request<{ user: AuthUser; memberships: WorkspaceMembership[] }>("/api/v1/auth/me"),
+  me: () => request<{ user: AuthUser; memberships: Membership[] }>("/api/v1/auth/me"),
   bootstrap: () =>
-    request<{ user: AuthUser; memberships: WorkspaceMembership[] }>("/api/v1/auth/bootstrap", { method: "POST" }),
+    request<{ user: AuthUser; memberships: Membership[] }>("/api/v1/auth/bootstrap", { method: "POST" }),
   workspaces: () => request<Workspace[]>("/api/v1/workspaces"),
   mcpConnections: () => request<McpConnection[]>("/api/v1/mcp/connections"),
   agentTokens: (workspaceSlug: string) =>
@@ -1182,6 +1199,8 @@ export const api = {
   deleteSource: (id: string) =>
     request<DeletionResult>(`/api/v1/sources/${id}`, { method: "DELETE" }),
   proposals: () => request<Proposal[]>("/api/v1/proposals?status=proposed"),
+  dreaming: () => request<DreamRun[]>("/api/v1/dreaming"),
+  runDreaming: () => request<DreamRun>("/api/v1/dreaming/run", { method: "POST" }),
   knowledge: (
     query = "",
     options?: { as_of?: string; include_superseded?: boolean; limit?: number }

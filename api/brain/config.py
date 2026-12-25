@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     tool_reads_per_minute: int = Field(default=60, ge=1)
     tool_stages_per_hour: int = Field(default=30, ge=1)
     db_rls: bool = False
+    dreaming_enabled: bool = True
+    dreaming_debounce_seconds: int = Field(default=60, ge=0)
 
     # First-owner bootstrap allowlist: comma-separated emails allowed to claim
     # the default workspace while it has no members. On a public deployment an
