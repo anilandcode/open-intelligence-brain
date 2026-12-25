@@ -148,6 +148,10 @@ inside pinned MCP sessions. Approval is the only path to a write: a staged
 action moves PENDING to EXECUTING by atomic conditional update, so a
 double-clicked Approve is a 409, never a duplicate post. The integration is
 optional and offline by default (`BRAIN_MAB_BRIDGE_URL` empty means 503).
+Bridge accounts are owned by `user:<workspace_id>:<user_id>` for people and
+`token:<workspace_id>:<credential_id>` for hashed API keys, so no two
+credentials or workspaces share connected accounts. Legacy plaintext grants
+have no credential id and get 403 `bridge_requires_api_key_or_session`.
 
 ## Tool platform hardening
 

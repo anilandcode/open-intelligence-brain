@@ -10,7 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from brain import connections_api
+from brain.access import WorkspaceAccess, token_preview
+from brain.models import Workspace
 
 
 class FakeBridge:
@@ -74,22 +78,32 @@ def _enable_posting(client, headers) -> None:  # type: ignore[no-untyped-def]
         assert response.status_code == 200
 
 
+@pytest.fixture
+def key_headers(client, headers) -> dict[str, str]:  # type: ignore[no-untyped-def]
+    # Bridge accounts belong to a hashed key or a person, never a legacy grant.
+    minted = client.post(
+        "/api/v1/workspaces/default/tokens", headers=headers, json={"role": "admin"}
+    )
+    assert minted.status_code == 201, minted.text
+    return {"X-Brain-Token": minted.json()["principal"]}
+
+
 def _use_fake(monkeypatch: Any) -> FakeBridge:
     fake = FakeBridge()
     monkeypatch.setattr(connections_api, "get_bridge", lambda: fake)
     return fake
 
 
-def test_bridge_not_configured_is_503(client, headers) -> None:  # type: ignore[no-untyped-def]
+def test_bridge_not_configured_is_503(client, headers, key_headers) -> None:  # type: ignore[no-untyped-def]
     # No BRAIN_MAB_* in the test environment: the surface stays offline.
-    response = client.get("/api/v1/connections", headers=headers)
+    response = client.get("/api/v1/connections", headers=key_headers)
     assert response.status_code == 503
     assert response.json()["detail"] == "bridge_not_configured"
 
 
-def test_connections_list_is_credential_free(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_connections_list_is_credential_free(client, headers, key_headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     fake = _use_fake(monkeypatch)
-    response = client.get("/api/v1/connections", headers=headers)
+    response = client.get("/api/v1/connections", headers=key_headers)
     assert response.status_code == 200
     body = response.text
     assert "REDACTED" not in body or "credential_state" in body
@@ -100,11 +114,11 @@ def test_connections_list_is_credential_free(client, headers, monkeypatch) -> No
     assert fake.calls[0][0] == "list"
 
 
-def test_link_start_and_verify_redeem(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_link_start_and_verify_redeem(client, headers, key_headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     fake = _use_fake(monkeypatch)
     response = client.post(
         "/api/v1/connections/link",
-        headers=headers,
+        headers=key_headers,
         json={"toolkit_slug": "x", "alias": "work-x"},
     )
     assert response.status_code == 200
@@ -113,18 +127,20 @@ def test_link_start_and_verify_redeem(client, headers, monkeypatch) -> None:  # 
     assert link_call["alias"] == "work-x"
     assert link_call["user_id"].startswith(("user:", "token:"))
 
-    response = client.post("/api/v1/oauth/verify", headers=headers, json={"session_uri": "su_1"})
+    response = client.post(
+        "/api/v1/oauth/verify", headers=key_headers, json={"session_uri": "su_1"}
+    )
     assert response.status_code == 200
     assert response.json() == {"connected_account_id": "cac_1", "status": "ACTIVE"}
     assert fake.calls[1][1]["session_uri"] == "su_1"
 
 
-def test_staged_approval_executes_exactly_once(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_staged_approval_executes_exactly_once(client, headers, key_headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     fake = _use_fake(monkeypatch)
     _enable_posting(client, headers)
     response = client.post(
         "/api/v1/staged-actions",
-        headers=headers,
+        headers=key_headers,
         json={
             "tool_name": "X_CREATE_POST",
             "account_alias": "personal-x",
@@ -135,14 +151,14 @@ def test_staged_approval_executes_exactly_once(client, headers, monkeypatch) -> 
     action = response.json()
     assert action["status"] == "PENDING"
 
-    response = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=headers)
+    response = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=key_headers)
     assert response.status_code == 200
     executed = response.json()
     assert executed["status"] == "EXECUTED"
     assert executed["result_urn"] == "urn:li:share:abc123"
 
     # A second approve can never fire the post again.
-    response = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=headers)
+    response = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=key_headers)
     assert response.status_code == 409
     tool_calls = [c for c in fake.calls if c[0] == "call_tool"]
     assert len(tool_calls) == 1
@@ -211,11 +227,13 @@ def test_shared_app_credentials_require_admin(client, headers, monkeypatch) -> N
     assert allowed.status_code != 403
 
 
-def test_rename_connection_only_targets_callers_account(client, headers, monkeypatch) -> None:
+def test_rename_connection_only_targets_callers_account(
+    client, headers, key_headers, monkeypatch
+) -> None:
     fake = _use_fake(monkeypatch)
     response = client.patch(
         "/api/v1/connections/cac_other",
-        headers=headers,
+        headers=key_headers,
         json={"alias": "renamed"},
     )
 
@@ -261,3 +279,86 @@ def test_unknown_tool_is_not_staged(client, headers, monkeypatch) -> None:  # ty
         json={"tool_name": "BRAIN_SEARCH", "account_alias": "personal-x", "payload": {}},
     )
     assert response.status_code == 400
+
+
+def _key_access(workspace_id: str, credential_id: str) -> WorkspaceAccess:
+    prefix = f"brn_live_{credential_id.removeprefix('key_')}"
+    return WorkspaceAccess(
+        workspace=Workspace(id=workspace_id, slug=workspace_id, name=workspace_id),
+        principal=prefix,
+        role="admin",
+        actor_kind="token",
+        actor_id=token_preview(prefix),
+        credential_id=credential_id,
+    )
+
+
+def test_bridge_user_is_unique_per_workspace_and_key() -> None:
+    globex = _key_access("ws_globex", "key_0123456789ab1f2e")
+    mallory = _key_access("ws_mallory", "key_fedcba9876541f2e")
+    # The display previews collide (same last 4 hex chars) ...
+    assert globex.actor_id == mallory.actor_id
+    # ... but the bridge identities never do.
+    assert connections_api._bridge_user(globex) == "token:ws_globex:key_0123456789ab1f2e"
+    assert connections_api._bridge_user(mallory) == "token:ws_mallory:key_fedcba9876541f2e"
+    same_key_other_workspace = _key_access("ws_mallory", "key_0123456789ab1f2e")
+    assert connections_api._bridge_user(same_key_other_workspace) != connections_api._bridge_user(
+        globex
+    )
+
+    person = WorkspaceAccess(
+        workspace=Workspace(id="ws_globex", slug="globex", name="Globex"),
+        principal="usr_alice",
+        role="member",
+        actor_kind="user",
+        actor_id="usr_alice",
+    )
+    assert connections_api._bridge_user(person) == "user:ws_globex:usr_alice"
+
+
+def test_minted_keys_get_distinct_workspace_bound_bridge_users(
+    client, headers, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    fake = _use_fake(monkeypatch)
+    principals = []
+    for _ in range(2):
+        minted = client.post(
+            "/api/v1/workspaces/default/tokens", headers=headers, json={"role": "admin"}
+        )
+        assert minted.status_code == 201, minted.text
+        principals.append(minted.json()["principal"])
+    for principal in principals:
+        assert (
+            client.get("/api/v1/connections", headers={"X-Brain-Token": principal}).status_code
+            == 200
+        )
+    users = [call[1]["user_id"] for call in fake.calls if call[0] == "list"]
+    assert len(set(users)) == 2
+    assert all(user.startswith("token:") and ":key_" in user for user in users)
+    assert not any("brn_live" in user for user in users)
+
+
+def test_legacy_grant_cannot_reach_bridge_accounts(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    fake = _use_fake(monkeypatch)
+    assert client.get("/api/v1/connections", headers=headers).status_code == 403
+    response = client.post(
+        "/api/v1/connections/link", headers=headers, json={"toolkit_slug": "x", "alias": "work-x"}
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "bridge_requires_api_key_or_session"
+    assert fake.calls == []
+
+
+def test_listing_connections_requires_connectors_manage(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    fake = _use_fake(monkeypatch)
+    reader = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={"role": "member", "scopes": ["brain:read"]},
+    )
+    assert reader.status_code == 201, reader.text
+    response = client.get(
+        "/api/v1/connections", headers={"X-Brain-Token": reader.json()["principal"]}
+    )
+    assert response.status_code == 403
+    assert fake.calls == []

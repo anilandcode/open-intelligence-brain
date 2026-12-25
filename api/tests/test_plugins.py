@@ -432,6 +432,14 @@ def bridge(monkeypatch):
     return fake
 
 
+@pytest.fixture
+def owner_key(client):
+    # Bridge accounts belong to a hashed key or a person, never a legacy grant.
+    minted = client.post("/api/v1/workspaces/default/tokens", headers=OWNER, json={"role": "admin"})
+    assert minted.status_code == 201, minted.text
+    return {"X-Brain-Token": minted.json()["principal"]}
+
+
 def _stage(client, tool="X_CREATE_POST", payload=None, headers=OWNER):
     return client.post(
         "/api/v1/staged-actions",
@@ -459,28 +467,28 @@ class TestStagedTools:
         assert body["risk"] == "destructive" and body["plugin_id"] == "x"
         assert len(body["payload_sha256"]) == 64
 
-    def test_member_cannot_approve_external_send(self, client, bridge, people):
+    def test_member_cannot_approve_external_send(self, client, bridge, people, owner_key):
         _enable(client, "x", ["posts"])
         action = _stage(client, headers=MEMBER).json()
         response = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=MEMBER)
         assert response.status_code == 403
         assert bridge.calls == []
-        approved = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=OWNER)
+        approved = client.post(f"/api/v1/staged-actions/{action['id']}/approve", headers=owner_key)
         assert approved.json()["status"] == "EXECUTED"
         assert len(bridge.calls) == 1 and "X_CREATE_POST" in bridge.calls[0]
 
-    def test_approval_naming_another_payload_is_refused(self, client, bridge):
+    def test_approval_naming_another_payload_is_refused(self, client, bridge, owner_key):
         _enable(client, "x", ["posts"])
         action = _stage(client).json()
         response = client.post(
             f"/api/v1/staged-actions/{action['id']}/approve",
-            headers=OWNER,
+            headers=owner_key,
             json={"payload_sha256": "0" * 64},
         )
         assert response.status_code == 409 and bridge.calls == []
         ok = client.post(
             f"/api/v1/staged-actions/{action['id']}/approve",
-            headers=OWNER,
+            headers=owner_key,
             json={"payload_sha256": action["payload_sha256"]},
         )
         assert ok.json()["status"] == "EXECUTED"
