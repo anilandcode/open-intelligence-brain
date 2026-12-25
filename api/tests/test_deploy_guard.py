@@ -46,6 +46,22 @@ class TestOwnerToken:
     def test_default_token_allowed_locally(self):
         check_owner_token(Settings(owner_token="local-dev-token"))
 
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "10.0.1.5", "brain.internal"])
+    def test_default_token_refused_on_non_loopback_bind(self, host):
+        with pytest.raises(UnsafeDeployment):
+            check_owner_token(Settings(bind_host=host, owner_token="local-dev-token"))
+
+    def test_empty_token_refused_on_non_loopback_bind(self):
+        with pytest.raises(UnsafeDeployment):
+            check_owner_token(Settings(bind_host="0.0.0.0", owner_token=""))
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"])
+    def test_default_token_allowed_on_loopback_bind(self, host):
+        check_owner_token(Settings(bind_host=host, owner_token="local-dev-token"))
+
+    def test_custom_token_allowed_on_non_loopback_bind(self):
+        check_owner_token(Settings(bind_host="0.0.0.0", owner_token=STRONG))
+
     def test_short_token_warns_but_boots(self, caplog):
         with caplog.at_level(logging.WARNING):
             check_owner_token(Settings(public_base_url=PUBLIC, owner_token="short-but-custom"))

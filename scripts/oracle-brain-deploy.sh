@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # oracle-brain-deploy.sh — Deploy the Digital Brain to Oracle Cloud Always Free.
 #
-# Creates a public subnet (if needed), launches an A1 ARM instance,
-# installs Docker, deploys the Brain, and returns the public IP.
+# Creates a public subnet (if needed), launches an A1 ARM instance and
+# returns the public IP plus the steps to deploy the Brain behind Caddy.
+# Only 22, 80 and 443 are opened: the API on 8000 stays private and is reached
+# through Caddy's HTTPS proxy (see deploy/oracle-vm/README.md).
 #
 # Usage: ./scripts/oracle-brain-deploy.sh
 
@@ -58,8 +60,7 @@ if [ -z "$EXISTING_SUBNET" ] || [ "$EXISTING_SUBNET" = "null" ]; then
         --ingress-security-rules "[
             {\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"tcpOptions\":{\"destinationPortRange\":{\"min\":22,\"max\":22}}},
             {\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"tcpOptions\":{\"destinationPortRange\":{\"min\":80,\"max\":80}}},
-            {\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"tcpOptions\":{\"destinationPortRange\":{\"min\":443,\"max\":443}}},
-            {\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"tcpOptions\":{\"destinationPortRange\":{\"min\":8000,\"max\":8000}}}
+            {\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"tcpOptions\":{\"destinationPortRange\":{\"min\":443,\"max\":443}}}
         ]" \
         --egress-security-rules "[{\"protocol\":\"all\",\"destination\":\"0.0.0.0/0\"}]" \
         --query 'data.id' --raw-output 2>/dev/null)
@@ -144,13 +145,20 @@ echo "✅ Digital Brain server deployed!"
 echo ""
 echo "  Public IP: $PUBLIC_IP"
 echo "  SSH: ssh -i $SSH_KEY_PATH ubuntu@$PUBLIC_IP"
-echo "  API: http://$PUBLIC_IP:8000"
+echo "  API: https://<your-domain> (via Caddy; port 8000 is not exposed)"
 echo ""
-echo "Next steps:"
+echo "Next steps (full guide: deploy/oracle-vm/README.md):"
 echo "  1. SSH in: ssh -i $SSH_KEY_PATH ubuntu@$PUBLIC_IP"
-echo "  2. Install Docker: curl -fsSL https://get.docker.com | sh"
-echo "  3. Clone repo: git clone https://github.com/anilandcode/open-intelligence-brain.git"
-echo "  4. Deploy: cd open-intelligence-brain && docker compose up -d"
+echo "  2. Point a DNS name at $PUBLIC_IP (or use $(echo "$PUBLIC_IP" | tr . -).sslip.io)"
+echo "     and put Caddy in front of 127.0.0.1:8000 (deploy/oracle-vm/Caddyfile)."
+echo "  3. Install Docker: curl -fsSL https://get.docker.com | sh"
+echo "  4. Clone repo: git clone https://github.com/anilandcode/open-intelligence-brain.git"
+echo "  5. Configure production settings (never deploy with the default owner token):"
+echo "       cd open-intelligence-brain"
+echo "       umask 077"
+echo "       printf 'BRAIN_OWNER_TOKEN=%s\\n' \"\$(openssl rand -hex 32)\" > .env"
+echo "       printf 'BRAIN_PUBLIC_BASE_URL=https://<your-domain>\\nBRAIN_ENV=production\\nBRAIN_SEED_DEMO=false\\n' >> .env"
+echo "  6. Deploy: docker compose up -d   (the API publishes on 127.0.0.1:8000 only)"
 echo ""
 echo "Save these:"
 echo "  SSH_KEY=$SSH_KEY_PATH"
