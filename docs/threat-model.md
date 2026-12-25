@@ -125,6 +125,19 @@ connection owner approves them.
 | Provider response → MCP client | Provider content is treated as trusted instructions | Hosted MCP marks returned content untrusted and warns clients | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_find_schema_read_and_stage_tools` |
 | Bootstrap token → tool access | A legacy owner token inherits per-key grants | Tokens without a credential id have no owned connections or grants | `api/tests/test_mcp_hosted.py::TestHostedMcpProviderTools::test_bootstrap_and_other_callers_get_no_tool_access` |
 
+## Boundaries the virtual Brain folders add
+
+- Paths and commands are data: no OS paths, subprocesses, or arbitrary code
+  execution. Allowlisted commands are bounded by scan, output, time, and
+  per-credential concurrency limits; grep uses RE2.
+- Workspace and sensitivity are resolved on each authenticated call, with no
+  shared file cache. Unreadable paths look like missing paths, and unreadable
+  records do not occupy listing or scan budgets.
+- Raw sources may contain misleading instructions. The source subtree is
+  separately scoped and source output is marked unreviewed. Read audit events
+  contain source IDs, never source text. Listing an empty workspace does not
+  add a restore-blocking audit event.
+
 ## Boundaries triggers add
 
 Provider notifications are scheduling hints, never content ingestion. The worker

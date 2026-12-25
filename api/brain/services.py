@@ -78,6 +78,7 @@ from .models import (
 )
 from .retrieval import (
     hybrid_search,
+    search_fts,
     sync_fts_insert,
     sync_fts_update,
 )
@@ -1770,6 +1771,7 @@ def search_knowledge(
     knowledge_type: str | None = None,
     tag: str | None = None,
     entity_id: str | None = None,
+    lexical_only: bool = False,
 ) -> list[Knowledge]:
     """Search canonical knowledge, optionally narrowed by type, tag and entity.
 
@@ -1812,7 +1814,11 @@ def search_knowledge(
     # Filters apply after ranking, so rank a wider pool when they are set.
     pool = min(limit * 5, 200) if filters else limit
     if as_of is None and not include_superseded:
-        ranked_ids = hybrid_search(db, scope, query, limit=pool)
+        ranked_ids = (
+            search_fts(db, query, limit=pool, scope=scope)
+            if lexical_only
+            else hybrid_search(db, scope, query, limit=pool)
+        )
         if ranked_ids:
             items_stmt = scope.apply(
                 select(Knowledge).where(

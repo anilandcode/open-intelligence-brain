@@ -19,6 +19,7 @@ The approval boundary itself is unreachable from MCP.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from contextlib import asynccontextmanager
@@ -28,6 +29,7 @@ from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl, Field
@@ -44,7 +46,9 @@ from .credentials import api_credential_is_active
 from .database import SessionLocal
 from .mcp_oauth import SCOPE_DEFAULT, BrainOAuthProvider, mcp_request_ua_var
 from .mcp_server import (
+    BRAIN_SHELL_DESCRIPTION,
     ask_brain_scoped,
+    brain_shell_scoped,
     brain_status_scoped,
     capture_source_scoped,
     context_pack_scoped,
@@ -65,6 +69,7 @@ from .mcp_server import (
 from .models import Workspace
 from .plugins import tools as tool_runtime
 from .plugins.registry import ToolUnavailable, resolve_tool
+from .vfs_shell import ShellResult
 
 log = logging.getLogger(__name__)
 
@@ -296,6 +301,25 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     # non-approving and non-canonical — no tool here can mint truth.
     intake = ToolAnnotations(read_only_hint=False, open_world_hint=False)
 
+    if settings.fs_enabled:
+
+        @server.tool(
+            title="Browse the virtual Brain folders",
+            description=BRAIN_SHELL_DESCRIPTION,
+            annotations=read_only,
+        )
+        async def brain_shell(command: str, cwd: str = "/") -> ShellResult:
+            def run():
+                with SessionLocal() as db:
+                    try:
+                        return brain_shell_scoped(
+                            db, _caller_access(db), command, cwd, settings=settings
+                        )
+                    except HTTPException as exc:
+                        raise ToolError(str(exc.detail)) from None
+
+            return await asyncio.to_thread(run)
+
     @server.tool(title="Get Brain status", annotations=read_only)
     def brain_status() -> Any:
         """Return counts for sources, proposed knowledge, approved knowledge, and pending reviews."""
@@ -352,13 +376,9 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         kind: Annotated[
             str, Field(pattern="^(note|research|interview|decision|transcript)$")
         ] = "note",
-        sensitivity: Annotated[str, Field(pattern="^(private|internal|public)$")] = "private",
+        sensitivity: Annotated[str, Field(pattern="^(private|internal|public)$")] | None = None,
     ) -> Any:
-        """Capture raw material as a source and extract candidate proposals.
-
-        Eligible proposals may be auto-approved by workspace policy; inspect
-        the result status before treating captured material as approved.
-        """
+        """Capture raw material at your read ceiling and file proposals for human review."""
         scope, scopes_ops, principal_preview, credential_id = _caller_identity(
             with_credential_id=True
         )

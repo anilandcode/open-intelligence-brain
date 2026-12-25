@@ -7,11 +7,14 @@ import json
 import os
 
 import pytest
+from fastapi.testclient import TestClient
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
-from brain.config import get_settings
+from brain import mcp_hosted
+from brain.config import Settings, get_settings
 from brain.connections import StagedAction
 from brain.database import SessionLocal
 from brain.mcp_hosted import _caller_scope, build_hosted_mcp
@@ -85,6 +88,75 @@ class TestHostedMcpDiscovery:
         resp = client.get("/mcp/consent?rid=does-not-exist")
         assert resp.status_code == 400
         assert b"unknown or expired" in resp.content.lower()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_virtual_shell_registration_and_credential_scope(client, headers, monkeypatch, enabled):
+    monkeypatch.setattr(mcp_hosted, "_hosted_server", None)
+    monkeypatch.setattr(mcp_hosted, "_oauth_provider", None)
+    server = build_hosted_mcp(Settings(fs_enabled=enabled))
+    asgi = server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    with TestClient(asgi) as transport:
+
+        def rpc(token, method, params=None):
+            return transport.post(
+                "/mcp",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+            )
+
+        owner = headers["X-Brain-Token"]
+        listed = rpc(owner, "tools/list")
+        assert listed.status_code == 200, listed.text
+        tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+        assert ("brain_shell" in tools) is enabled
+        if not enabled:
+            return
+        assert tools["brain_shell"]["annotations"]["readOnlyHint"] is True
+
+        _seed_approved(client, headers)
+
+        def mint(scopes):
+            created = client.post(
+                "/api/v1/workspaces/default/tokens",
+                headers=headers,
+                json={"role": "admin", "scopes": scopes, "max_sensitivity": "internal"},
+            )
+            assert created.status_code == 201, created.text
+            return created.json()
+
+        def shell(token, command):
+            return rpc(
+                token, "tools/call", {"name": "brain_shell", "arguments": {"command": command}}
+            )
+
+        key = mint(["brain:read"])
+        root = shell(key["principal"], "ls /").json()["result"]["structuredContent"]
+        assert "knowledge\n" in root["stdout"] and "sources\n" not in root["stdout"]
+        result = shell(key["principal"], "cat /sources").json()["result"]["structuredContent"]
+        assert result["stderr"] == "No such file or directory\n"
+        result = shell(key["principal"], "find /knowledge -type f").json()["result"][
+            "structuredContent"
+        ]
+        assert result["stdout"] == ""
+        assert "Hosted" not in str(result)
+
+        ask_only = mint(["brain:ask"])
+        denied = shell(ask_only["principal"], "ls /").json()["result"]
+        assert denied["isError"] is True
+        assert "brain:read" in str(denied)
+        revoked = client.delete(f"/api/v1/workspaces/default/tokens/{key['id']}", headers=headers)
+        assert revoked.status_code == 204, revoked.text
+        denied = shell(key["principal"], "ls /")
+        assert denied.status_code == 401, denied.text
 
 
 class TestBrainTokenVerifier:
