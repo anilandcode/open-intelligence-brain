@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-
+- Suggest expiry dates for temporary facts; confirmed expiries leave current reads while preserving history.
 - REST read routes now enforce their operation scopes; existing scoped API keys are flagged for legacy broad reads rather than tightened automatically, and owners/admins can restrict them.
 - Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.
 

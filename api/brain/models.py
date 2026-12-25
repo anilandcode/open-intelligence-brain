@@ -257,6 +257,10 @@ class Proposal(Base):
     time_sensitive: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
     )
+    suggested_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    expiry_phrase: Mapped[str] = mapped_column(String(80), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
     source: Mapped[Source] = relationship(back_populates="proposals")

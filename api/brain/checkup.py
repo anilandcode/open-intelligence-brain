@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .access import ReadScope, WorkspaceAccess
@@ -79,11 +80,17 @@ def _suggest(content: str, start: int, statement: str) -> str | None:
 
 def build_checkup(db: Session, scope: ReadScope, limit: int = 20) -> Checkup:
     """Approved items no person has confirmed since approval, worst wording first."""
+    now = datetime.now(UTC)
+    unexpired = or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > now)
 
     def count(*where) -> int:
         return db.scalar(scope.apply(select(func.count(Knowledge.id)).where(*where), Knowledge))
 
-    unchecked = (Knowledge.status == "canonical", Knowledge.last_reviewed_at.is_(None))
+    unchecked = (
+        Knowledge.status == "canonical",
+        Knowledge.last_reviewed_at.is_(None),
+        unexpired,
+    )
     rows = db.execute(
         scope.apply(
             select(
@@ -121,7 +128,11 @@ def build_checkup(db: Session, scope: ReadScope, limit: int = 20) -> Checkup:
         }
     return Checkup(
         remaining=len(found),
-        kept=count(Knowledge.status == "canonical", Knowledge.last_reviewed_at.is_not(None)),
+        kept=count(
+            Knowledge.status == "canonical",
+            Knowledge.last_reviewed_at.is_not(None),
+            unexpired,
+        ),
         retired=count(Knowledge.status == "retired"),
         items=[
             CheckupItem(

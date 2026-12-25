@@ -84,6 +84,7 @@ action still blocks a restore or transfer into that workspace.
 - FastAPI API with 50+ endpoints covering sources, proposals, knowledge, workspaces, events, turns, proactivity, studio, routines, and usage.
 - SQLAlchemy persistence with SQLite locally and PostgreSQL in Compose.
 - Deterministic extraction provider for offline reliability.
+- Temporary-fact expiry suggestions are deterministic proposal metadata; reviewers confirm them, and expired knowledge remains in history but is excluded from current reads.
 - Engine abstraction (`engine.py`) with `DeterministicEngine` (local, always available) and `SupermemoryEngine` (hosted, optional, using Supermemory's v5 API; self-hosted deployments require `supermemory-server` ≥ 0.0.9). Engine failures degrade to empty, never block reads.
 - Harness layer: event intake (`harness.py`), deterministic triage with policy enforcement (`triage.py`), and turn orchestration with budgets, steering, suspension, and cooperative cancellation (`turns.py`).
 - Workspace isolation (`access.py`) with role-based access control, sensitivity scoping, and expiring/scoped tokens.

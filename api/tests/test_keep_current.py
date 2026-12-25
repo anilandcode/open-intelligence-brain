@@ -7,11 +7,11 @@ from mcp import Client
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from brain.access import ensure_default_workspace, grant_workspace
+from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.database import Base, engine
 from brain.extraction import looks_time_sensitive
 from brain.gardening import main as gardening_main
-from brain.mcp_server import mcp
+from brain.mcp_server import context_pack_scoped, mcp, search_brain_scoped
 from brain.messaging import HermesConfig, HermesMessenger
 from brain.models import DEFAULT_WORKSPACE_ID, AuditEvent, Knowledge, Workspace
 from brain.usage import track_usage
@@ -167,8 +167,34 @@ def test_expired_items_are_not_cited_as_answers(client, headers):
         json={"question": "What annual platform fee do enterprise customers pay per seat?"},
     ).json()
     assert answer["grounded"] is False
-    assert answer["near_matches"][0]["knowledge_id"] == item["id"]
-    assert answer["near_matches"][0]["expired"] is True
+    assert answer["citations"] == []
+    assert answer["near_matches"] == []
+    for path in ("/api/v1/knowledge", "/api/v1/search"):
+        results = client.get(path, headers=headers, params={"q": "annual platform fee"}).json()
+        assert item["id"] not in {row["id"] for row in results}
+    detail = client.get(f"/api/v1/knowledge/{item['id']}", headers=headers).json()
+    assert detail["expired"] is True
+    assert client.get(f"/api/v1/knowledge/{item['id']}/revisions", headers=headers).json()
+    assert item["id"] not in str(client.get("/api/v1/knowledge/checkup", headers=headers).json())
+    garden = client.get("/api/v1/gardening", headers=headers).json()
+    assert item["id"] in {row["knowledge_id"] for row in garden["expired"]}
+    today = client.get("/api/v1/today", headers=headers).json()
+    assert all(row["key"] != "gardening" for row in today["items"])
+    graph = client.get("/api/v1/graph", headers=headers).json()
+    graph_item = next(
+        memory
+        for document in graph["documents"]
+        for memory in document["memories"]
+        if memory["id"] == item["id"]
+    )
+    assert graph_item["isForgotten"] is True
+    assert graph_item["forgetAfter"]
+
+    scope = ReadScope(DEFAULT_WORKSPACE_ID, "owner")
+    mcp_search = search_brain_scoped("annual platform fee", 8, scope)
+    assert item["id"] not in {hit.knowledge_id for hit in mcp_search.items}
+    context = context_pack_scoped("annual platform fee", 8, 4000, scope)
+    assert item["id"] not in str(context)
 
 
 def test_due_items_are_cited_with_a_flag(client, headers):

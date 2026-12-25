@@ -6,6 +6,7 @@ the evidence chain and nothing that grants access.
 """
 
 import base64
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import func, select
@@ -128,6 +129,9 @@ def _evidence_chain(db: Session, workspace_id: str) -> list[tuple]:
 def test_transfer_into_a_new_empty_workspace_preserves_evidence_and_drops_credentials(client):
     _seed()
     backup = _acme_backup(client)
+    transferred_proposal = backup["proposals"][0]
+    transferred_proposal["suggested_expires_at"] = "2027-01-05T23:59:59.999999+00:00"
+    transferred_proposal["expiry_phrase"] = "until Jan 5"
     # A hand-built or foreign archive may smuggle access material; none of it travels.
     backup["workspace_grants"] = [{"principal": "token-a", "role": "owner"}]
     backup["api_credentials"] = [{"key_hash": "f" * 64, "role": "owner"}]
@@ -156,6 +160,19 @@ def test_transfer_into_a_new_empty_workspace_preserves_evidence_and_drops_creden
         source_chain = _evidence_chain(db, "ws_acme")
         assert source_chain
         assert _evidence_chain(db, "ws_nova") == source_chain
+        copied_proposal = db.scalar(
+            select(Proposal).where(
+                Proposal.workspace_id == "ws_nova",
+                Proposal.expiry_phrase == "until Jan 5",
+            )
+        )
+        assert copied_proposal is not None
+        copied_expiry = copied_proposal.suggested_expires_at
+        assert copied_expiry is not None
+        if copied_expiry.tzinfo is None:
+            copied_expiry = copied_expiry.replace(tzinfo=UTC)
+        assert copied_expiry == datetime.fromisoformat(transferred_proposal["suggested_expires_at"])
+        assert copied_proposal.expiry_phrase == "until Jan 5"
         revisions = db.scalars(
             select(KnowledgeRevision)
             .join(Knowledge, Knowledge.id == KnowledgeRevision.knowledge_id)

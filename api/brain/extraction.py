@@ -20,9 +20,11 @@ Ported pieces:
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 
 # code-chunk defaults ~1500 bytes per chunk; prose reads better a little smaller.
 MAX_CHUNK = 600
@@ -248,6 +250,130 @@ def looks_time_sensitive(statement: str) -> bool:
     lessons and principles mostly do not. Used only to suggest a review-by date.
     """
     return bool(_TIME_SENSITIVE.search(statement))
+
+
+_WEEKDAYS = {
+    name.lower(): index
+    for index, name in enumerate(
+        ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    )
+}
+_MONTH_NAMES = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+_MONTHS = {
+    value: index
+    for index, name in enumerate(_MONTH_NAMES, start=1)
+    for value in (name.lower(), name.lower()[:3])
+}
+_MONTH_DAY = r"(?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9})"
+_DATE_TARGET = re.compile(
+    rf"\b(?:until|till|through|by)\s+"
+    rf"(?P<target>\d{{4}}-\d{{2}}-\d{{2}}|{_MONTH_DAY}|"
+    r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b",
+    re.IGNORECASE,
+)
+_RELATIVE_EXPIRIES = (
+    re.compile(r"\b(?:today|tonight)\b", re.IGNORECASE),
+    re.compile(r"\btomorrow\b", re.IGNORECASE),
+    re.compile(r"\bthis\s+week\b", re.IGNORECASE),
+    re.compile(r"\bnext\s+week\b", re.IGNORECASE),
+    re.compile(r"\b(?:this\s+month|end\s+of\s+the\s+month)\b", re.IGNORECASE),
+    re.compile(r"\bfor\s+the\s+next\s+(\d+)\s+(days?|weeks?)\b", re.IGNORECASE),
+)
+
+
+def _end_of_day(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=UTC)
+
+
+def _expiry_target_date(target: str, reference: datetime) -> date | None:
+    lowered = target.lower()
+    if lowered in _WEEKDAYS:
+        offset = (_WEEKDAYS[lowered] - reference.weekday()) % 7
+        return reference.date() + timedelta(days=offset)
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", target):
+            candidate = datetime.strptime(target, "%Y-%m-%d").date()
+        else:
+            month_first = re.fullmatch(r"([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?", target)
+            day_first = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})", target)
+            if month_first:
+                month = _MONTHS.get(month_first.group(1).lower())
+                day = int(month_first.group(2))
+            elif day_first:
+                month = _MONTHS.get(day_first.group(2).lower())
+                day = int(day_first.group(1))
+            else:
+                return None
+            if month is None:
+                return None
+            candidate = datetime(reference.year, month, day).date()
+        if candidate < reference.date():
+            candidate = candidate.replace(year=candidate.year + 1)
+        return candidate
+    except (ValueError, OverflowError):
+        return None
+
+
+def suggest_expiry(statement: str, reference: datetime) -> tuple[datetime | None, str]:
+    """Return an explicit expiry suggestion without inferring from bare dates."""
+    reference = (
+        reference.replace(tzinfo=UTC) if reference.tzinfo is None else reference.astimezone(UTC)
+    )
+    candidates: list[tuple[int, str, datetime]] = []
+
+    for index, pattern in enumerate(_RELATIVE_EXPIRIES):
+        match = pattern.search(statement)
+        if match is None:
+            continue
+        phrase = match.group(0)
+        if index == 0:
+            day = reference.date()
+        elif index == 1:
+            day = reference.date() + timedelta(days=1)
+        elif index == 2:
+            day = reference.date() + timedelta(days=(6 - reference.weekday()) % 7)
+        elif index == 3:
+            day = reference.date() + timedelta(days=(6 - reference.weekday()) % 7 + 7)
+        elif index == 4:
+            day = datetime(
+                reference.year,
+                reference.month,
+                calendar.monthrange(reference.year, reference.month)[1],
+            ).date()
+        else:
+            count = int(match.group(1))
+            if count < 1:
+                continue
+            multiplier = 7 if match.group(2).lower().startswith("week") else 1
+            try:
+                day = reference.date() + timedelta(days=count * multiplier)
+            except OverflowError:
+                continue
+        candidates.append((match.start(), phrase, _end_of_day(day)))
+
+    match = _DATE_TARGET.search(statement)
+    if match:
+        day = _expiry_target_date(match.group("target"), reference)
+        if day is not None:
+            candidates.append((match.start(), match.group(0), _end_of_day(day)))
+
+    if not candidates:
+        return None, ""
+    _, phrase, expires_at = min(candidates, key=lambda candidate: candidate[0])
+    return expires_at, phrase[:80]
 
 
 def candidate_score(text: str, declared_type: str) -> float:
