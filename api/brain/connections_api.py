@@ -82,7 +82,17 @@ def _resolve_access(
 
 
 def _bridge_user(access: WorkspaceAccess) -> str:
-    return f"{access.actor_kind}:{access.actor_id or access.principal}"
+    """The bridge account owner key: unique, stable and bound to the workspace.
+
+    Never derived from a display preview or a raw token: previews collide
+    across keys and workspaces, and a raw legacy token is a secret. Legacy
+    grants carry no credential id, so they cannot own bridge accounts.
+    """
+    if access.actor_kind == "user" and access.actor_id:
+        return f"user:{access.workspace_id}:{access.actor_id}"
+    if access.actor_kind == "token" and access.credential_id:
+        return f"token:{access.workspace_id}:{access.credential_id}"
+    raise HTTPException(403, "bridge_requires_api_key_or_session")
 
 
 def _connection_read(raw: dict) -> ConnectionRead:
@@ -125,12 +135,14 @@ def _staged_read(row: StagedAction) -> StagedActionRead:
 def list_connections(
     access: WorkspaceAccess = Depends(_resolve_access), db: Session = Depends(get_db)
 ) -> list[ConnectionRead]:
+    require_scope(access, "connectors:manage")
+    bridge_user = _bridge_user(access)
     try:
         bridge = get_bridge()
     except BridgeNotConfigured:
         raise HTTPException(503, "bridge_not_configured") from None
     try:
-        raw = bridge.list_accounts(_bridge_user(access))
+        raw = bridge.list_accounts(bridge_user)
     except BridgeError as exc:
         raise HTTPException(502 if exc.status >= 500 else exc.status, exc.code) from exc
     return [_connection_read(item) for item in raw]
@@ -143,6 +155,7 @@ def start_link(
     db: Session = Depends(get_db),
 ) -> LinkStartRead:
     require_scope(access, "connectors:manage")
+    bridge_user = _bridge_user(access)
     settings = get_settings()
     # The provider must send the browser to the BROKER's callback: the broker
     # exchanges the code and then redirects to Open Brain's verifier with the
@@ -151,7 +164,7 @@ def start_link(
     try:
         bridge = get_bridge()
         result = bridge.start_link(
-            user_id=_bridge_user(access),
+            user_id=bridge_user,
             toolkit_slug=body.toolkit_slug,
             alias=body.alias,
             redirect_uri=redirect_uri,
@@ -218,9 +231,10 @@ def rename_connection(
     db: Session = Depends(get_db),
 ) -> dict:
     require_scope(access, "connectors:manage")
+    bridge_user = _bridge_user(access)
     try:
         bridge = get_bridge()
-        accounts = bridge.list_accounts(_bridge_user(access))
+        accounts = bridge.list_accounts(bridge_user)
     except BridgeNotConfigured:
         raise HTTPException(503, "bridge_not_configured") from None
     except BridgeError as exc:
@@ -246,9 +260,10 @@ def verify_link(
 ) -> VerifyRead:
     """Redeem the bridge's single-use session_uri as the signed-in caller."""
     require_scope(access, "connectors:manage")
+    bridge_user = _bridge_user(access)
     try:
         bridge = get_bridge()
-        result = bridge.complete_auth(session_uri=body.session_uri, user_id=_bridge_user(access))
+        result = bridge.complete_auth(session_uri=body.session_uri, user_id=bridge_user)
     except BridgeNotConfigured:
         raise HTTPException(503, "bridge_not_configured") from None
     except BridgeError as exc:
@@ -540,6 +555,7 @@ def approve_action(
         "approve",
         staged_action_id=row.id,
     )
+    bridge_user = _bridge_user(access)
     # Exactly-once: only one caller can move PENDING -> EXECUTING.
     claimed = db.execute(
         update(StagedAction)
@@ -552,7 +568,7 @@ def approve_action(
     try:
         bridge = get_bridge()
         result = bridge.call_tool(
-            user_id=_bridge_user(access),
+            user_id=bridge_user,
             pinned_aliases=[row.account_alias],
             tool_name=row.tool_name,
             arguments={**json.loads(row.payload_json or "{}"), "account": row.account_alias},
