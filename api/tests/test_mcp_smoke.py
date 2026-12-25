@@ -59,7 +59,7 @@ def _seed_full(db: Session, workspace_id: str):
 class TestMCPSmoke:
     """Verify the MCP tools work as expected."""
 
-    def test_capture_source_reports_auto_approval_status(self):
+    def test_capture_source_reports_proposed_status(self):
         from brain.mcp_server import capture_source_scoped
 
         with SessionLocal() as db:
@@ -80,9 +80,8 @@ class TestMCPSmoke:
 
         result = capture_source_scoped(
             scope,
-            title="Auto-approved MCP capture",
+            title="MCP capture for review",
             content="We believe test automation is essential for reliable distributed production deployments.",
-            sensitivity="internal",
             principal_preview="owner-key",
         )
 
@@ -94,9 +93,9 @@ class TestMCPSmoke:
                 db.scalars(select(Knowledge).where(Knowledge.source_id == result.source_id)).all()
             )
         assert source_proposals
-        assert any(proposal.status == "approved" for proposal in source_proposals)
-        assert canonical
-        assert result.status == "approved"
+        assert all(proposal.status == "proposed" for proposal in source_proposals)
+        assert not canonical
+        assert result.status == "awaiting_review"
         assert result.approved_count == sum(
             proposal.status == "approved" for proposal in source_proposals
         )

@@ -10,7 +10,11 @@ This is a personal-first demo with a deliberate path to stronger isolation. It i
 - CORS accepts only configured origins.
 - Input lengths, enumerated kinds, and sensitivity values are validated server-side.
 - No HTML from source content is injected into the UI.
-- No arbitrary shell, browser, SQL, or filesystem tool is exposed.
+- No arbitrary shell, browser, SQL, or filesystem tool is exposed. The optional
+  `brain_shell` interprets a fixed command set over database records and cannot
+  access the host shell or filesystem. It requires `brain:read`; the raw-source
+  subtree additionally requires `sources:read`. The caller's workspace and
+  sensitivity ceiling apply to the entire view.
 - No hosted-model call or telemetry is performed.
 - Secrets, local databases, and exports are excluded from Git.
 - Approval and rejection events are audited.

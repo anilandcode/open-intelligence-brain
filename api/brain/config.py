@@ -159,6 +159,16 @@ class Settings(BaseSettings):
     scratchpad_max_days: int = 30
     scratchpad_max_notes: int = 200
 
+    fs_enabled: bool = False
+    fs_max_command_chars: int = Field(default=2_000, gt=0)
+    fs_max_pipeline_stages: int = Field(default=8, gt=0)
+    fs_max_output_chars: int = Field(default=30_000, gt=0)
+    fs_max_stage_bytes: int = Field(default=2_000_000, gt=0)
+    fs_max_scan_bytes: int = Field(default=50_000_000, gt=0)
+    fs_timeout_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    fs_max_ls_entries: int = Field(default=500, gt=0)
+    fs_max_concurrent_per_credential: int = Field(default=2, gt=0)
+
     model_config = SettingsConfigDict(env_file=".env", env_prefix="BRAIN_", extra="ignore")
 
     @model_validator(mode="after")

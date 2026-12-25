@@ -3,9 +3,12 @@ from __future__ import annotations
 import re
 
 import pytest
+from sqlalchemy import func, select
 
 from brain import __version__
-from brain.access import ReadScope
+from brain.access import ReadScope, resolve_workspace
+from brain.credentials import create_api_credential
+from brain.database import SessionLocal
 from brain.mcp_hosted import build_hosted_mcp
 from brain.mcp_server import (
     capture_source_scoped,
@@ -13,7 +16,9 @@ from brain.mcp_server import (
     scratch_promote_scoped,
     scratch_write_scoped,
 )
-from brain.models import DEFAULT_WORKSPACE_ID
+from brain.models import DEFAULT_WORKSPACE_ID, Knowledge, Proposal, Source
+from brain.schemas import WorkspacePolicyUpdate
+from brain.services import update_workspace_policy
 
 LIMITED_SCOPES = [
     "brain:read",
@@ -22,6 +27,68 @@ LIMITED_SCOPES = [
     "memory:read",
     "graph:read",
 ]
+
+
+def test_mcp_owner_capture_never_auto_approves(client, headers):
+    with SessionLocal() as db:
+        bootstrap = resolve_workspace(db, headers["X-Brain-Token"])
+        update_workspace_policy(
+            db,
+            bootstrap.workspace_id,
+            WorkspacePolicyUpdate(
+                auto_approve_enabled=True,
+                auto_approve_types="belief,lesson,fact,decision",
+                auto_approve_max_sensitivity="private",
+                require_clean_critic=False,
+                require_zero_conflicts=False,
+            ),
+        )
+        key, _ = create_api_credential(
+            db, bootstrap.workspace, role="owner", scopes=["sources:write"]
+        )
+        db.commit()
+        access = resolve_workspace(db, key)
+        assert access.role == "owner"
+        scope = ReadScope.of(access)
+
+    result = capture_source_scoped(
+        scope,
+        title="Owner capture",
+        content="We believe production workloads need reliable distributed backups.",
+        scopes_ops=list(access.scopes) if access.scopes else None,
+        credential_id=access.credential_id,
+    )
+    assert result.proposal_count > 0
+    assert result.status == "awaiting_review"
+    assert result.approved_count == 0
+    assert result.knowledge_ids == []
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(Knowledge)) == 0
+        assert set(db.scalars(select(Proposal.status))) == {"proposed"}
+        assert db.get(Source, result.source_id).sensitivity == "private"
+
+
+@pytest.mark.parametrize(
+    ("maximum", "requested", "expected_error"),
+    [
+        ("public", None, PermissionError),
+        ("private", "internal", ValueError),
+        ("internal", "private", ValueError),
+    ],
+)
+def test_mcp_capture_does_not_write_outside_the_read_ceiling(
+    client, maximum, requested, expected_error
+):
+    with pytest.raises(expected_error, match="ceiling"):
+        capture_source_scoped(
+            ReadScope(DEFAULT_WORKSPACE_ID, "owner", maximum),
+            title="Capture at an invalid tier",
+            content="The credential should not create any source at an invalid tier.",
+            sensitivity=requested,
+            scopes_ops=["sources:write"],
+        )
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(Source)) == 0
 
 
 @pytest.fixture

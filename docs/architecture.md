@@ -126,6 +126,11 @@ action still blocks a restore or transfer into that workspace.
 - Hermes messaging (`messaging.py`) for digest and alert delivery.
 - Database migration support (`migrate.py`) for workspace, engine-link, and grant columns.
 - Read-only stdio MCP server for compatible local agents.
+- Optional virtual folders (`BRAIN_FS_ENABLED=true`): hosted and stdio
+  `brain_shell` interpret a bounded, read-only command set over live scoped
+  database records, without creating files or calling an engine. Knowledge,
+  history, and raw sources remain separate; citations use immutable source
+  versions and spans. Capture via MCP never auto-approves proposals.
 - Single-image Dockerfile for Cloud Run deployment with Cloud Build configs
   (rollback path). The live home is an Oracle Always Free VM: Caddy TLS in
   front of `brain.trulyagentic.io` (console + API + MCP) and
