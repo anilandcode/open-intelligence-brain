@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, Workflow } from "lucide-react";
-import type { AgentDefinition, AgentRun, AgentRunCreate, Job, JobSensitivity } from "./api";
+import type { AgentDefinition, AgentRun, AgentRunCreate, AgentWork, ExternalAgentKey, Job, JobSensitivity } from "./api";
 import { useBrainClient } from "./client";
 
 const sensitivities: JobSensitivity[] = ["public", "internal", "private"];
@@ -14,6 +14,7 @@ export function AgentRuns() {
   const client = useBrainClient();
   const [runs, setRuns] = useState<AgentRun[]>();
   const [agents, setAgents] = useState<AgentDefinition[]>();
+  const [work, setWork] = useState<AgentWork[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState("");
@@ -28,10 +29,14 @@ export function AgentRuns() {
     let timer = 0;
     async function refresh() {
       try {
-        const [runRows, agentRows] = await Promise.all([client.listAgentRuns(), client.listAgentDefinitions()]);
+        // The work queue needs its own scope; a session without it still sees runs.
+        const [runRows, agentRows, workRows] = await Promise.all([
+          client.listAgentRuns(), client.listAgentDefinitions(), client.listAgentWork().catch(() => [] as AgentWork[]),
+        ]);
         if (!active) return;
         setRuns(runRows);
         setAgents(agentRows);
+        setWork(Array.isArray(workRows) ? workRows : []);
         setError("");
         // Poll only while something is still moving.
         if (runRows.some(open)) timer = window.setTimeout(refresh, 3000);
@@ -65,12 +70,16 @@ export function AgentRuns() {
     const job_id = String(fields.get("job"));
     if (!job_id) { setFormError("Choose a job."); return; }
     const question = String(fields.get("question")).trim();
+    const external = fields.getAll("external") as ExternalAgentKey[];
+    const externalClient = String(fields.get("external_client") ?? "").trim();
     setBusy(true);
     setFormError("");
     try {
       const run = await client.dispatchAgentRun({
         job_id, agent: fields.get("agent") as AgentRunCreate["agent"], client: "web",
         ...(question ? { question } : {}), idempotency_key: crypto.randomUUID(),
+        ...(external.length ? { external_agents: external } : {}),
+        ...(external.length && externalClient ? { external_client: externalClient } : {}),
       });
       replace(run);
       setSelected(run.id);
@@ -94,7 +103,7 @@ export function AgentRuns() {
     }
   }
 
-  async function change(agent: AgentDefinition, update: { enabled?: boolean; max_sensitivity?: JobSensitivity }) {
+  async function change(agent: AgentDefinition, update: { enabled?: boolean; max_sensitivity?: JobSensitivity; external_allowed?: boolean }) {
     setAgentError("");
     try {
       const saved = await client.updateAgentDefinition(agent.key, update);
@@ -124,6 +133,15 @@ export function AgentRuns() {
         <option value="pipeline">Full pipeline</option>
         {agents?.map(agent => <option key={agent.key} value={agent.key}>{agent.name}</option>)}
       </select></label>
+      <fieldset className="agent-external">
+        <legend>Offer to outside workers</legend>
+        <p className="section-sub">A connected tool such as Claude Code, Codex or Hermes claims the step and reports a result. The Verifier always runs built in.</p>
+        {agents?.filter(agent => agent.key !== "verifier").map(agent => <label key={agent.key} className="agent-toggle">
+          <input type="checkbox" name="external" value={agent.key} disabled={busy || !agent.external_allowed || !agent.enabled} /> {agent.name}
+          {!agent.external_allowed && <small>kept built in</small>}
+        </label>)}
+        <label className="run-field">Only for this client (optional)<input name="external_client" maxLength={80} placeholder="codex" disabled={busy} /></label>
+      </fieldset>
       {formError && <p role="alert">{formError}</p>}
       <button className="primary-button" disabled={busy || jobs.length === 0}>{busy ? "Dispatching…" : "Dispatch"}</button>
     </form>}
@@ -146,6 +164,19 @@ export function AgentRuns() {
         ? <RunTree run={run} busy={busy} onCancel={() => void cancel(run)} />
         : <p className="job-card section-sub">Select a run to see its agents, routing decision and draft.</p>}
     </div>
+    <div className="job-list" role="group" aria-label="Outside work">
+      <h3>Outside work</h3>
+      {work.length === 0 && <p className="section-sub">No steps are offered to outside workers right now.</p>}
+      {work.map(item => <button key={item.work_id} type="button" className="job-row" onClick={() => setSelected(item.run_id)}>
+        <strong>{item.agent}: {item.question}</strong>
+        <span className="job-meta">
+          <span className="run-state agent-run-status" data-status={item.state === "claimed" ? "running" : "pending"}>{item.state}</span>
+          {item.worker ? <span>by {item.worker}</span> : <span>{item.assigned_client ? `waiting for ${item.assigned_client}` : "waiting for any worker"}</span>}
+          <span>Attempt {item.attempt_count}/{item.max_attempts}</span>
+          {item.progress && <span>{item.progress}</span>}
+        </span>
+      </button>)}
+    </div>
     <div className="job-list agent-registry" role="group" aria-label="Agent registry">
       <h3>Agent registry</h3>
       {agentError && <p role="alert">{agentError}</p>}
@@ -162,6 +193,10 @@ export function AgentRuns() {
           <span>Up to {agent.step_budget} steps</span>
         </span>
         <p className="section-sub">Cannot: {agent.forbidden_tool_classes.join(", ")}</p>
+        {agent.key === "verifier"
+          ? <p className="section-sub">Always runs built in, so a draft is never checked by the tool that wrote it.</p>
+          : <label className="agent-toggle"><input type="checkbox" checked={agent.external_allowed}
+            onChange={event => void change(agent, { external_allowed: event.target.checked })} /> Outside workers may run this</label>}
         <label className="run-field">Highest sensitivity {agent.name} may read<select value={agent.max_sensitivity}
           onChange={event => void change(agent, { max_sensitivity: event.target.value as JobSensitivity })}>
           {sensitivities.map(value => <option key={value}>{value}</option>)}
@@ -173,6 +208,45 @@ export function AgentRuns() {
 
 function RunState({ run }: { run: AgentRun }) {
   return <span className="run-state agent-run-status" data-status={run.status}>{run.status}</span>;
+}
+
+function overlapped(parts: AgentRun[]) {
+  const spans = parts.map(part => part.attempts[part.attempts.length - 1]).filter(Boolean)
+    .map(attempt => [Date.parse(attempt.started_at), attempt.finished_at ? Date.parse(attempt.finished_at) : Infinity]);
+  return spans.some(([start, end], index) => spans.some(([otherStart, otherEnd], other) => other !== index && start < otherEnd && otherStart < end));
+}
+
+function seconds(attempt: AgentRun["attempts"][number]) {
+  return attempt.finished_at ? ` · ${((Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000).toFixed(1)}s` : "";
+}
+
+function RunNode({ node }: { node: AgentRun }) {
+  const outside = node.executor === "external";
+  return <li>
+    <div className="job-meta">
+      <strong>{node.depth === 2 ? node.question : node.agent_key}</strong>
+      <RunState run={node} />
+      {node.stop_reason && node.stop_reason !== "done" && <span>{node.stop_reason}</span>}
+      <span>Steps {node.steps_used}/{node.step_budget}</span>
+      {outside && <span className="run-state agent-outside">Outside worker</span>}
+    </div>
+    {outside && open(node) && <p className="section-sub">
+      {node.status === "running" && node.leased_by
+        ? `Claimed by ${node.leased_by}${node.progress ? `: ${node.progress}` : ""}`
+        : `Offered, waiting for ${node.assigned_client ?? "any worker"} to claim it.`}
+    </p>}
+    {node.attempts.map(attempt => <div key={attempt.number} className="agent-attempt">
+      <span className="job-meta"><span>Attempt {attempt.number} · {attempt.worker_id}{seconds(attempt)}</span><span className="run-state">{attempt.status}</span></span>
+      {attempt.status !== "completed" && attempt.detail && <p className="section-sub">{attempt.detail}</p>}
+      {attempt.steps.length > 0 && <ul>{attempt.steps.map((step, index) => <li key={index}><code>{step.tool}</code> {step.summary}</li>)}</ul>}
+    </div>)}
+    {node.children.length > 0 && <>
+      <p className="section-sub agent-parallel">
+        {node.children.length} sub-runs{overlapped(node.children) ? ", ran in parallel" : ""}
+      </p>
+      <ol className="agent-tree agent-subruns" aria-label={`${node.agent_key} sub-runs`}>{node.children.map(part => <RunNode key={part.id} node={part} />)}</ol>
+    </>}
+  </li>;
 }
 
 function RunTree({ run, busy, onCancel }: { run: AgentRun; busy: boolean; onCancel: () => void }) {
@@ -192,29 +266,19 @@ function RunTree({ run, busy, onCancel }: { run: AgentRun; busy: boolean; onCanc
       <span>Time limit {run.time_budget_seconds}s</span>
       <span>Fan-out {run.children.length}/{run.fanout_budget}</span>
       <span>Reads up to {run.max_sensitivity}</span>
+      {routing.parallel && <span>Parallel: up to {routing.parallel.parallelism} at once</span>}
     </span>
     <section className="job-context" aria-label="Routing decision">
       <h4>Routing decision</h4>
       <p>{routing.reason || "No routing decision recorded."}</p>
       <p className="section-sub">Asked for: {routing.requested ?? "auto"} · Rule: {routing.rule ?? "none"}</p>
+      {routing.external && <p className="section-sub">Offered to outside workers: {routing.external.agents.join(", ")}{routing.external.client ? ` (only ${routing.external.client})` : ""}</p>}
       {routing.fallbacks?.length ? <ul className="agent-fallbacks">{routing.fallbacks.map((text, index) => <li key={index}>{text}</li>)}</ul> : null}
     </section>
     <section>
       <h4>Run tree</h4>
       <ol className="agent-tree">
-        {run.children.map(child => <li key={child.id}>
-          <div className="job-meta">
-            <strong>{child.agent_key}</strong>
-            <RunState run={child} />
-            {child.stop_reason && child.stop_reason !== "done" && <span>{child.stop_reason}</span>}
-            <span>Steps {child.steps_used}/{child.step_budget}</span>
-          </div>
-          {child.attempts.map(attempt => <div key={attempt.number} className="agent-attempt">
-            <span className="job-meta"><span>Attempt {attempt.number} · {attempt.worker_id}</span><span className="run-state">{attempt.status}</span></span>
-            {attempt.status !== "completed" && attempt.detail && <p className="section-sub">{attempt.detail}</p>}
-            {attempt.steps.length > 0 && <ul>{attempt.steps.map((step, index) => <li key={index}><code>{step.tool}</code> {step.summary}</li>)}</ul>}
-          </div>)}
-        </li>)}
+        {run.children.map(child => <RunNode key={child.id} node={child} />)}
       </ol>
       {run.children.length === 0 && <p className="section-sub">No agents were planned.</p>}
     </section>

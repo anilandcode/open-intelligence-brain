@@ -245,9 +245,16 @@ export type AgentKey = "researcher" | "summarizer" | "verifier";
 export type AgentDefinition = {
   key: AgentKey; version: number; name: string; description: string; builtin: boolean; enabled: boolean;
   capabilities: string[]; tool_classes: string[]; forbidden_tool_classes: string[];
-  max_sensitivity: JobSensitivity; step_budget: number; requires: string[];
+  max_sensitivity: JobSensitivity; step_budget: number; requires: string[]; external_allowed: boolean;
+};
+export type ExternalAgentKey = "researcher" | "summarizer";
+export type AgentWork = {
+  work_id: string; run_id: string; job_id: string; agent: string; question: string; state: "offered" | "claimed";
+  assigned_client: string | null; worker: string | null; attempt_count: number; max_attempts: number;
+  offered_at: string | null; lease_expires_at: string | null; heartbeat_at: string | null; progress: string;
 };
 export type AgentRunCreate = {
+  external_agents?: ExternalAgentKey[]; external_client?: string; external_claim_timeout_seconds?: number; parallelism?: number;
   job_id: string; question?: string; agent?: "auto" | "pipeline" | AgentKey; client?: string; idempotency_key?: string;
   step_budget?: number; time_budget_seconds?: number; spend_budget?: number; fanout_budget?: number; max_attempts?: number;
 };
@@ -270,7 +277,13 @@ export type AgentRun = {
   step_budget: number; steps_used: number; time_budget_seconds: number; spend_budget: number; spend_used: number;
   fanout_budget: number; max_attempts: number; attempt_count: number;
   created_at: string; started_at: string | null; finished_at: string | null;
-  routing: { requested?: string; plan?: string[]; rule?: string; reason?: string; fallbacks?: string[] };
+  routing: {
+    requested?: string; plan?: string[]; rule?: string; reason?: string; fallbacks?: string[];
+    parallel?: { sub_runs: number; parallelism: number };
+    external?: { agents: string[]; client: string | null; claim_timeout_seconds: number | null };
+  };
+  depth?: number; executor?: "builtin" | "external"; assigned_client?: string | null; leased_by?: string | null;
+  heartbeat_at?: string | null; progress?: string; parallelism?: number;
   output: AgentRunOutput; attempts: AgentRunAttempt[]; children: AgentRun[];
 };
 export type JobDetail = { job: Job; latest_checkpoint: JobCheckpoint | null; artifacts: JobArtifact[] };
@@ -1342,7 +1355,8 @@ export const api = {
     `/api/v1/jobs/${encodeURIComponent(id)}/checkpoint`, { method: "POST", body: JSON.stringify(payload) },
   ),
   listAgentDefinitions: () => request<AgentDefinition[]>("/api/v1/agents"),
-  updateAgentDefinition: (key: string, change: { enabled?: boolean; max_sensitivity?: JobSensitivity }) =>
+  listAgentWork: (limit = 30) => request<AgentWork[]>(`/api/v1/agent-work?${new URLSearchParams({ limit: String(limit) })}`),
+  updateAgentDefinition: (key: string, change: { enabled?: boolean; max_sensitivity?: JobSensitivity; external_allowed?: boolean }) =>
     request<AgentDefinition>(`/api/v1/agents/${encodeURIComponent(key)}`, { method: "PATCH", body: JSON.stringify(change) }),
   dispatchAgentRun: (payload: AgentRunCreate) =>
     request<AgentRun>("/api/v1/agent-runs", { method: "POST", body: JSON.stringify(payload) }),

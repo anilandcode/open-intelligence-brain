@@ -847,9 +847,22 @@ def _render_run(run: dict[str, Any], indent: int = 0) -> None:
     print(
         f"{pad}{run['agent_key']} {run['id']} {run['status']}{reason} "
         f"steps {run['steps_used']}/{run['step_budget']} attempts {run['attempt_count']}"
+        f"{_run_worker(run)}"
     )
     for child in run.get("children", []):
         _render_run(child, indent + 1)
+
+
+def _run_worker(run: dict[str, Any]) -> str:
+    if run.get("executor") != "external":
+        return ""
+    if run.get("status") == "running" and run.get("leased_by"):
+        progress = f": {run['progress']}" if run.get("progress") else ""
+        return f" [outside worker {run['leased_by']}{progress}]"
+    if run.get("status") == "pending":
+        reserved = f" for {run['assigned_client']}" if run.get("assigned_client") else ""
+        return f" [offered to outside workers{reserved}]"
+    return " [outside worker]"
 
 
 def _render_run_detail(run: dict[str, Any]) -> None:
@@ -857,6 +870,12 @@ def _render_run_detail(run: dict[str, Any]) -> None:
     routing = run.get("routing") or {}
     if routing.get("reason"):
         print(f"Routing: {routing['reason']}")
+    parallel = routing.get("parallel") or {}
+    if parallel.get("sub_runs"):
+        print(
+            f"Parallel: {parallel['sub_runs']} sub-runs, "
+            f"up to {parallel['parallelism']} at once"
+        )
     for fallback in routing.get("fallbacks", []):
         print(f"Fallback: {fallback}")
     output = run.get("output") or {}
@@ -893,7 +912,10 @@ def cmd_runs_agent_set(args: argparse.Namespace) -> int:
     return _connected_request(
         args,
         lambda client: client.update_agent_definition(
-            args.agent, enabled=enabled, max_sensitivity=args.max_sensitivity
+            args.agent,
+            enabled=enabled,
+            max_sensitivity=args.max_sensitivity,
+            external_allowed=None if args.external is None else args.external == "on",
         ),
         lambda agent: print(
             f"{agent['key']}: {'enabled' if agent['enabled'] else 'disabled'}, "
@@ -916,8 +938,129 @@ def cmd_runs_dispatch(args: argparse.Namespace) -> int:
             spend_budget=args.spend_budget,
             fanout_budget=args.fanout_budget,
             max_attempts=args.max_attempts,
+            external_agents=args.external or None,
+            external_client=args.external_client,
+            external_claim_timeout_seconds=args.external_claim_timeout,
+            parallelism=args.parallelism,
         ),
         _render_run_detail,
+    )
+
+
+def _load_json_arg(value: str | None, name: str) -> Any:
+    if value is None:
+        return None
+    text = Path(value[1:]).read_text() if value.startswith("@") else value
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"--{name} must be JSON or @file: {exc}") from exc
+
+
+def cmd_work_list(args: argparse.Namespace) -> int:
+    def render(rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            print("No work is offered to outside workers.")
+            return
+        for row in rows:
+            holder = f" by {row['worker']}" if row.get("worker") else ""
+            reserved = (
+                f" for {row['assigned_client']}" if row.get("assigned_client") else ""
+            )
+            progress = f": {row['progress']}" if row.get("progress") else ""
+            print(
+                f"{row['work_id']} {row['agent']} {row['state']}{holder}{reserved} "
+                f"attempt {row['attempt_count']}/{row['max_attempts']}{progress}"
+            )
+            print(f"  {row['question']}")
+
+    return _connected_request(
+        args, lambda client: client.list_agent_work(limit=args.limit), render
+    )
+
+
+def cmd_work_claim(args: argparse.Namespace) -> int:
+    def render(reply: dict[str, Any]) -> None:
+        work = reply.get("work")
+        if not work:
+            print(f"Nothing to claim ({reply.get('offered', 0)} offered).")
+            return
+        print(
+            f"Claimed {work['work_id']} ({work['agent']}, attempt "
+            f"{work['attempt']}/{work['max_attempts']}) on run {work['run_id']}"
+        )
+        print(f"Question: {work['question']}")
+        print(f"Lease token (shown once): {work['lease_token']}")
+        print(
+            f"Heartbeat every {work['heartbeat_seconds']}s; lease expires "
+            f"{work['lease_expires_at']}"
+        )
+        print(f"Instructions: {work['instructions']}")
+        for row in work.get("candidates", []):
+            print(f"  candidate {row['knowledge_id']}: {row['statement']}")
+
+    return _connected_request(
+        args,
+        lambda client: client.claim_agent_work(
+            args.worker_id,
+            client=args.client,
+            agents=args.agent or None,
+            job_id=args.job,
+            run_id=args.run,
+            lease_seconds=args.lease_seconds,
+        ),
+        render,
+    )
+
+
+def cmd_work_heartbeat(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.heartbeat_agent_work(
+            args.work_id,
+            args.lease_token,
+            progress=args.progress,
+            lease_seconds=args.lease_seconds,
+        ),
+        lambda lease: print(
+            f"{lease['work_id']} {lease['status']}; lease expires "
+            f"{lease['lease_expires_at']}"
+        ),
+    )
+
+
+def _render_work_result(reply: dict[str, Any]) -> None:
+    again = " (already recorded)" if reply.get("duplicate") else ""
+    reason = f" ({reply['reason']})" if reply.get("reason") else ""
+    print(f"{reply['work_id']} {reply['status']}{reason}{again}")
+    for item in reply.get("dropped", []):
+        print(f"Dropped: {item}")
+
+
+def cmd_work_result(args: argparse.Namespace) -> int:
+    output = _load_json_arg(args.output, "output")
+    steps = _load_json_arg(args.steps, "steps")
+    return _connected_request(
+        args,
+        lambda client: client.submit_agent_work_result(
+            args.work_id,
+            args.lease_token,
+            output=output,
+            status="failed" if args.failed else "completed",
+            error=args.error,
+            steps=steps,
+        ),
+        _render_work_result,
+    )
+
+
+def cmd_work_release(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.release_agent_work(
+            args.work_id, args.lease_token, reason=args.reason
+        ),
+        _render_work_result,
     )
 
 
@@ -2017,6 +2160,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_runs_agent_set.add_argument(
         "--max-sensitivity", choices=["public", "internal", "private"]
     )
+    p_runs_agent_set.add_argument(
+        "--external",
+        choices=["on", "off"],
+        help="Whether outside workers may run this agent's step",
+    )
     p_runs_agent_set.set_defaults(func=cmd_runs_agent_set)
     p_runs_dispatch = runs_sub.add_parser(
         "dispatch", parents=[common], help="Queue agents on a job"
@@ -2037,6 +2185,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_runs_dispatch.add_argument("--spend-budget", type=int)
     p_runs_dispatch.add_argument("--fanout-budget", type=int)
     p_runs_dispatch.add_argument("--max-attempts", type=int)
+    p_runs_dispatch.add_argument(
+        "--external",
+        action="append",
+        choices=["researcher", "summarizer"],
+        help="Offer this agent's step to outside workers (repeatable)",
+    )
+    p_runs_dispatch.add_argument(
+        "--external-client", help="Reserve offered steps for this client label"
+    )
+    p_runs_dispatch.add_argument(
+        "--external-claim-timeout",
+        type=int,
+        metavar="SECONDS",
+        help="Fall back to the built-in agent if nobody claims in time",
+    )
+    p_runs_dispatch.add_argument(
+        "--parallelism", type=int, help="Independent sub-runs to execute at once"
+    )
     p_runs_dispatch.set_defaults(func=cmd_runs_dispatch)
     p_runs_list = runs_sub.add_parser("list", parents=[common], help="List recent runs")
     p_runs_list.add_argument("--limit", type=int, default=30)
@@ -2052,6 +2218,54 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_runs_cancel.add_argument("run_id")
     p_runs_cancel.set_defaults(func=cmd_runs_cancel)
+    p_work = runs_sub.add_parser(
+        "work", parents=[common], help="Take and complete steps as an outside worker"
+    )
+    work_sub = p_work.add_subparsers(dest="work_action", required=True)
+    p_work_list = work_sub.add_parser(
+        "list", parents=[common], help="List offered and claimed steps"
+    )
+    p_work_list.add_argument("--limit", type=int, default=30)
+    p_work_list.set_defaults(func=cmd_work_list)
+    p_work_claim = work_sub.add_parser(
+        "claim", parents=[common], help="Claim one offered step"
+    )
+    p_work_claim.add_argument("worker_id", help="A stable name for this worker")
+    p_work_claim.add_argument("--client", default="openbrain-cli")
+    p_work_claim.add_argument(
+        "--agent", action="append", choices=["researcher", "summarizer"]
+    )
+    p_work_claim.add_argument("--job", help="Only steps on this job")
+    p_work_claim.add_argument("--run", help="Only steps of this run")
+    p_work_claim.add_argument("--lease-seconds", type=int)
+    p_work_claim.set_defaults(func=cmd_work_claim)
+    p_work_heartbeat = work_sub.add_parser(
+        "heartbeat", parents=[common], help="Keep a claim alive"
+    )
+    p_work_heartbeat.add_argument("work_id")
+    p_work_heartbeat.add_argument("lease_token")
+    p_work_heartbeat.add_argument("--progress", help="One line on what is happening")
+    p_work_heartbeat.add_argument("--lease-seconds", type=int)
+    p_work_heartbeat.set_defaults(func=cmd_work_heartbeat)
+    p_work_result = work_sub.add_parser(
+        "result", parents=[common], help="Report a step's result"
+    )
+    p_work_result.add_argument("work_id")
+    p_work_result.add_argument("lease_token")
+    p_work_result.add_argument("--output", help="Result as JSON, or @file")
+    p_work_result.add_argument("--steps", help="Steps taken as a JSON list, or @file")
+    p_work_result.add_argument(
+        "--failed", action="store_true", help="Report that the step failed"
+    )
+    p_work_result.add_argument("--error", help="Why it failed")
+    p_work_result.set_defaults(func=cmd_work_result)
+    p_work_release = work_sub.add_parser(
+        "release", parents=[common], help="Hand a claimed step back"
+    )
+    p_work_release.add_argument("work_id")
+    p_work_release.add_argument("lease_token")
+    p_work_release.add_argument("--reason")
+    p_work_release.set_defaults(func=cmd_work_release)
     p_runs_deliver = runs_sub.add_parser(
         "deliver",
         parents=[common],

@@ -66,6 +66,45 @@ describe("AgentRuns", () => {
     expect(await view.findByText("verifier is disabled in this workspace; its step was skipped.")).toBeTruthy();
   });
 
+  it("shows sub-runs that ran in parallel and the outside worker holding a step", async () => {
+    const { view } = setup();
+    fireEvent.click(await view.findByRole("button", { name: /^Which regions get the Quartz rollout first, and who signs off/ }));
+    const detail = within(view.getByRole("group", { name: "Run detail" }));
+    expect(detail.getByText("Parallel: up to 4 at once")).toBeTruthy();
+    expect(detail.getByText("2 sub-runs, ran in parallel")).toBeTruthy();
+    const parts = within(detail.getByRole("list", { name: "researcher sub-runs" }));
+    expect(parts.getByText("Which regions get the Quartz rollout first")).toBeTruthy();
+    expect(parts.getByText("who signs off the budget")).toBeTruthy();
+    expect(parts.getAllByText(/Attempt 1 · worker-1 · 1\.2s/)).toHaveLength(2);
+    expect(detail.getByText("Offered to outside workers: summarizer (only codex)")).toBeTruthy();
+    expect(detail.getByText("Outside worker")).toBeTruthy();
+    expect(detail.getByText("Claimed by ext:codex-1: Drafting two cited claims")).toBeTruthy();
+    const queue = within(view.getByRole("group", { name: "Outside work" }));
+    expect(queue.getByText("claimed")).toBeTruthy();
+    expect(queue.getByText("by ext:codex-1")).toBeTruthy();
+  });
+
+  it("offers a step to outside workers and keeps the Verifier built in", async () => {
+    const client = createDemoClient();
+    const dispatch = vi.spyOn(client, "dispatchAgentRun");
+    const { view } = setup(client);
+    const registry = within(await view.findByRole("group", { name: "Agent registry" }));
+    expect(await registry.findAllByRole("checkbox", { name: "Outside workers may run this" })).toHaveLength(2);
+    expect(registry.getByText(/Always runs built in/)).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Dispatch agents" }));
+    const form = within(await view.findByRole("form", { name: "Dispatch agents" }));
+    const offer = within(form.getByRole("group", { name: "Offer to outside workers" }));
+    expect(offer.queryByRole("checkbox", { name: /Verifier/ })).toBeNull();
+    fireEvent.click(offer.getByRole("checkbox", { name: /Summarizer/ }));
+    fireEvent.change(offer.getByLabelText(/Only for this client/), { target: { value: "hermes" } });
+    fireEvent.click(form.getByRole("button", { name: "Dispatch" }));
+    const detail = within(await view.findByRole("group", { name: "Run detail" }));
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ external_agents: ["summarizer"], external_client: "hermes" }));
+    expect(detail.getByText("Offered, waiting for hermes to claim it.")).toBeTruthy();
+    const queue = within(view.getByRole("group", { name: "Outside work" }));
+    expect(await queue.findByText("waiting for hermes")).toBeTruthy();
+  });
+
   it("offers a retry when runs cannot be loaded", async () => {
     const client = createDemoClient();
     const list = vi.spyOn(client, "listAgentRuns").mockRejectedValueOnce(new Error("Workspace offline."));

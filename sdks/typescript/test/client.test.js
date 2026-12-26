@@ -285,6 +285,38 @@ describe("@openbrain/sdk BrainClient", () => {
     ]);
   });
 
+  it("uses the outside-worker routes", async () => {
+    const calls = [];
+    const work = { work_id: "run_9", lease_token: "t".repeat(32) };
+    const landed = { work_id: "run_9", status: "completed", duplicate: false, dropped: [] };
+    const responses = [[], { work, offered: 1 }, { work_id: "run_9", status: "running" }, landed, landed];
+    const client = new BrainClient({
+      apiKey: "test-key",
+      fetch: async (url, options) => {
+        const parsed = new URL(url);
+        const body = options.body === undefined ? undefined : JSON.parse(options.body);
+        calls.push([options.method, parsed.pathname + parsed.search, body]);
+        return { ok: true, status: 200, json: async () => responses.shift() };
+      },
+    });
+    const claim = { worker_id: "codex-1", client: "codex", agents: ["researcher"] };
+    const beat = { lease_token: work.lease_token, progress: "Reading" };
+    const result = { lease_token: work.lease_token, output: { findings: [{ question: "Q", knowledge_ids: ["know_1"] }] } };
+    const release = { lease_token: work.lease_token, reason: "Closing" };
+    assert.deepEqual(await client.listAgentWork({ limit: 5 }), []);
+    assert.deepEqual((await client.claimAgentWork(claim)).work, work);
+    assert.equal((await client.heartbeatAgentWork("run_9", beat)).status, "running");
+    assert.deepEqual(await client.submitAgentWorkResult("run_9?x", result), landed);
+    assert.deepEqual(await client.releaseAgentWork("run_9", release), landed);
+    assert.deepEqual(calls, [
+      ["GET", "/api/v1/agent-work?limit=5", undefined],
+      ["POST", "/api/v1/agent-work/claim", claim],
+      ["POST", "/api/v1/agent-work/run_9/heartbeat", beat],
+      ["POST", "/api/v1/agent-work/run_9%3Fx/result", result],
+      ["POST", "/api/v1/agent-work/run_9/release", release],
+    ]);
+  });
+
   it("uses the connected-tool routes and payloads", async () => {
     const calls = [];
     const fakeFetch = async (url, options) => {

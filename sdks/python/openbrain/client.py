@@ -383,9 +383,14 @@ class Brain:
         *,
         enabled: bool | None = None,
         max_sensitivity: str | None = None,
+        external_allowed: bool | None = None,
     ) -> dict[str, Any]:
-        """Enable, disable, or cap the sensitivity of a built-in agent (admin only)."""
-        payload = {"enabled": enabled, "max_sensitivity": max_sensitivity}
+        """Enable, disable, cap, or keep built in a built-in agent (admin only)."""
+        payload = {
+            "enabled": enabled,
+            "max_sensitivity": max_sensitivity,
+            "external_allowed": external_allowed,
+        }
         agent = urllib.parse.quote(key, safe="")
         return self._request(
             "PATCH",
@@ -406,8 +411,15 @@ class Brain:
         spend_budget: int | None = None,
         fanout_budget: int | None = None,
         max_attempts: int | None = None,
+        external_agents: list[str] | None = None,
+        external_client: str | None = None,
+        external_claim_timeout_seconds: int | None = None,
+        parallelism: int | None = None,
     ) -> dict[str, Any]:
-        """Queue agents on a job. Repeating an idempotency key returns the same run."""
+        """Queue agents on a job. Repeating an idempotency key returns the same run.
+
+        Agents named in external_agents are offered to outside workers (claim_agent_work).
+        """
         payload = {
             "job_id": job_id,
             "question": question,
@@ -419,6 +431,10 @@ class Brain:
             "spend_budget": spend_budget,
             "fanout_budget": fanout_budget,
             "max_attempts": max_attempts,
+            "external_agents": external_agents,
+            "external_client": external_client,
+            "external_claim_timeout_seconds": external_claim_timeout_seconds,
+            "parallelism": parallelism,
         }
         return self._request(
             "POST",
@@ -443,6 +459,97 @@ class Brain:
         """Cancel a run and its unfinished child runs."""
         run = urllib.parse.quote(run_id, safe="")
         return self._request("POST", f"/api/v1/agent-runs/{run}/cancel")
+
+    def list_agent_work(self, *, limit: int = 30) -> list[dict[str, Any]]:
+        """List steps offered to outside workers or claimed by one."""
+        return self._request("GET", "/api/v1/agent-work", params={"limit": limit})
+
+    def claim_agent_work(
+        self,
+        worker_id: str,
+        *,
+        client: str | None = None,
+        agents: list[str] | None = None,
+        job_id: str | None = None,
+        run_id: str | None = None,
+        lease_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Take one offered step. "work" is None when nothing is on offer.
+
+        The lease token in the reply is shown once; send it with every
+        heartbeat and with the result.
+        """
+        payload = {
+            "worker_id": worker_id,
+            "client": client,
+            "agents": agents,
+            "job_id": job_id,
+            "run_id": run_id,
+            "lease_seconds": lease_seconds,
+        }
+        return self._request(
+            "POST",
+            "/api/v1/agent-work/claim",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def heartbeat_agent_work(
+        self,
+        work_id: str,
+        lease_token: str,
+        *,
+        progress: str | None = None,
+        lease_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Keep a claim alive. A 409 means stop: the lease moved or the run ended."""
+        payload = {
+            "lease_token": lease_token,
+            "progress": progress,
+            "lease_seconds": lease_seconds,
+        }
+        work = urllib.parse.quote(work_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/agent-work/{work}/heartbeat",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def submit_agent_work_result(
+        self,
+        work_id: str,
+        lease_token: str,
+        *,
+        output: dict[str, Any] | None = None,
+        status: str = "completed",
+        error: str | None = None,
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Report a step's result. It is stored as an unreviewed draft, once."""
+        payload = {
+            "lease_token": lease_token,
+            "status": status,
+            "output": output,
+            "error": error,
+            "steps": steps,
+        }
+        work = urllib.parse.quote(work_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/agent-work/{work}/result",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def release_agent_work(
+        self, work_id: str, lease_token: str, *, reason: str | None = None
+    ) -> dict[str, Any]:
+        """Hand a claimed step back so another worker can take it."""
+        payload = {"lease_token": lease_token, "reason": reason}
+        work = urllib.parse.quote(work_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/agent-work/{work}/release",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
 
     def stage_agent_run_delivery(
         self,

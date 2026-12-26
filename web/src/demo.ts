@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import { Conflict, type AgentDefinition, type AgentRun, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
+import { Conflict, type AgentDefinition, type AgentRun, type AgentWork, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -160,7 +160,7 @@ export function createDemoClient(): BrainClient {
   ] as const).map(([key, name, description, tools, requires, step_budget]) => ({
     key, name, description, version: 1, builtin: true, enabled: true, capabilities: [], tool_classes: [...tools],
     forbidden_tool_classes: ["approval", "canonical_write", "external_write"], max_sensitivity: "private",
-    step_budget, requires: [...requires],
+    step_budget, requires: [...requires], external_allowed: key !== "verifier",
   }));
   function sampleAgentRun(base: Pick<AgentRun, "id" | "question"> & Partial<AgentRun>): AgentRun {
     return {
@@ -182,7 +182,41 @@ export function createDemoClient(): BrainClient {
     knowledge_id: "sample-knowledge-1", statement: "Customer onboarding starts with a kickoff call in the first week.",
     source_id: "sample-source-1", source_title: "Onboarding playbook", excerpt: "Every new customer gets a kickoff call in week one.",
   };
+  const stamp = (seconds: number) => new Date(Date.parse("2026-01-12T09:30:00Z") + seconds * 1000).toISOString();
+  const subRun = (ordinal: number, question: string, extra: Partial<AgentRun>): AgentRun => sampleAgentRun({
+    id: `sample-run-3-researcher-${ordinal}`, question, parent_run_id: "sample-run-3-researcher", ordinal, agent_key: "researcher",
+    depth: 2, steps_used: 1, step_budget: 4, ...extra,
+  });
   const agentRuns: AgentRun[] = [
+    sampleAgentRun({
+      id: "sample-run-3", question: "Which regions get the Quartz rollout first, and who signs off the budget?", client: "claude-code",
+      status: "running", stop_reason: "", finished_at: null, steps_used: 2, spend_used: 240, parallelism: 4,
+      routing: {
+        requested: "auto", plan: ["researcher", "summarizer", "verifier"], rule: "default_pipeline",
+        reason: "Research, draft and verify is the default for an open request.", fallbacks: [],
+        parallel: { sub_runs: 2, parallelism: 4 }, external: { agents: ["summarizer"], client: "codex", claim_timeout_seconds: null },
+      },
+      children: [
+        sampleChild("sample-run-3", 0, "researcher", "Merged 2 sub-runs: 2 evidence item(s).", {
+          steps_used: 2,
+          attempts: [{ number: 1, worker_id: "worker-1", status: "completed", detail: "done", steps: [{ tool: "merge_sub_runs", summary: "Merged 2 sub-runs: 2 evidence item(s).", cost: 0 }], started_at: stamp(0), finished_at: stamp(1.3) }],
+          children: [
+            subRun(0, "Which regions get the Quartz rollout first", { attempts: [{ number: 1, worker_id: "worker-1", status: "completed", detail: "done", steps: [{ tool: "search_knowledge", summary: "1 grounded item(s) for: which regions get the Quartz rollout first", cost: 130 }], started_at: stamp(0), finished_at: stamp(1.2) }] }),
+            subRun(1, "who signs off the budget", { attempts: [{ number: 1, worker_id: "worker-1", status: "completed", detail: "done", steps: [{ tool: "search_knowledge", summary: "1 grounded item(s) for: who signs off the budget", cost: 110 }], started_at: stamp(0.1), finished_at: stamp(1.3) }] }),
+          ],
+        }),
+        sampleAgentRun({
+          id: "sample-run-3-summarizer", question: "", parent_run_id: "sample-run-3", ordinal: 1, agent_key: "summarizer", status: "running",
+          stop_reason: "", finished_at: null, step_budget: 4, executor: "external", assigned_client: "codex", leased_by: "ext:codex-1",
+          progress: "Drafting two cited claims", heartbeat_at: stamp(20),
+          attempts: [{ number: 1, worker_id: "ext:codex-1", status: "running", detail: "", steps: [], started_at: stamp(2), finished_at: null }],
+        }),
+        sampleAgentRun({
+          id: "sample-run-3-verifier", question: "", parent_run_id: "sample-run-3", ordinal: 2, agent_key: "verifier", status: "pending",
+          stop_reason: "", started_at: null, finished_at: null, attempt_count: 0, step_budget: 4,
+        }),
+      ],
+    }),
     sampleAgentRun({
       id: "sample-run-1", question: "Draft a handoff for the first week of customer onboarding; who sends the first recap?",
       steps_used: 4, spend_used: 410,
@@ -225,25 +259,45 @@ export function createDemoClient(): BrainClient {
       Object.assign(agent, change);
       return copy(agent);
     },
+    listAgentWork: async (limit = 30) => {
+      const rows: AgentWork[] = [];
+      const walk = (run: AgentRun, root: AgentRun) => {
+        if (run.executor === "external" && (run.status === "pending" || run.status === "running")) rows.push({
+          work_id: run.id, run_id: root.id, job_id: run.job_id, agent: run.agent_key, question: run.question || root.question,
+          state: run.status === "running" ? "claimed" : "offered", assigned_client: run.assigned_client ?? null,
+          worker: run.leased_by ?? null, attempt_count: run.attempt_count, max_attempts: run.max_attempts,
+          offered_at: run.created_at, lease_expires_at: null, heartbeat_at: run.heartbeat_at ?? null, progress: run.progress ?? "",
+        });
+        run.children.forEach(child => walk(child, root));
+      };
+      agentRuns.forEach(run => walk(run, run));
+      return copy(rows.slice(0, limit));
+    },
     listAgentRuns: async (limit = 30) => copy(agentRuns.slice(0, limit)),
     inspectAgentRun: async key => {
       const run = agentRuns.find(row => row.id === key);
       if (!run) throw new Error("Sample agent run unavailable.");
       return copy(run);
     },
-    dispatchAgentRun: async ({ job_id, question, agent = "auto", client: label = "web" }) => {
+    dispatchAgentRun: async ({ job_id, question, agent = "auto", client: label = "web", external_agents = [], external_client }) => {
       const goal = question?.trim() || sampleJob(job_id).job.goal;
       const requested = agent === "auto" || agent === "pipeline" ? ["researcher", "summarizer", "verifier"] : [...sampleAgents.find(row => row.key === agent)!.requires.flatMap(key => [...sampleAgents.find(row => row.key === key)!.requires, key]), agent];
       const plan = [...new Set(requested)].filter(key => sampleAgents.find(row => row.key === key)?.enabled);
       const fallbacks = [...new Set(requested)].filter(key => !plan.includes(key)).map(key => `${key} is disabled in this workspace; its step was skipped.`);
+      const offered = external_agents.filter(key => plan.includes(key) && sampleAgents.find(row => row.key === key)?.external_allowed);
+      for (const key of external_agents) if (plan.includes(key) && !offered.includes(key)) fallbacks.push(`${key} is kept built in for this workspace; it was not offered to outside workers.`);
       const run = sampleAgentRun({
         id: id("sample-run"), job_id, question: goal, client: label, status: "pending", stop_reason: "", steps_used: 0,
         started_at: null, finished_at: null, attempt_count: 0,
-        routing: { requested: agent, plan, rule: agent === "auto" ? "default_pipeline" : "explicit_agent", reason: agent === "auto" ? "Research, draft and verify is the default for an open request." : `The caller asked for ${agent}.`, fallbacks },
+        routing: {
+          requested: agent, plan, rule: agent === "auto" ? "default_pipeline" : "explicit_agent", reason: agent === "auto" ? "Research, draft and verify is the default for an open request." : `The caller asked for ${agent}.`, fallbacks,
+          ...(offered.length ? { external: { agents: offered, client: external_client ?? null, claim_timeout_seconds: null } } : {}),
+        },
       });
       run.children = plan.map((key, ordinal) => sampleAgentRun({
         id: `${run.id}-${key}`, question: goal, parent_run_id: run.id, ordinal, agent_key: key, status: "pending", stop_reason: "",
         started_at: null, finished_at: null, attempt_count: 0, step_budget: 4,
+        ...((offered as string[]).includes(key) ? { executor: "external" as const, assigned_client: external_client ?? null } : {}),
       }));
       agentRuns.unshift(run);
       return copy(run);
@@ -251,7 +305,7 @@ export function createDemoClient(): BrainClient {
     cancelAgentRun: async key => {
       const run = agentRuns.find(row => row.id === key);
       if (!run) throw new Error("Sample agent run unavailable.");
-      for (const row of [run, ...run.children]) {
+      for (const row of [run, ...run.children, ...run.children.flatMap(child => child.children)]) {
         if (row.status === "pending" || row.status === "running") Object.assign(row, { status: "canceled", stop_reason: "Canceled by Demo workspace", finished_at: date() });
       }
       return copy(run);
