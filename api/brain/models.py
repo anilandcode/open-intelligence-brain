@@ -568,6 +568,7 @@ class AgentRun(Base):
     max_sensitivity: Mapped[str] = mapped_column(String(16), default="internal")
     credential_id: Mapped[str | None] = mapped_column(String(64))
     user_id: Mapped[str | None] = mapped_column(String(64))
+    dispatch_grant_id: Mapped[str | None] = mapped_column(String(32))
     requested_by: Mapped[str] = mapped_column(String(160), default="")
     client: Mapped[str] = mapped_column(String(80), default="api")
     idempotency_key: Mapped[str | None] = mapped_column(String(80))
@@ -580,6 +581,10 @@ class AgentRun(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     leased_by: Mapped[str | None] = mapped_column(String(60))
+    lease_fence_token: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    lease_principal: Mapped[str | None] = mapped_column(String(80))
+    lease_max_sensitivity: Mapped[str | None] = mapped_column(String(16))
+    result_idempotency_key: Mapped[str | None] = mapped_column(String(80), default=None)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Who executes this step: the built-in worker, or an outside tool that
     # claims it over the worker protocol. An outside worker's lease is fenced

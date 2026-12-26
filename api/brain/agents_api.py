@@ -7,6 +7,16 @@ from sqlalchemy.orm import Session
 
 from .access import WorkspaceAccess, resolve_request_access
 from .database import get_db
+from .external_workers import (
+    WorkerClaim,
+    WorkerHeartbeat,
+    WorkerHeartbeatRead,
+    WorkerLeaseRead,
+    WorkerResult,
+    claim,
+    heartbeat,
+)
+from .external_workers import submit_result as submit_run_result
 from .orchestrator import (
     AgentRead,
     AgentUpdate,
@@ -71,6 +81,23 @@ def change_agent(key: str, payload: AgentUpdate, db: Database, access: Caller) -
 @router.post("/agent-runs", status_code=201)
 def dispatch(payload: RunCreate, db: Database, access: Caller) -> RunDetail:
     return dispatch_run(db, access, payload)
+
+
+@router.post("/agent-runs/claim")
+def worker_claim(payload: WorkerClaim, db: Database, access: Caller) -> list[WorkerLeaseRead]:
+    return claim(db, access, payload)
+
+
+@router.post("/agent-runs/{run_id}/heartbeat")
+def worker_heartbeat(
+    run_id: str, payload: WorkerHeartbeat, db: Database, access: Caller
+) -> WorkerHeartbeatRead:
+    return heartbeat(db, access, run_id, payload)
+
+
+@router.post("/agent-runs/{run_id}/result")
+def worker_result(run_id: str, payload: WorkerResult, db: Database, access: Caller) -> RunDetail:
+    return submit_run_result(db, access, run_id, payload)
 
 
 @router.get("/agent-runs")

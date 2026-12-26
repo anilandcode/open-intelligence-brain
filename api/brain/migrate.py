@@ -489,6 +489,31 @@ def ensure_agent_tables() -> None:
         )
 
 
+def add_agent_run_fence_columns() -> list[str]:
+    """Add external lease and dispatch authority metadata to existing runs."""
+    added = []
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        if not inspector.has_table("agent_runs"):
+            return added
+        existing = {column["name"] for column in inspector.get_columns("agent_runs")}
+        for name, definition in (
+            ("lease_fence_token", "INTEGER NOT NULL DEFAULT 0"),
+            ("lease_principal", "VARCHAR(80)"),
+            ("lease_max_sensitivity", "VARCHAR(16)"),
+            ("result_idempotency_key", "VARCHAR(80)"),
+            ("dispatch_grant_id", "VARCHAR(32)"),
+        ):
+            if name in existing:
+                continue
+            if_not_exists = "IF NOT EXISTS " if connection.dialect.name == "postgresql" else ""
+            connection.execute(
+                text(f"ALTER TABLE agent_runs ADD COLUMN {if_not_exists}{name} {definition}")
+            )
+            added.append(f"agent_runs.{name}")
+    return added
+
+
 def ensure_timeline_schema() -> None:
     from .models import EpisodicEvent
 

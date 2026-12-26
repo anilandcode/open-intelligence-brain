@@ -97,6 +97,7 @@ from .middleware import (
 )
 from .migrate import (
     add_agent_access_columns,
+    add_agent_run_fence_columns,
     add_audit_actor_columns,
     add_capture_approval_mode_schema,
     add_content_screening_columns,
@@ -321,6 +322,7 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     ensure_job_tables()
     ensure_agent_tables()
+    add_agent_run_fence_columns()
     ensure_timeline_schema()
     oauth_app_tables = ensure_plugin_oauth_apps_table()
     if oauth_app_tables:
