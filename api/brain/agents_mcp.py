@@ -11,6 +11,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from .access import AccessDenied, WorkspaceAccess, set_workspace_context
+from .agency_personas import PersonaDetailRead, PersonaSummaryRead, get_persona, list_personas
 from .database import SessionLocal
 from .orchestrator import (
     AgentRead,
@@ -63,6 +64,24 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
     def agent_list() -> list[AgentRead]:
         """List the agents a run can use and what each is allowed to do."""
         return run(list_agents)
+
+    @server.tool(title="List specialist personas", annotations=read_only)
+    def persona_list(
+        query: str | None = None,
+        division: str | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 30,
+    ) -> list[PersonaSummaryRead]:
+        """Browse specialist prompt templates without running an agent."""
+        return run(lambda _db, _access: list_personas(query, division, limit))
+
+    @server.tool(title="Get a specialist persona", annotations=read_only)
+    def persona_get(
+        slug: str,
+        task: Annotated[str | None, Field(max_length=4_000)] = None,
+        job_id: str | None = None,
+    ) -> PersonaDetailRead:
+        """Read a persona prompt with Open Brain guidance and an optional handoff."""
+        return run(lambda _db, _access: get_persona(slug, task, job_id))
 
     @server.tool(title="Dispatch agents on a job", annotations=write)
     def agent_run_dispatch(
