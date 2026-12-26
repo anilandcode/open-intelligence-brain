@@ -1,0 +1,7 @@
+codex-cli 0.180.0
+Added global MCP server 'open-brain'.
+Name        Url                        Bearer Token Env Var  Status   Auth        
+open-brain  http://127.0.0.1:8000/mcp  BRAIN_TOKEN           enabled  Bearer token
+[mcp_servers.open-brain]
+url = "http://127.0.0.1:8000/mcp"
+bearer_token_env_var = "BRAIN_TOKEN"

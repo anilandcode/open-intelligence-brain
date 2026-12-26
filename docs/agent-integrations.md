@@ -9,6 +9,10 @@ and governance boundary:
 3. **Legacy HTTP adapter** at `/api/v1/mcp/*` — simple JSON tools/call for
    agents that cannot speak Streamable HTTP yet.
 
+Which clients can use which surface, with the setup that was checked for each
+(Claude Code, Codex, Gemini, Antigravity, Grok Build, Grok Bot, grok.com, ChatGPT
+and Hermes Agent), is in the [client capability matrix](client-capability-matrix.md).
+
 For connected provider tools from a terminal, see the
 [Python SDK and CLI connected-tools guide](../sdks/python/README.md#connected-tools).
 It covers plugin connections, untrusted read results, staged writes, and
