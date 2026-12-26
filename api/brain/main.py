@@ -956,7 +956,7 @@ def create_workspace(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user")
         add_member(db, workspace, user, role="owner")
     elif access.credential_id is not None:
-        from .credentials import create_api_credential
+        from .credentials import capped_expiry, create_api_credential
 
         creator = db.get(ApiCredential, access.credential_id)
         owner_token, _ = create_api_credential(
@@ -967,11 +967,20 @@ def create_workspace(
             scopes=sorted(access.scopes) if access.scopes else None,
             max_sensitivity=access.max_sensitivity,
             owner_user_id=creator.owner_user_id if creator is not None else None,
+            expires_at=capped_expiry(db, None, credential_id=access.credential_id),
         )
     else:
         # Legacy plaintext grant: here the principal is the caller's raw secret.
+        from .credentials import capped_expiry
+
         try:
-            grant_workspace(db, workspace, access.principal, role="owner")
+            grant_workspace(
+                db,
+                workspace,
+                access.principal,
+                role="owner",
+                expires_at=capped_expiry(db, None, grant_id=access.grant_id),
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1010,7 +1019,7 @@ def create_workspace_token(
     if workspace.id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from .credentials import create_api_credential, validate_scopes
+    from .credentials import capped_expiry, create_api_credential, validate_scopes
 
     scopes = payload.scopes
     if scopes is None and payload.scope:
@@ -1055,6 +1064,9 @@ def create_workspace_token(
     expires_at = None
     if payload.expires_in_hours is not None:
         expires_at = datetime.now(UTC) + timedelta(hours=payload.expires_in_hours)
+    expires_at = capped_expiry(
+        db, expires_at, credential_id=access.credential_id, grant_id=access.grant_id
+    )
     owner_user_id = access.actor_id if access.actor_kind == "user" else None
     raw, cred = create_api_credential(
         db,

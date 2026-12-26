@@ -22,6 +22,7 @@ from .access import (
     require_scope,
     resolve_request_access,
 )
+from .checkup import retire_knowledge
 from .database import get_db
 from .models import Knowledge, Proposal, now_utc
 from .schemas import SourceCreate
@@ -29,7 +30,6 @@ from .services import (
     approve_proposal,
     create_source_with_proposals,
     search_knowledge,
-    supersede_knowledge,
 )
 
 log = logging.getLogger(__name__)
@@ -107,6 +107,15 @@ def create_memories(
 ) -> dict[str, Any]:
     """Ingest conversational text or messages, deriving span-verified memories."""
     require_scope(actor, "memory:write")
+    require_scope(actor, "sources:write")
+    sensitivity = next(
+        (level for level in ("internal", "public") if level in actor.permitted), None
+    )
+    if sensitivity is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This credential has no sensitivity level it may write",
+        )
     # 1. Extract raw content
     if payload.messages:
         content = "\n".join(f"{m.role.capitalize()}: {m.content}" for m in payload.messages)
@@ -125,10 +134,12 @@ def create_memories(
             title=title,
             content=content,
             kind="note",
-            sensitivity="internal",
+            sensitivity=sensitivity,
         ),
         actor.workspace_id,
         actor=actor,
+        # Canonical memories come only from the approval checks below.
+        allow_auto_approval=False,
     )
 
     # 2. Collect derived proposals
@@ -138,10 +149,12 @@ def create_memories(
 
     results: list[dict[str, Any]] = []
 
-    # 3. If auto_approve is True (standard for Mem0 parity), approve proposals to canonical
-    if payload.auto_approve and actor.has_scope("reviews:write") and proposals:
-        for prop in proposals:
+    # 3. Approve only what this caller could approve through the review endpoint
+    approve = payload.auto_approve and actor.has_scope("reviews:write")
+    for prop in proposals:
+        if approve:
             try:
+                require_in_workspace(db, actor, Proposal, prop.id)
                 # If Conflict Radar detected a conflict, resolve or supersede
                 supersedes_id = prop.conflict_with_id if prop.conflict_with_id else None
                 k = approve_proposal(
@@ -163,21 +176,20 @@ def create_memories(
                         "conflict_note": prop.conflict_note,
                     }
                 )
+                continue
             except Exception as exc:
+                db.rollback()
                 log.warning("Mem0 auto-approval failed for proposal %s: %s", prop.id, exc)
+        results.append(
+            {
+                "id": prop.id,
+                "memory": prop.statement,
+                "event": "PROPOSED",
+                "conflict_detected": bool(prop.conflict_with_id),
+            }
+        )
 
-    elif proposals:
-        # Proposals staged for review
-        for prop in proposals:
-            results.append(
-                {
-                    "id": prop.id,
-                    "memory": prop.statement,
-                    "event": "PROPOSED",
-                    "conflict_detected": bool(prop.conflict_with_id),
-                }
-            )
-    else:
+    if not proposals:
         # Fallback: if deterministic extractor did not create long enough propositions,
         # create a single proposal & memory from content
         results.append(
@@ -245,7 +257,7 @@ def delete_memory(
     db: Session = Depends(get_db),
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
-    """Soft delete / supersede a memory."""
+    """Retire a memory: it leaves search and answers, and its history stays."""
     require_scope(actor, "memory:write")
     require_scope(actor, "reviews:write")
     try:
@@ -254,12 +266,9 @@ def delete_memory(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found"
         ) from None
-    supersede_knowledge(
-        db,
-        item,
-        statement=item.statement,
-        rationale="Deleted via Mem0 compatibility endpoint",
-        change_note="Deleted via Mem0 API",
-        actor=actor,
-    )
+    if item.status != "retired":
+        try:
+            retire_knowledge(db, item, "Deleted via Mem0 API", actor=actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {"message": "Memory deleted successfully"}

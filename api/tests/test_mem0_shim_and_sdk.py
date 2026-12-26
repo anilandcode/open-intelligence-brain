@@ -39,7 +39,7 @@ class TestMem0CompatibilityShim:
             json={
                 "role": "admin",
                 "max_sensitivity": "private",
-                "scopes": ["memory:write"],
+                "scopes": ["memory:write", "sources:write"],
             },
         )
         assert token.status_code == 201, token.text
