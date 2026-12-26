@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     # reach the API, so the boot guard refuses the published default owner token.
     bind_host: str = "127.0.0.1"
 
+    # Extra Host header values the API answers to, comma-separated (`*.example.com`
+    # wildcards allowed). Loopback names and the host of `public_base_url` are
+    # always allowed; any other Host gets a 400, which stops DNS rebinding.
+    allowed_hosts: str = ""
+
     # Gmail push is disabled unless the operator configures a Pub/Sub topic and
     # the authenticated push subscription's audience and service account.
     google_pubsub_topic: str = ""

@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import operations
 from . import turns as harness_turns
@@ -53,9 +54,12 @@ from .connections_api import router as connections_router
 from .connectors import ConnectorError, ingest_fetched
 from .database import Base, SessionLocal, engine, get_db
 from .deploy_guard import (
+    LoopbackOnlyMiddleware,
     check_owner_token,
     report_or_retire_stale_owner_grants,
+    serves_loopback_only,
     should_seed_demo,
+    trusted_hosts,
 )
 from .entities import (
     clean_refs,
@@ -585,6 +589,10 @@ app.add_middleware(
         "MCP-Protocol-Version",
     ],
 )
+if serves_loopback_only(settings):
+    app.add_middleware(LoopbackOnlyMiddleware)
+# Outermost: a request whose Host is not ours (DNS rebinding) never reaches a route.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts(settings), www_redirect=False)
 
 
 def resolve_access(

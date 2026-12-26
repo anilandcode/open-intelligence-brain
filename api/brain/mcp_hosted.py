@@ -45,6 +45,7 @@ from .config import Settings, get_settings
 from .connections import StagedAction
 from .credentials import api_credential_is_active
 from .database import SessionLocal
+from .deploy_guard import trusted_hosts
 from .jobs_mcp import register_job_tools
 from .mcp_oauth import (
     SCOPE_DEFAULT,
@@ -740,6 +741,27 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     return server
 
 
+def mcp_transport_security(settings: Settings) -> TransportSecuritySettings:
+    """DNS-rebinding protection: the app's trusted hosts, and only their origins."""
+    hosts = trusted_hosts(settings)
+    exact = [host for host in hosts if not host.startswith("*")]
+    origins = [
+        f"{scheme}://{host}{port}"
+        for host in exact
+        for scheme in ("http", "https")
+        for port in ("", ":*")
+    ]
+    origins.extend(settings.allowed_origins)
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[entry for host in exact for entry in (host, f"{host}:*")],
+        allowed_origins=origins,
+        # The app-level TrustedHostMiddleware also checks Host and is the only
+        # one that understands `*.example.com` patterns.
+        validate_host=len(exact) == len(hosts),
+    )
+
+
 def build_hosted_mcp_asgi(settings: Settings | None = None):
     """Return (starlette_app, session_manager) for mounting on the FastAPI app."""
     global _mcp_asgi, _session_manager, _streamable_asgi
@@ -748,7 +770,6 @@ def build_hosted_mcp_asgi(settings: Settings | None = None):
 
     settings = settings or get_settings()
     server = build_hosted_mcp(settings)
-    # host not localhost → no DNS-rebinding lock; Cloud Run needs this.
     # stateless_http=True survives scale-to-zero without sticky MCP sessions.
     # json_response=True keeps single-request tool calls simple for tests/clients.
     asgi = server.streamable_http_app(
@@ -756,7 +777,7 @@ def build_hosted_mcp_asgi(settings: Settings | None = None):
         stateless_http=True,
         json_response=True,
         host="0.0.0.0",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        transport_security=mcp_transport_security(settings),
     )
     assert _oauth_provider is not None
     auth_routes = hashed_client_auth_routes(_oauth_provider)
