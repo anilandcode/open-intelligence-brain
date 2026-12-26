@@ -92,6 +92,7 @@ class DraftSectionRead(BaseModel):
     ordinal: int
     title: str
     content: str
+    content_withheld: bool = False
     created_at: datetime
     citations: list[DraftCitationRead] = Field(default_factory=list)
     knowledge_items: list[dict] = Field(default_factory=list)

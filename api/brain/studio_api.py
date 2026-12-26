@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from .access import (
     ReadScope,
     WorkspaceAccess,
+    require_any_scope,
     require_in_workspace,
     require_scope,
     resolve_request_access,
@@ -73,14 +74,45 @@ def _read_scope(access: WorkspaceAccess = Depends(_resolve_access)) -> ReadScope
     return ReadScope.of(access)
 
 
-def _require_private_read(access: WorkspaceAccess) -> None:
-    if access.max_sensitivity is not None and "private" not in access.permitted:
-        raise HTTPException(status_code=404, detail="Not found")
+def _hidden_by_credential_ceiling(access: WorkspaceAccess) -> bool:
+    return access.max_sensitivity is not None and "private" not in access.permitted
+
+
+def _require_studio_read(access: WorkspaceAccess) -> bool:
+    """Refuse scoped keys without a read operation; report whether records are hidden."""
+    require_any_scope(access, "sources:read", "brain:read")
+    return _hidden_by_credential_ceiling(access)
+
+
+def _readable_citations(
+    db: Session, access: WorkspaceAccess, citations: list[DraftCitation]
+) -> tuple[list[Knowledge], bool]:
+    """Knowledge the caller may read behind these citations, and whether any is withheld.
+
+    Section text copies cited statements and excerpts, so a section citing
+    knowledge above the caller's ceiling must not be returned or edited by them.
+    """
+    readable: list[Knowledge] = []
+    withheld = False
+    for c in citations:
+        try:
+            readable.append(require_in_workspace(db, access, Knowledge, c.knowledge_id))
+        except HTTPException:
+            withheld = True
+    return readable, withheld
+
+
+def _require_section_readable(db: Session, access: WorkspaceAccess, section_id: str) -> None:
+    citations = list(
+        db.scalars(select(DraftCitation).where(DraftCitation.section_id == section_id)).all()
+    )
+    if _readable_citations(db, access, citations)[1]:
+        raise HTTPException(status_code=404, detail="Section not found")
 
 
 def _require_studio_write(access: WorkspaceAccess) -> None:
     require_scope(access, "sources:write")
-    if access.max_sensitivity is not None and "private" not in access.permitted:
+    if _hidden_by_credential_ceiling(access):
         raise HTTPException(
             status_code=403,
             detail="This credential cannot write Studio records at its effective sensitivity ceiling",
@@ -96,7 +128,7 @@ def list_interviews(
     db: Session = Depends(get_db),
 ):
     """List interview sessions in the workspace."""
-    if access.max_sensitivity is not None and "private" not in access.permitted:
+    if _require_studio_read(access):
         return []
     sessions = list(
         db.scalars(
@@ -182,7 +214,8 @@ def get_interview(
     db: Session = Depends(get_db),
 ):
     """Get an interview session with all questions and responses."""
-    _require_private_read(access)
+    if _require_studio_read(access):
+        raise HTTPException(status_code=404, detail="Not found")
     session = db.get(InterviewSession, session_id)
     if session is None or session.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Interview not found")
@@ -373,7 +406,7 @@ def list_drafts(
     db: Session = Depends(get_db),
 ):
     """List drafts in the workspace."""
-    if access.max_sensitivity is not None and "private" not in access.permitted:
+    if _require_studio_read(access):
         return []
     drafts = list(
         db.scalars(
@@ -448,7 +481,8 @@ def get_draft(
     db: Session = Depends(get_db),
 ):
     """Get a draft with all sections and citations."""
-    _require_private_read(access)
+    if _require_studio_read(access):
+        raise HTTPException(status_code=404, detail="Not found")
     draft = db.get(Draft, draft_id)
     if draft is None or draft.workspace_id != access.workspace_id:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -466,29 +500,24 @@ def get_draft(
             db.scalars(select(DraftCitation).where(DraftCitation.section_id == s.id)).all()
         )
         total_citations += len(citations)
-        # Load knowledge items for each citation
-        knowledge_items = []
-        for c in citations:
-            try:
-                k = require_in_workspace(db, access, Knowledge, c.knowledge_id)
-            except HTTPException:
-                continue
-            if k:
-                knowledge_items.append(
-                    {
-                        "id": k.id,
-                        "statement": k.statement,
-                        "type": k.type,
-                        "source_excerpt": k.source_excerpt,
-                    }
-                )
+        readable, withheld = _readable_citations(db, access, citations)
+        knowledge_items = [
+            {
+                "id": k.id,
+                "statement": k.statement,
+                "type": k.type,
+                "source_excerpt": k.source_excerpt,
+            }
+            for k in readable
+        ]
         section_reads.append(
             DraftSectionRead(
                 id=s.id,
                 draft_id=s.draft_id,
                 ordinal=s.ordinal,
                 title=s.title,
-                content=s.content,
+                content="" if withheld else s.content,
+                content_withheld=withheld,
                 created_at=s.created_at,
                 citations=[DraftCitationRead.model_validate(c) for c in citations],
                 knowledge_items=knowledge_items,
@@ -576,6 +605,7 @@ def update_section(
     section = db.get(DraftSection, section_id)
     if section is None or section.draft_id != draft_id:
         raise HTTPException(status_code=404, detail="Section not found")
+    _require_section_readable(db, access, section_id)
 
     if payload.title is not None:
         section.title = payload.title
@@ -634,6 +664,7 @@ def delete_section(
     section = db.get(DraftSection, section_id)
     if section is None or section.draft_id != draft_id:
         raise HTTPException(status_code=404, detail="Section not found")
+    _require_section_readable(db, access, section_id)
     # Delete citations first
     for c in db.scalars(select(DraftCitation).where(DraftCitation.section_id == section_id)).all():
         db.delete(c)
