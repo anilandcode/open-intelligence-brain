@@ -6,6 +6,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .access import WorkspaceAccess, resolve_request_access
+from .agency_personas import (
+    PersonaDetailRead,
+    PersonaDivisionRead,
+    PersonaSummaryRead,
+    get_persona,
+    list_divisions,
+    list_personas,
+)
 from .database import get_db
 from .external_workers import (
     WorkerClaim,
@@ -66,6 +74,29 @@ def _resolve_access(
 
 
 Caller = Annotated[WorkspaceAccess, Depends(_resolve_access)]
+
+
+@router.get("/personas/divisions")
+def persona_divisions(access: Caller) -> list[PersonaDivisionRead]:
+    return list_divisions()
+
+
+@router.get("/personas")
+def personas(
+    access: Caller,
+    q: str | None = None,
+    division: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=300)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[PersonaSummaryRead]:
+    return list_personas(q, division, limit, offset)
+
+
+@router.get("/personas/{slug}")
+def persona_detail(
+    slug: str, access: Caller, task: str | None = None, job_id: str | None = None
+) -> PersonaDetailRead:
+    return get_persona(slug, task, job_id)
 
 
 @router.get("/agents")
