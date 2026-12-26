@@ -4,8 +4,10 @@ The official Python SDK and developer CLI for [Open Intelligence Brain](https://
 
 ## Installation
 
+The SDK is not published to PyPI (the PyPI package named `openbrain` is unrelated). Install it from a repository checkout, run from the repository root:
+
 ```bash
-pip install openbrain
+python -m pip install -e ./sdks/python
 ```
 
 ---

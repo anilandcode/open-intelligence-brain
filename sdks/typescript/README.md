@@ -12,8 +12,12 @@ The official TypeScript/JavaScript client for [Open Intelligence Brain](https://
 
 ## Installation
 
+The SDK is not published to npm. Build it from a repository checkout, run from the repository root, then install it into your project by path:
+
 ```bash
-npm install @openbrain/sdk
+npm --prefix sdks/typescript ci
+npm --prefix sdks/typescript run build
+npm --prefix /path/to/your-project install "$PWD/sdks/typescript"
 ```
 
 ## Quickstart

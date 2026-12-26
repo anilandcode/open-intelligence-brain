@@ -61,7 +61,7 @@ or logs. The keyring entry is `<new-kid>:<new-base64url32>`.
 6. Remove the old key from all deployments only after those counts reach zero.
    If an old key is removed early, entries still wrapped by it cannot be read.
 
-The OCI wrapper is optional (`pip install 'open-intelligence-brain[oci]'`) and
+The OCI wrapper is optional (from a repository checkout: `python -m pip install -e './api[oci]'`) and
 uses an instance-principal signer with `BRAIN_VAULT_OCI_KEY_OCID` and
 `BRAIN_VAULT_OCI_CRYPTO_ENDPOINT`. Configuration fails at startup if the OCI
 extra is missing while OCI KMS is enabled. The OCI integration is tested with a

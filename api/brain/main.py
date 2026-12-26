@@ -629,7 +629,7 @@ def resolve_access(
     exists to prevent.
 
     This replaces the old single `require_owner` check. A credential that is
-    not granted the named workspace gets 403 and reads nothing; a record that
+    not granted the named workspace gets 401 and reads nothing; a record that
     exists in another workspace is reported as 404 so its existence is not
     confirmed.
     """

@@ -20,7 +20,7 @@ The personal commands other than `vault rotate` accept `--data-dir`; otherwise t
 
 ## Python SDK
 
-Install `openbrain` with `python -m pip install openbrain`, or use `python -m pip install -e ./sdks/python` from a checkout. The package exposes `Brain`, its compatibility alias `BrainClient`, and `BrainError`. The synchronous client uses the standard library and can be used as a context manager.
+`openbrain` is not published to PyPI (the PyPI package of that name is unrelated). Install it from a repository checkout with `python -m pip install -e ./sdks/python`. The package exposes `Brain`, its compatibility alias `BrainClient`, and `BrainError`. The synchronous client uses the standard library and can be used as a context manager.
 
 ```python
 import os
@@ -40,7 +40,7 @@ See the [Python client implementation](../sdks/python/openbrain/client.py) for p
 
 ## Developer CLI: `openbrain` / `brain`
 
-Both names run the same parser installed by the Python SDK. On supported commands, common flags are `--url`, `--token`, `--workspace`, `--json`, and `--no-color`. URL/token/workspace flags override their `OPENBRAIN_*` environment inputs, except `BRAIN_SESSION` takes precedence over the machine token for authentication. Defaults are `http://localhost:8000`, the local development owner token, and server-selected workspace. Prefer a scoped credential for programs. Run `openbrain <command> --help` for positional arguments and flags.
+Both names run the same parser installed by the Python SDK. On supported commands, common flags are `--url`, `--token`, `--workspace`, `--json`, and `--no-color`. URL/token/workspace flags override their `OPENBRAIN_*` environment inputs, except `BRAIN_SESSION` takes precedence over the machine token for authentication. Defaults are `http://localhost:8000`, the local development owner token, and server-selected workspace. Prefer a scoped credential for programs. Run `openbrain <command> --help` for positional arguments and flags. In `mcp-servers add`, `--url` is the remote MCP server's URL; to override the API URL, put its `--url` before `add` (`openbrain --url <api-url> mcp-servers add ...`).
 
 | Area | Commands and subcommands |
 | --- | --- |
@@ -54,11 +54,17 @@ Both names run the same parser installed by the Python SDK. On supported command
 | Sync, push and webhooks | `sync {list,run}`; `sync push {on,off}`; `triggers list`; `webhooks {list,create,delete}` |
 | Remote MCP and vault | `mcp-servers {list,add,refresh,tool,remove}`; `vault status` |
 
-For native provider connections, `openbrain connect <plugin-id> --alias <name> --oauth` starts a loopback callback listener and prints a browser authorization URL. Keep the CLI running and open the URL on the same machine; the CLI waits up to 600 seconds and confirms with the same Brain credential that started the exchange. Person-only configuration operations require a human session, not a machine key. For token-based provider connections, omit `--oauth` and supply the provider token through stdin. This flow is separate from OAuth for client access to hosted `/mcp`. See the [CLI parser and implementation](../sdks/python/openbrain/cli.py) and [loopback callback server](../sdks/python/openbrain/oauth.py).
+For native provider connections, `openbrain connect <plugin-id> --alias <name> --oauth` starts a loopback callback listener and prints a browser authorization URL. Keep the CLI running and open the URL on the same machine; the CLI waits up to 600 seconds and confirms with the same Brain credential that started the exchange. Person-only configuration operations require a human session, not a machine key. For token-based provider connections, pass `--token-stdin` instead of `--oauth` (exactly one of the two is required) and supply the provider token through stdin. This flow is separate from OAuth for client access to hosted `/mcp`. See the [CLI parser and implementation](../sdks/python/openbrain/cli.py) and [loopback callback server](../sdks/python/openbrain/oauth.py).
 
 ## TypeScript SDK
 
-Install with `npm install @openbrain/sdk`. For a checkout build: `npm --prefix sdks/typescript ci` then `npm --prefix sdks/typescript run build`.
+`@openbrain/sdk` is not published to npm. From the root of a repository checkout, build it and install it into your project by path:
+
+```bash
+npm --prefix sdks/typescript ci
+npm --prefix sdks/typescript run build
+npm --prefix /path/to/your-project install "$PWD/sdks/typescript"
+```
 
 ```typescript
 import { BrainClient } from "@openbrain/sdk";
@@ -78,7 +84,7 @@ Key exported types include `Source`, `Proposal`, `Knowledge`, `Citation`, `ChatR
 
 ## Capability and method matrix
 
-A dash means there is no dedicated method, command or tool for that interface. Server CLI refers to `open-brain`, not the developer CLI. MCP capabilities depend on transport and credential scopes; see [agent integrations](agent-integrations.md) and [the REST/transport reference](api-reference.md) for protocol details and operations not wrapped by the SDKs.
+A dash means there is no dedicated method, command or tool for that interface. Server CLI refers to `open-brain`, not the developer CLI. MCP capabilities depend on transport and credential scopes; see [agent integrations](agent-integrations.md) and [the REST/transport reference](api-reference.md) for protocol details and operations not wrapped by the SDKs. The MCP column covers the stdio server and hosted `/mcp`; the legacy `/api/v1/mcp` HTTP adapter exposes only `brain_status`, `search_brain`, `ask_brain`, `list_pending_reviews`, `get_profile` and `inspect_brain_integrity`.
 
 | Capability | Python SDK `Brain` | TypeScript SDK `BrainClient` | Server CLI | MCP tools |
 | --- | --- | --- | --- | --- |
@@ -86,7 +92,7 @@ A dash means there is no dedicated method, command or tool for that interface. S
 | Recall, answers and citations | `search`, `ask`, `history`, `graph`, `reindex` | `search`, `ask`, `history` | — | `search_brain`, `ask_brain`, `get_knowledge`, `related_knowledge`, `context_pack` |
 | Review governance | `proposals`, `approve`, `batch_approve`, `reject`, `batch_reject` | `proposals`, `approve`, `batchApprove`, `reject`, `batchReject` | — | `list_pending_reviews` (read-only); no approval tool |
 | Source deletion | `deletion_preview`, `delete_source` | `deletionPreview`, `deleteSource` | — | — |
-| Job state and timelines | `list_jobs`, `timeline`, `create_job`, `inspect_job`, `resume_job`, `checkpoint_job` | `listJobs`, `timeline`, `createJob`, `inspectJob`, `resumeJob`, `checkpointJob` | — | Job tools include `job_create` and `job_resume` |
+| Job state and timelines | `list_jobs`, `timeline`, `create_job`, `inspect_job`, `resume_job`, `checkpoint_job` | `listJobs`, `timeline`, `createJob`, `inspectJob`, `resumeJob`, `checkpointJob` | — | `job_create`, `job_list`, `job_inspect`, `job_resume`, `job_checkpoint`, `timeline_query` |
 | Agent runs | `list_agent_definitions`, `update_agent_definition`, `dispatch_agent_run`, `list_agent_runs`, `inspect_agent_run`, `cancel_agent_run`, `stage_agent_run_delivery` | `listAgentDefinitions`, `updateAgentDefinition`, `dispatchAgentRun`, `listAgentRuns`, `inspectAgentRun`, `cancelAgentRun`, `stageAgentRunDelivery` | — | `agent_list`, `agent_run_dispatch`, `agent_run_list`, `agent_run_inspect`, `agent_run_cancel`; delivery is REST/SDK only |
 | Policy and machine keys | `get_policy`, `update_policy`, `create_token`, `list_tokens`, `revoke_token`, `agent_activity` | — | `token` prints the personal owner token | — |
 | Backup and restore | `export_backup`, `preview_restore`, `restore_backup` | — | — | — |
