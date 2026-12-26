@@ -252,7 +252,9 @@ def oauth_exchange(
     rid = parse_qs(urlsplit(authorize.headers["location"]).query)["rid"][0]
     consent = http.post(
         f"{base_url}/mcp/consent",
-        data={"rid": rid, "token": brain_token},
+        # The probe is the person consenting: it recognises its own redirect host and
+        # grants capture, which job handoff needs on top of the read-only default.
+        data={"rid": rid, "token": brain_token, "confirm_redirect": "1", "allow_capture": "1"},
         follow_redirects=False,
     )
     _expect(consent.status_code in (302, 307), f"consent -> HTTP {consent.status_code}")

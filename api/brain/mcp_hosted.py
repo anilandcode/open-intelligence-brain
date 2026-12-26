@@ -224,7 +224,25 @@ def _consent_page(summary: dict[str, Any] | None, error: str | None = None) -> H
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
     scopes = ", ".join(html.escape(s) for s in (summary.get("scopes") or [SCOPE_DEFAULT]))
     rid = html.escape(summary["rid"])
-    client = html.escape(summary.get("client_id") or "MCP client")
+    client_id = html.escape(summary.get("client_id") or "")
+    client_name = html.escape(summary.get("client_name") or "Unnamed MCP client")
+    redirect_host = html.escape(summary.get("redirect_host") or "an unknown address")
+    redirect_uri = html.escape(summary.get("redirect_uri") or "")
+    if summary.get("redirect_known"):
+        warning = ""
+        confirm = ""
+    else:
+        warning = (
+            '<p class="warn"><strong>' + redirect_host + "</strong> is not a known MCP "
+            "client. Anyone can register a client with any name. Only continue if you "
+            "started this connection yourself from an app that uses this address; "
+            "never because a message or link asked you to.</p>"
+        )
+        confirm = (
+            '<label class="check"><input type="checkbox" name="confirm_redirect" '
+            'value="1" required/> I started this connection and recognise '
+            "<strong>" + redirect_host + "</strong></label>"
+        )
     body = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -245,21 +263,41 @@ def _consent_page(summary: dict[str, Any] | None, error: str | None = None) -> H
       border-radius: 8px; border: 0; background: #1a1a1a; color: #fff; cursor: pointer; }}
     .err {{ color: #b00020; }}
     .note {{ font-size: 0.85rem; color: #666; margin-top: 1.25rem; }}
+    .warn {{ border: 1px solid #b00020; border-radius: 8px; padding: 0.65rem 0.75rem;
+      color: #b00020; }}
+    .check {{ display: block; font-weight: 400; margin-top: 0.75rem; }}
+    dl {{ margin: 0 0 1.25rem; }}
+    dt {{ font-weight: 600; }}
+    dd {{ margin: 0 0 0.5rem 0; overflow-wrap: anywhere; }}
     code {{ font-size: 0.85em; }}
   </style>
 </head>
 <body>
   <h1>Authorize Open Brain MCP</h1>
-  <p class="meta">Client <code>{client}</code> is requesting read + capture
-  ({scopes}). Capture files candidates for review; canonical approval and
-  writes stay in the Open Brain console.</p>
+  <dl>
+    <dt>Client (name chosen by the client)</dt>
+    <dd>{client_name} <code>{client_id}</code></dd>
+    <dt>Access will be sent to</dt>
+    <dd><strong>{redirect_host}</strong><br/><code>{redirect_uri}</code></dd>
+    <dt>Requested</dt>
+    <dd>{scopes}</dd>
+  </dl>
+  {warning}
+  <p class="meta">The client gets read-only access to what your token can read,
+  unless you tick more below. Canonical approval always stays in the Open Brain
+  console.</p>
   {err}
   <form method="post" action="/mcp/consent">
     <input type="hidden" name="rid" value="{rid}"/>
     <label for="token">Brain API token</label>
     <input id="token" name="token" type="password" autocomplete="off"
            placeholder="brn_live_… or owner token" required/>
-    <button type="submit">Allow read access</button>
+    <label class="check"><input type="checkbox" name="allow_capture" value="1"/>
+      Also let it capture sources, suggest corrections and keep notes for review</label>
+    <label class="check"><input type="checkbox" name="allow_tools" value="1"/>
+      Also let it run granted provider tools (writes only stage for approval)</label>
+    {confirm}
+    <button type="submit">Allow access</button>
   </form>
   <p class="note">Paste a machine token from the console (hashed
   <code>brn_live_</code> keys preferred). Never paste a human session secret.
@@ -280,7 +318,12 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     resource = f"{public}/mcp"
     issuer = public
 
-    oauth = BrainOAuthProvider(public_base_url=public, resource_url=resource)
+    oauth = BrainOAuthProvider(
+        public_base_url=public,
+        resource_url=resource,
+        trusted_redirect_hosts=settings.mcp_trusted_redirect_hosts,
+        trusted_redirects_only=settings.mcp_oauth_trusted_redirects_only,
+    )
     _oauth_provider = oauth
 
     auth = AuthSettings(
@@ -727,7 +770,13 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         if not brain_token:
             return _consent_page(summary, error="Paste a Brain API token to continue.")
         try:
-            redirect = oauth.complete_consent(rid, brain_token)
+            redirect = oauth.complete_consent(
+                rid,
+                brain_token,
+                confirm_redirect=form.get("confirm_redirect") == "1",
+                allow_capture=form.get("allow_capture") == "1",
+                allow_tools=form.get("allow_tools") == "1",
+            )
         except AccessDenied as exc:
             return _consent_page(summary, error=str(exc))
         except Exception:
