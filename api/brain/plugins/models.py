@@ -305,6 +305,10 @@ class OAuthState(Base):
     scopes: Mapped[str] = mapped_column(Text, default="[]")
     # SHA-256 of the nonce cookie set on the starting browser; the callback must match it.
     browser_binding_hash: Mapped[str] = mapped_column(String(64), default="")
+    # CLI flows: loopback port, then the one-time confirmation and the held code.
+    cli_port: Mapped[int] = mapped_column(Integer, default=0)
+    confirmation_hash: Mapped[str] = mapped_column(String(64), default="")
+    authorization_code: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

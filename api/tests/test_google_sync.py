@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from brain.access import grant_workspace
 from brain.config import get_settings
 from brain.database import SessionLocal, engine
-from brain.migrate import add_oauth_state_binding_column, add_sync_job_columns
+from brain.migrate import add_oauth_state_binding_columns, add_sync_job_columns
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
     AuditEvent,
@@ -328,6 +328,142 @@ class TestOAuth:
         assert response.headers["location"].endswith("oauth=connected")
         assert oauth.binding_cookie_name(state) in response.headers["set-cookie"]
         assert client.cookies.get(oauth.binding_cookie_name(state)) is None
+
+    def _cli_start(self, client, headers=OWNER, port=8765):
+        response = client.post(
+            "/api/v1/plugins/google/oauth/start",
+            headers=headers,
+            json={"alias": "default", "cli_redirect_port": port},
+        )
+        assert response.status_code == 200, response.text
+        assert "set-cookie" not in response.headers
+        return parse_qs(urlparse(response.json()["authorize_url"]).query)["state"][0]
+
+    def _cli_consent(self, client, state, **params):
+        client.cookies.clear()
+        response = _callback(client, state, **params)
+        assert response.status_code == 303
+        target = urlparse(response.headers["location"])
+        assert (target.scheme, target.netloc, target.path) == (
+            "http",
+            "127.0.0.1:8765",
+            "/oauth/callback",
+        )
+        return parse_qs(target.query)
+
+    def _confirm(self, client, state, confirmation, headers=OWNER):
+        return client.post(
+            "/api/v1/plugins/google/oauth/confirm",
+            headers=headers,
+            json={"state": state, "confirmation": confirmation},
+        )
+
+    def test_cli_flow_connects_only_after_the_initiator_confirms(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = self._cli_start(client, headers=MEMBER)
+        confirmation = self._cli_consent(client, state)["confirmation"][0]
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+            row = db.scalars(select(OAuthState)).one()
+            assert confirmation not in (row.confirmation_hash, row.authorization_code)
+        confirmed = self._confirm(client, state, confirmation, headers=MEMBER)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["health"] == "connected"
+        assert endpoint.calls[0]["code"] == "auth-code"
+        with SessionLocal() as db:
+            row = db.get(PluginConnection, confirmed.json()["id"])
+            assert vault.access_token(db, row) == ACCESS
+        assert client.get("/api/v1/plugins/google/connections", headers=OWNER).json() == []
+        mine = client.get("/api/v1/plugins/google/connections", headers=MEMBER).json()
+        assert [c["id"] for c in mine] == [confirmed.json()["id"]]
+        again = self._confirm(client, state, confirmation, headers=MEMBER)
+        assert again.status_code == 409 and again.json()["detail"] == "invalid_state"
+        assert len(endpoint.calls) == 1
+
+    def test_cli_confirmation_from_anyone_but_the_initiator_is_refused(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = self._cli_start(client, headers=MEMBER)
+        confirmation = self._cli_consent(client, state)["confirmation"][0]
+        refused = self._confirm(client, state, confirmation, headers=OWNER)
+        assert refused.status_code == 403 and refused.json()["detail"] == "not_initiator"
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_cli_wrong_confirmation_burns_the_flow(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = self._cli_start(client)
+        early = self._confirm(client, state, "guess")
+        assert early.status_code == 409 and early.json()["detail"] == "consent_pending"
+        confirmation = self._cli_consent(client, state)["confirmation"][0]
+        wrong = self._confirm(client, state, "guess")
+        assert wrong.status_code == 409 and wrong.json()["detail"] == "invalid_confirmation"
+        late = self._confirm(client, state, confirmation)
+        assert late.status_code == 409 and late.json()["detail"] == "invalid_state"
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_cli_callback_is_single_use_and_reports_denial(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        monkeypatch.setattr(oauth.httpx, "post", TokenEndpoint())
+        state = self._cli_start(client)
+        assert "confirmation" in self._cli_consent(client, state)
+        replayed = self._cli_consent(client, state, code="attacker-code")
+        assert replayed == {"error": ["invalid_state"]}
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(OAuthState)) == 0
+        denied_state = self._cli_start(client)
+        denied = self._cli_consent(client, denied_state, code="", error="access_denied")
+        assert denied == {"error": ["denied"]}
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(OAuthState)) == 0
+
+    def test_cli_state_never_completes_through_the_browser_path(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = self._cli_start(client)
+        with SessionLocal() as db, pytest.raises(oauth.OAuthError, match="browser_mismatch"):
+            oauth.complete(db, "google", state, "auth-code", "")
+        assert endpoint.calls == []
+
+    def test_starting_a_flow_sweeps_expired_held_codes(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        monkeypatch.setattr(oauth.httpx, "post", TokenEndpoint())
+        state = self._cli_start(client)
+        assert "confirmation" in self._cli_consent(client, state)
+        with SessionLocal() as db:
+            row = db.scalars(select(OAuthState)).one()
+            row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            db.commit()
+        self._cli_start(client)
+        with SessionLocal() as db:
+            rows = db.scalars(select(OAuthState)).all()
+            assert [r.authorization_code for r in rows] == [""]
+
+    def test_cli_port_must_be_unprivileged(self, client, google_ready):
+        _enable(client, ["gmail"])
+        for port in (80, 70000):
+            response = client.post(
+                "/api/v1/plugins/google/oauth/start",
+                headers=OWNER,
+                json={"alias": "default", "cli_redirect_port": port},
+            )
+            assert response.status_code == 422
 
     def test_reconnecting_keeps_the_refresh_token_google_does_not_resend(
         self, client, google_ready, monkeypatch
@@ -740,8 +876,8 @@ class TestSyncRunner:
     def test_oauth_state_binding_migration_is_idempotent(self, client):
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE oauth_states DROP COLUMN browser_binding_hash"))
-        assert add_oauth_state_binding_column() == ["oauth_states.browser_binding_hash"]
-        assert add_oauth_state_binding_column() == []
+        assert add_oauth_state_binding_columns() == ["oauth_states.browser_binding_hash"]
+        assert add_oauth_state_binding_columns() == []
 
 
 def _b64(text: str) -> str:

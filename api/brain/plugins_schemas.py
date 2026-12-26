@@ -158,10 +158,18 @@ class OAuthStart(BaseModel):
     alias: str = Field(
         default="default", min_length=1, max_length=63, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$"
     )
+    # A CLI's loopback listener: the callback sends the browser to
+    # http://127.0.0.1:<port>/oauth/callback and the CLI finishes with /oauth/confirm.
+    cli_redirect_port: int | None = Field(default=None, ge=1024, le=65535)
 
 
 class OAuthStarted(BaseModel):
     authorize_url: str
+
+
+class OAuthConfirm(BaseModel):
+    state: str = Field(min_length=1, max_length=200)
+    confirmation: str = Field(min_length=1, max_length=200)
 
 
 class McpServerCreate(BaseModel):
