@@ -287,6 +287,39 @@ def test_a_relevant_fact_still_answers(client, headers):
     assert answer["near_matches"] == []
 
 
+def test_statement_equivalence_supports_a_paraphrase(client, headers):
+    source = _capture(
+        client,
+        headers,
+        "The museum allows visitors to take photographs in the lobby.",
+    )
+    _approve_all(client, headers)
+    answer = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={"question": "Does the museum permit photography?"},
+    ).json()
+    assert answer["grounded"] is True
+    assert [citation["source_id"] for citation in answer["citations"]] == [source["id"]]
+
+
+def test_statement_equivalence_does_not_supply_missing_details(client, headers):
+    _capture(
+        client,
+        headers,
+        "The museum allows visitors to take photographs in the lobby.",
+    )
+    _approve_all(client, headers)
+    answer = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={"question": "Does the museum permit 24-hour photography?"},
+    ).json()
+    assert answer["grounded"] is False
+    assert answer["citations"] == []
+    assert len(answer["near_matches"]) == 1
+
+
 def test_templated_rationale_does_not_make_a_match(client, headers):
     # Every extracted proposal carries "…Review wording and evidence…" as its
     # rationale; a question about evidence must not cite unrelated facts.

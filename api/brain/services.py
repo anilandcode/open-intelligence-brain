@@ -2288,6 +2288,27 @@ def _answer_terms(question: str) -> list[str]:
     )
 
 
+_ANSWER_EQUIVALENTS = {
+    _stem(word): stems
+    for group in (
+        ("annual", "yearly"),
+        ("begin", "start", "commence"),
+        ("buy", "purchase"),
+        ("delete", "remove"),
+        ("end", "finish"),
+        ("maximum", "max"),
+        ("minimum", "min"),
+        ("permit", "allow"),
+        ("require", "mandate"),
+    )
+    for stems in [frozenset(map(_stem, group))]
+    for word in group
+}
+_API_TERMS = frozenset(map(_stem, ("call", "request")))
+_NO_EQUIVALENTS: frozenset[str] = frozenset()
+_ANSWER_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
 def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, float]:
     """How much each term says about the topic: rarer among readable facts is more.
 
@@ -2314,19 +2335,40 @@ def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, 
     }
 
 
-def coverage(weights: dict[str, float], item: Knowledge) -> float:
-    """Weighted share of the question's topic terms that appear in an approved item."""
-    total = sum(weights.values())
-    if not total:
-        return 0.0
+def _answer_evidence(item: Knowledge) -> tuple[set[str], set[str]]:
     # A templated rationale ("Candidate extracted from an immutable source
     # span…") is on almost every item. Counting it let any question containing
     # "evidence", "source" or "review" match every fact in the brain.
     rationale = "" if item.rationale.startswith(_TEMPLATED_RATIONALES) else item.rationale
-    words = {
-        _stem(word) for word in re.findall(r"[a-z0-9]+", f"{item.statement} {rationale}".lower())
-    }
-    return sum(weight for term, weight in weights.items() if term in words) / total
+    statement = {_stem(word) for word in re.findall(r"[a-z0-9]+", item.statement.lower())}
+    rationale_terms = {_stem(word) for word in re.findall(r"[a-z0-9]+", rationale.lower())}
+    return statement, statement | rationale_terms
+
+
+def _coverage(weights: dict[str, float], words: set[str]) -> float:
+    total = sum(weights.values())
+    return (
+        sum(weight for term, weight in weights.items() if term in words) / total if total else 0.0
+    )
+
+
+def _paraphrase_coverage(weights: dict[str, float], statement: set[str]) -> float:
+    exact = weights.keys() & statement
+    if not exact:
+        return 0.0
+    matched: set[str] = set()
+    used = set(exact)
+    for term in weights:
+        if term in exact:
+            continue
+        equivalents = _ANSWER_EQUIVALENTS.get(term, _NO_EQUIVALENTS)
+        if "api" in exact and term in _API_TERMS:
+            equivalents = _API_TERMS
+        available = equivalents & statement - used
+        if available:
+            matched.add(term)
+            used.update(available)
+    return _coverage(weights, exact | matched) if matched else 0.0
 
 
 def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
@@ -2367,12 +2409,23 @@ def grounded_candidates(
     candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
-    scores = {item.id: coverage(weights, item) for item in candidates}
+    evidence = {item.id: _answer_evidence(item) for item in candidates}
+    scores = {item.id: _coverage(weights, evidence[item.id][1]) for item in candidates}
     answering = [
         item
         for item in candidates
         if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
+    if not answering:
+        numbers = set(_ANSWER_NUMBER.findall(question))
+        scores = {
+            item.id: _paraphrase_coverage(weights, evidence[item.id][0])
+            for item in candidates
+            if numbers <= set(_ANSWER_NUMBER.findall(item.statement))
+        }
+        answering = [
+            item for item in candidates if scores.get(item.id, 0) >= ANSWER_COVERAGE - 1e-9
+        ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
     answering = _stated_first(answering)
@@ -2389,7 +2442,9 @@ def answer_question(
     abstention is this product's safety signal, and a confident, cited
     non-answer is the failure it exists to prevent. An item therefore has to
     cover most of the question's topic terms (or, with embeddings configured,
-    be semantically close) before it is cited as an answer. Matches that fall
+    be semantically close) before it is cited as an answer. If neither check
+    admits an item, conservative equivalents can supplement exact statement
+    matches at the same coverage floor. Matches that fall
     short are returned as `near_matches`, never as citations.
 
     With a chat model configured (and `write`), the answer is written in the

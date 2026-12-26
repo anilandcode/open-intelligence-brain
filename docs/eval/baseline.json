@@ -2,12 +2,12 @@
   "set": "baseline",
   "summary": {
     "questions": 154,
-    "passed": 111,
-    "pass_rate": 0.721,
+    "passed": 112,
+    "pass_rate": 0.727,
     "answerable": 104,
     "recall_at_8": 0.846,
     "mrr": 0.758,
-    "answered_correctly": 71,
+    "answered_correctly": 72,
     "abstain_questions": 50,
     "abstained_correctly": 40,
     "false_answers": 10,
@@ -21,8 +21,8 @@
     },
     "paraphrase": {
       "questions": 34,
-      "passed": 2,
-      "pass_rate": 0.059
+      "passed": 3,
+      "pass_rate": 0.088
     },
     "unrelated": {
       "questions": 25,
@@ -119,12 +119,6 @@
       "question": "How long does it usually take to close a large deal?",
       "reason": "Abstained; no expected item was retrieved",
       "hit_rank": null
-    },
-    {
-      "kind": "paraphrase",
-      "question": "How many calls can a workspace make to our API?",
-      "reason": "Abstained; an expected item was retrieved but not used",
-      "hit_rank": 1
     },
     {
       "kind": "paraphrase",
