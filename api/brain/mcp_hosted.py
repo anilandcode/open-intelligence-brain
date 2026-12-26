@@ -73,7 +73,7 @@ from .mcp_server import (
     search_brain_scoped,
     search_sources_scoped,
 )
-from .models import Workspace
+from .models import ApiCredential, Workspace
 from .plugins import tools as tool_runtime
 from .plugins.registry import ToolUnavailable, resolve_tool
 from .vfs_shell import ShellResult
@@ -114,27 +114,52 @@ _mcp_asgi = None
 _streamable_asgi = None  # StreamableHTTPASGIApp; swapped per lifespan boot
 
 
+def _claims_scopes_ops(claims: dict[str, Any]) -> list[str] | None:
+    scopes_ops = claims.get("scopes_ops")
+    return [str(s) for s in scopes_ops] if scopes_ops is not None else None
+
+
+def _legacy_read_access(claims: dict[str, Any]) -> bool:
+    """Read the credential's legacy broad-read flag live, like REST resolution does."""
+    credential_id = str(claims.get("credential_id") or "") or None
+    if credential_id is None or claims.get("scopes_ops") is None:
+        return False
+    with SessionLocal() as db:
+        return bool(
+            db.scalar(
+                select(ApiCredential.legacy_read_access).where(ApiCredential.id == credential_id)
+            )
+        )
+
+
+def _claims_scope(claims: dict[str, Any]) -> ReadScope:
+    workspace_id = claims.get("workspace_id")
+    role = claims.get("role") or "member"
+    if not workspace_id:
+        raise PermissionError("MCP access token is missing workspace claims")
+    scopes_ops = _claims_scopes_ops(claims)
+    return ReadScope(
+        str(workspace_id),
+        str(role),
+        str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
+        operation_scopes=frozenset(scopes_ops) if scopes_ops is not None else None,
+        legacy_read_access=_legacy_read_access(claims),
+    )
+
+
 def _caller_scope() -> ReadScope:
     """Resolve the authenticated MCP caller's read scope.
 
     Hosted transport MUST go through get_access_token() claims. Falling back to
     the stdio owner scope here would let any authenticated client read the
     default workspace as its owner — the same class of bug the HTTP adapter
-    already guards against.
+    already guards against. The scope carries the caller's operation scopes so
+    the shared read functions can enforce them.
     """
     token = get_access_token()
     if token is None or not token.claims:
         raise PermissionError("MCP tool called without an authenticated Brain principal")
-    claims = token.claims
-    workspace_id = claims.get("workspace_id")
-    role = claims.get("role") or "member"
-    if not workspace_id:
-        raise PermissionError("MCP access token is missing workspace claims")
-    return ReadScope(
-        str(workspace_id),
-        str(role),
-        str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
-    )
+    return _claims_scope(token.claims)
 
 
 def _caller_identity(*, with_credential_id: bool = False) -> tuple:
@@ -147,19 +172,9 @@ def _caller_identity(*, with_credential_id: bool = False) -> tuple:
     if token is None or not token.claims:
         raise PermissionError("MCP tool called without an authenticated Brain principal")
     claims = token.claims
-    workspace_id = claims.get("workspace_id")
-    role = claims.get("role") or "member"
-    if not workspace_id:
-        raise PermissionError("MCP access token is missing workspace claims")
-    scopes_ops = claims.get("scopes_ops")
-    if scopes_ops is not None:
-        scopes_ops = [str(s) for s in scopes_ops]
+    scope = _claims_scope(claims)
+    scopes_ops = _claims_scopes_ops(claims)
     principal_preview = str(claims.get("principal_preview") or "mcp")
-    scope = ReadScope(
-        str(workspace_id),
-        str(role),
-        str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None,
-    )
     if with_credential_id:
         credential_id = str(claims.get("credential_id") or "") or None
         return scope, scopes_ops, principal_preview, credential_id
@@ -192,6 +207,7 @@ def _caller_access(db) -> WorkspaceAccess:
         scopes=scopes,
         max_sensitivity=(str(claims["max_sensitivity"]) if claims.get("max_sensitivity") else None),
         credential_id=credential_id,
+        legacy_read_access=_legacy_read_access(claims),
     )
 
 
