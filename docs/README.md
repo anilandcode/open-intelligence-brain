@@ -9,9 +9,10 @@ flowchart LR
     Web --> API[FastAPI REST API]
     MCP --> Access[Shared workspace and access rules]
     API --> Access
-    Connector[Connectors and signed callbacks] --> API
+    Provider[External providers] -->|Push notifications and signed webhooks| API
     API --> Queue[Persisted events and jobs]
     Queue --> Worker[Worker]
+    Worker -->|Polls on due sync jobs| Provider
     Access --> Raw["1. Raw sources · versions and spans"]
     Worker --> Raw
     Raw --> Extract[Local or optional extraction engine]
@@ -66,6 +67,7 @@ flowchart LR
 | --- | --- |
 | [`agent-integrations.md`](agent-integrations.md) | MCP tools, transports and client setup |
 | [`client-capability-matrix.md`](client-capability-matrix.md) | MCP and API client interoperability |
+| [`external-workers.md`](external-workers.md) | Claim, run and report orchestrator steps from outside workers |
 | [`google-push-setup.md`](google-push-setup.md) | Drive notifications and Gmail Pub/Sub push |
 | [`import-chats.md`](import-chats.md) | Import ChatGPT and Claude conversations |
 | [`harness.md`](harness.md) | Event intake, triage and turns |
