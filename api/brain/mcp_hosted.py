@@ -45,7 +45,12 @@ from .connections import StagedAction
 from .credentials import api_credential_is_active
 from .database import SessionLocal
 from .jobs_mcp import register_job_tools
-from .mcp_oauth import SCOPE_DEFAULT, BrainOAuthProvider, mcp_request_ua_var
+from .mcp_oauth import (
+    SCOPE_DEFAULT,
+    BrainOAuthProvider,
+    hashed_client_auth_routes,
+    mcp_request_ua_var,
+)
 from .mcp_server import (
     BRAIN_SHELL_DESCRIPTION,
     ask_brain_scoped,
@@ -726,6 +731,9 @@ def build_hosted_mcp_asgi(settings: Settings | None = None):
         host="0.0.0.0",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    assert _oauth_provider is not None
+    auth_routes = hashed_client_auth_routes(_oauth_provider)
+    asgi.routes[:] = [auth_routes.get(getattr(route, "path", ""), route) for route in asgi.routes]
     _mcp_asgi = asgi
     _session_manager = server.session_manager
     # Capture the ASGI wrapper so lifespan can swap a fresh manager per boot

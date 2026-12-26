@@ -14,7 +14,9 @@ issued tokens the way an in-memory map would.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -22,8 +24,11 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
+from mcp.server.auth.handlers.revoke import RevocationHandler
+from mcp.server.auth.handlers.token import TokenHandler
+from mcp.server.auth.middleware.client_auth import AuthenticationError, ClientAuthenticator
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -34,10 +39,17 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
+from mcp.server.auth.routes import REVOCATION_PATH, TOKEN_PATH
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.inbound import MCP_PROTOCOL_VERSION_HEADER
 from pydantic import AnyUrl
 from sqlalchemy import DateTime, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.routing import Route
 
 from .access import AccessDenied, resolve_workspace, token_preview
 from .credentials import api_credential_is_active
@@ -358,12 +370,16 @@ class BrainOAuthProvider(
         self.consent_path = "/mcp/consent"
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        client, _ = self._get_client(client_id)
+        return client
+
+    def _get_client(self, client_id: str) -> tuple[OAuthClientInformationFull | None, str | None]:
         with SessionLocal() as db:
             row = db.get(McpOAuthClient, client_id)
             if row is None:
-                return None
+                return None, None
             redirect_uris = [AnyUrl(u) for u in json.loads(row.redirect_uris_json or "[]")]
-            return OAuthClientInformationFull(
+            client = OAuthClientInformationFull(
                 client_id=row.client_id,
                 client_secret=None,  # never re-emit secret
                 redirect_uris=redirect_uris,
@@ -374,6 +390,7 @@ class BrainOAuthProvider(
                 grant_types=["authorization_code", "refresh_token"],
                 response_types=["code"],
             )
+            return client, row.client_secret_hash
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not client_info.client_id:
@@ -684,3 +701,77 @@ class BrainOAuthProvider(
                 "client_name": None,
                 "scopes": params.get("scopes") or [SCOPE_DEFAULT],
             }
+
+
+def _decode_basic_credentials(value: str) -> tuple[str, str]:
+    try:
+        client_id, secret = base64.b64decode(value, validate=True).decode("utf-8").split(":", 1)
+    except ValueError as exc:
+        raise AuthenticationError("Invalid Basic authentication header") from exc
+    return unquote(client_id), unquote(secret)
+
+
+class _HashedClientAuthenticator(ClientAuthenticator):
+    def __init__(self, provider: BrainOAuthProvider) -> None:
+        super().__init__(provider)
+        self.provider = provider
+
+    async def authenticate_request(self, request: Request) -> OAuthClientInformationFull:
+        form = await request.form()
+        scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
+        basic = None
+        client_id = form.get("client_id")
+        if not client_id and scheme.lower() == "basic":
+            basic = _decode_basic_credentials(credentials)
+            client_id = basic[0]
+        if not isinstance(client_id, str) or not client_id:
+            raise AuthenticationError("Missing or invalid client_id")
+
+        client, secret_hash = self.provider._get_client(client_id)
+        if client is None:
+            raise AuthenticationError("Invalid client_id")
+
+        match client.token_endpoint_auth_method:
+            case "none":
+                return client
+            case "client_secret_basic":
+                if scheme.lower() != "basic":
+                    raise AuthenticationError("Missing Basic authentication")
+                basic_id, secret = basic or _decode_basic_credentials(credentials)
+                if basic_id != client_id:
+                    raise AuthenticationError("Client ID mismatch in Basic auth")
+            case "client_secret_post":
+                secret = form.get("client_secret")
+            case _:
+                raise AuthenticationError("Unsupported client authentication method")
+
+        if not isinstance(secret, str) or not secret or not secret_hash:
+            raise AuthenticationError("Client secret is required")
+        if not hmac.compare_digest(secret_hash, _hash_secret(secret)):
+            raise AuthenticationError("Invalid client_secret")
+        return client
+
+
+def hashed_client_auth_routes(provider: BrainOAuthProvider) -> dict[str, Route]:
+    authenticator = _HashedClientAuthenticator(provider)
+    handlers = {
+        TOKEN_PATH: TokenHandler(provider, authenticator).handle,
+        REVOCATION_PATH: RevocationHandler(provider, authenticator).handle,
+    }
+    return {
+        path: Route(
+            path,
+            endpoint=handler,
+            methods=["POST", "OPTIONS"],
+            middleware=[
+                Middleware(
+                    CORSMiddleware,
+                    allow_origins=["*"],
+                    allow_methods=["POST", "OPTIONS"],
+                    allow_headers=[MCP_PROTOCOL_VERSION_HEADER],
+                ),
+                Middleware(RequestBodyLimitMiddleware, max_body_size=DEFAULT_MAX_REQUEST_BODY_SIZE),
+            ],
+        )
+        for path, handler in handlers.items()
+    }
