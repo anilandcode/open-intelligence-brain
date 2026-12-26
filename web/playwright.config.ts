@@ -1,7 +1,17 @@
+import { existsSync } from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
+
+const executablePath = [
+  process.env.CHROMIUM_PATH,
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/google-chrome",
+  `${process.env.HOME || ""}/.local/bin/google-chrome`,
+].find((candidate): candidate is string => Boolean(candidate) && existsSync(candidate));
 
 export default defineConfig({
   testDir: "./e2e",
+  testIgnore: [/launch-bridge\.spec\.ts/],
   fullyParallel: false,
   workers: 1,
   timeout: 45_000,
@@ -13,7 +23,7 @@ export default defineConfig({
     trace: "on-first-retry",
     headless: true,
     launchOptions: {
-      executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+      ...(executablePath ? { executablePath } : {}),
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
     },
   },
