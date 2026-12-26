@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, ChevronRight, CircleCheck, ListChecks, PauseCircle } from "lucide-react";
 import type { Assignment, ChannelPolicy, CreatedWebhook, OperationsData, RunBucket, RunDetail, WebhookFormat, WebhookTrigger } from "./api";
+import { AgentRuns } from "./AgentRuns";
 import { SharedJobs } from "./SharedJobs";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
@@ -115,6 +116,7 @@ export function Operations({ compact = false, record, onNavigate }: {
   const total = bucket ? data?.counts[bucket] ?? 0 : Object.values(data?.counts ?? {}).reduce((n, count) => n + count, 0);
   return <>
     {!compact && <SharedJobs />}
+    {!compact && <AgentRuns />}
     <section className="operations" aria-label="Agent activity">
     <div className="run-header">
       {compact ? <h2><ListChecks size={17} /> Agent runs</h2> : <button className="link-button" onClick={() => onNavigate("proactivity")}>Channel policies</button>}
