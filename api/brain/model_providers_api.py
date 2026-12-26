@@ -6,6 +6,7 @@ API keys go in, are sealed by the vault, and never come back out.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -26,6 +27,9 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+WireFormat = Literal["openai_chat", "openai_responses", "anthropic_messages"]
+
+
 class KeyCreate(_Body):
     api_key: SecretStr = Field(min_length=1, max_length=4_000)
     label: str = Field(default="", max_length=80)
@@ -33,6 +37,7 @@ class KeyCreate(_Body):
 
 class ProviderCreate(_Body):
     name: str = Field(min_length=1, max_length=80)
+    kind: WireFormat = "openai_chat"
     base_url: str = Field(min_length=1, max_length=500)
     model: str = Field(min_length=1, max_length=200)
     timeout: float = Field(default=30.0, gt=0, le=600)
@@ -42,6 +47,7 @@ class ProviderCreate(_Body):
 
 class ProviderUpdate(_Body):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    kind: WireFormat | None = None
     base_url: str | None = Field(default=None, min_length=1, max_length=500)
     model: str | None = Field(default=None, min_length=1, max_length=200)
     timeout: float | None = Field(default=None, gt=0, le=600)
@@ -202,6 +208,7 @@ def create_model_provider(
         id=new_id("mprov"),
         workspace_id=access.workspace_id,
         name=body.name,
+        kind=body.kind,
         base_url=base_url,
         model=body.model,
         timeout=body.timeout,

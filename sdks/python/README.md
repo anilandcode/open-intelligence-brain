@@ -112,13 +112,17 @@ The existing `Brain` name remains an alias; provide either `api_key` or
 
 ## Model providers
 
-Add any number of OpenAI-compatible endpoints. Enabled ones are tried in order;
+Add any number of model endpoints. `--kind` is the wire format: `openai_chat`
+(the default), `openai_responses` or `anthropic_messages`. Enabled ones are tried in order;
 a rate-limited or rejected key hands over to the provider's next key, and any
 other failure to the next provider. Keys are read from stdin, sealed in the
 server vault and never returned. Owner or admin only.
 
 ```bash
 printf '%s' "$KEY_A" | openbrain models add primary --base-url https://api.openai.com/v1 --model gpt-4o-mini --key-stdin
+printf '%s' "$CLAUDE_KEY" | openbrain models add claude --kind anthropic_messages --base-url https://api.anthropic.com/v1 --model <claude-model> --key-stdin
+printf '%s' "$OPENAI_KEY" | openbrain models add openai --kind openai_responses --base-url https://api.openai.com/v1 --model <openai-model> --key-stdin
+printf '%s' "$GEMINI_KEY" | openbrain models add gemini --base-url https://generativelanguage.googleapis.com/v1beta/openai --model <gemini-model> --key-stdin
 openbrain models add local --base-url http://127.0.0.1:11434/v1 --model llama3.2
 printf '%s' "$KEY_B" | openbrain models key-add <provider-id> --key-stdin --label backup
 openbrain models test <provider-id>

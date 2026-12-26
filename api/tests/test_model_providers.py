@@ -265,3 +265,136 @@ def test_extraction_engine_uses_the_workspace_chain(client, headers, upstream):
     doc_id = engine.ingest(QUOTE, "ws_default")
     assert [fact.exact_quote for fact in engine.derived(doc_id, "ws_default")] == [QUOTE]
     assert [c[0] for c in calls] == ["one.example", "two.example"]
+
+
+def wire(client, headers, monkeypatch, kind, *responses, keys=("sk-1",)):
+    """Register a `kind` provider and answer its posts with `responses` in order."""
+    add(client, headers, "one", keys=keys, kind=kind)
+    sent: list[dict] = []
+    queue = list(responses)
+
+    def fake_post(url, *, headers=None, json=None, timeout=None):
+        sent.append({"url": url, "headers": headers, "json": json})
+        status, body = queue.pop(0) if len(queue) > 1 else queue[0]
+        return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    with SessionLocal() as db:
+        chain = model_router.registry_chain(db, "ws_default")
+    return chain, sent
+
+
+CLAUDE_OK = {
+    "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": '{"ok": 1}'}],
+    "usage": {"input_tokens": 11, "output_tokens": 7},
+}
+RESPONSES_OK = {
+    "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "content": [{"type": "output_text", "text": '{"ok": 1}'}]},
+    ],
+    "usage": {"input_tokens": 11, "output_tokens": 7},
+}
+REQUEST = model_router.ChatRequest("Reply in JSON.", "hello", temperature=0.2, json_mode=True)
+
+
+def test_anthropic_messages_wire_format(client, headers, monkeypatch):
+    chain, sent = wire(client, headers, monkeypatch, "anthropic_messages", (200, CLAUDE_OK))
+    reply = model_router.complete(chain, REQUEST)
+    assert (reply.text, reply.input_tokens, reply.output_tokens) == ('{"ok": 1}', 11, 7)
+    [call] = sent
+    assert call["url"] == "https://one.example/v1/messages"
+    assert call["headers"] == {"x-api-key": "sk-1", "anthropic-version": "2026-10-21"}
+    body = call["json"]
+    assert set(body) == {"model", "max_tokens", "system", "messages"}
+    assert body["messages"] == [{"role": "user", "content": "hello"}]
+    assert body["system"].startswith("Reply in JSON.") and "JSON object" in body["system"]
+    model_router.complete(chain, model_router.ChatRequest("plain", "hello"))
+    assert sent[-1]["json"]["system"] == "plain"
+
+
+def test_openai_responses_wire_format(client, headers, monkeypatch):
+    chain, sent = wire(client, headers, monkeypatch, "openai_responses", (200, RESPONSES_OK))
+    reply = model_router.complete(chain, REQUEST)
+    assert (reply.text, reply.input_tokens, reply.output_tokens) == ('{"ok": 1}', 11, 7)
+    [call] = sent
+    assert call["url"] == "https://one.example/v1/responses"
+    assert call["headers"] == {"Authorization": "Bearer sk-1"}
+    assert call["json"] == {
+        "model": "one-model",
+        "temperature": 0.2,
+        "input": [
+            {"role": "system", "content": "Reply in JSON."},
+            {"role": "user", "content": "hello"},
+        ],
+        "store": False,
+        "text": {"format": {"type": "json_object"}},
+    }
+    model_router.complete(chain, model_router.ChatRequest("plain", "hello"))
+    assert "text" not in sent[-1]["json"]
+
+
+@pytest.mark.parametrize("kind,ok", [("openai_chat", None), ("openai_responses", RESPONSES_OK)])
+def test_a_refused_temperature_is_left_out(client, headers, monkeypatch, kind, ok):
+    ok = ok or {"choices": [{"message": {"content": "{}"}}]}
+    refusal = {"error": {"message": "Unsupported parameter: 'temperature'"}}
+    chain, sent = wire(client, headers, monkeypatch, kind, (400, refusal), (200, ok))
+    assert model_router.complete(chain, REQUEST) is not None
+    assert ["temperature" in call["json"] for call in sent] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "kind,ok", [("anthropic_messages", CLAUDE_OK), ("openai_responses", RESPONSES_OK)]
+)
+def test_new_formats_rotate_and_rest_keys(client, headers, monkeypatch, kind, ok):
+    chain, sent = wire(
+        client, headers, monkeypatch, kind, (429, {}), (200, ok), keys=["sk-1", "sk-2"]
+    )
+    assert model_router.complete(chain, REQUEST) is not None
+    assert len(sent) == 2 and sent[0]["headers"] != sent[1]["headers"]
+    first_key, second_key = chain[0].keys
+    assert model_router.cooldown_seconds(first_key.id) > 0
+    assert model_router.cooldown_seconds(second_key.id) == 0
+
+
+@pytest.mark.parametrize(
+    "kind,status,body",
+    [
+        ("anthropic_messages", 529, {"type": "error"}),
+        ("anthropic_messages", 200, {"content": [], "stop_reason": "refusal"}),
+        ("anthropic_messages", 200, {"unexpected": True}),
+        ("openai_responses", 500, {}),
+        ("openai_responses", 200, {"status": "failed", "output": []}),
+        ("openai_responses", 200, {"unexpected": True}),
+    ],
+)
+def test_new_formats_fall_through_on_bad_replies(client, headers, monkeypatch, kind, status, body):
+    chain, _ = wire(client, headers, monkeypatch, kind, (status, body))
+    assert model_router.complete(chain, REQUEST) is None
+    assert (model_router.cooldown_seconds(chain[0].id) > 0) == (status >= 500)
+
+
+def test_wire_format_is_validated_and_listed(client, headers):
+    bad = client.post(
+        URL,
+        headers=headers,
+        json={
+            "name": "x",
+            "model": "m",
+            "kind": "smoke_signals",
+            "base_url": "https://x.example",
+            "api_keys": ["k"],
+        },
+    )
+    assert bad.status_code == 422
+    one = add(client, headers, "one")
+    assert one["kind"] == "openai_chat"
+    changed = client.patch(
+        f"{URL}/{one['id']}", headers=headers, json={"kind": "anthropic_messages"}
+    )
+    assert changed.json()["kind"] == "anthropic_messages"
+    assert set(model_router.ADAPTERS) == {
+        "openai_chat",
+        "openai_responses",
+        "anthropic_messages",
+    }

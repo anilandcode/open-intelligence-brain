@@ -1888,12 +1888,13 @@ def cmd_vault_status(args: argparse.Namespace) -> int:
 
 def _render_model_providers(rows: list[dict[str, Any]]) -> None:
     _print_table(
-        ["#", "ID", "Name", "Model", "Base URL", "Keys", "Enabled"],
+        ["#", "ID", "Name", "Format", "Model", "Base URL", "Keys", "Enabled"],
         [
             [
                 index,
                 row.get("id", ""),
                 row.get("name", ""),
+                row.get("kind", ""),
                 row.get("model", ""),
                 row.get("base_url", ""),
                 ",".join(key["id"] for key in row.get("keys", [])) or "-",
@@ -1924,7 +1925,11 @@ def cmd_models(args: argparse.Namespace) -> int:
         return _connected_request(
             args,
             lambda client: client.add_model_provider(
-                args.name, args.base_url, args.model, [api_key] if api_key else []
+                args.name,
+                args.base_url,
+                args.model,
+                [api_key] if api_key else [],
+                args.kind,
             ),
             one,
         )
@@ -2772,6 +2777,12 @@ def build_parser() -> argparse.ArgumentParser:
         if action == "add":
             parser_action.add_argument("--base-url", required=True)
             parser_action.add_argument("--model", required=True)
+            parser_action.add_argument(
+                "--kind",
+                choices=("openai_chat", "openai_responses", "anthropic_messages"),
+                default="openai_chat",
+                help="Wire format the endpoint speaks",
+            )
         if action == "order":
             parser_action.add_argument("provider_ids", nargs="+")
         if action in {"add", "key-add"}:

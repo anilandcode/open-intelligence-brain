@@ -1246,6 +1246,7 @@ class Brain:
         base_url: str,
         model: str,
         api_keys: list[str] | None = None,
+        kind: str = "openai_chat",
     ) -> dict[str, Any]:
         """Append a model endpoint to the fallback chain; keys go to the vault."""
         return self._request(
@@ -1253,6 +1254,7 @@ class Brain:
             "/api/v1/model-providers",
             data={
                 "name": name,
+                "kind": kind,
                 "base_url": base_url,
                 "model": model,
                 "api_keys": api_keys or [],

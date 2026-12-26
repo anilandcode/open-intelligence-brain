@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add a per-workspace model provider registry with vault-sealed key pools and an ordered fallback chain (`openbrain models`, `/api/v1/model-providers`). Without an enabled provider, `BRAIN_LLM_*` behaves as before.
+- Add a per-workspace model provider registry with vault-sealed key pools and an ordered fallback chain, speaking OpenAI chat, OpenAI Responses or Anthropic Messages (`openbrain models`, `/api/v1/model-providers`). Without an enabled provider, `BRAIN_LLM_*` behaves as before.
 
 ## 2.16.0 — Governed capture, scoped reads, expiring facts and dreaming (2026-12-25)
 

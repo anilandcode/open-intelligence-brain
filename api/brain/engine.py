@@ -38,7 +38,14 @@ import httpx
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .model_router import ApiKey, ChatRequest, Endpoint, complete, registry_chain
+from .model_router import (
+    ApiKey,
+    ChatRequest,
+    Endpoint,
+    auth_headers,
+    complete,
+    registry_chain,
+)
 from .plugins import egress
 
 log = logging.getLogger(__name__)
@@ -622,9 +629,7 @@ class LLMExtractionEngine:
                 except (egress.EgressRefused, egress.EgressFailed) as exc:
                     status = EngineStatus(name=self.name, available=False, detail=exc.code)
                     continue
-            headers = {"Content-Type": "application/json"}
-            if endpoint.keys:
-                headers["Authorization"] = f"Bearer {endpoint.keys[0].value}"
+            headers = auth_headers(endpoint.kind, endpoint.keys[0].value if endpoint.keys else "")
             status = self._probe(endpoint.base_url, headers, endpoint.model, endpoint.timeout)
             if status.available:
                 break

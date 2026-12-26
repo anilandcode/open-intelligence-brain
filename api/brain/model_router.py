@@ -34,6 +34,8 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 KEY_COOLDOWNS = {401: 300.0, 402: 3600.0, 403: 300.0, 429: 60.0}
 PROVIDER_COOLDOWN = 60.0
 MAX_COOLDOWN = 3600.0
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_MAX_TOKENS = 8192
 
 
 @dataclass(frozen=True)
@@ -95,30 +97,42 @@ def _retry_after(response: httpx.Response) -> float | None:
     return seconds if seconds > 0 else None
 
 
-def openai_chat(endpoint: Endpoint, api_key: str, request: ChatRequest) -> Completion:
-    """`POST {base}/chat/completions`."""
-    url = f"{endpoint.base_url.rstrip('/')}/chat/completions"
+def auth_headers(kind: str, api_key: str) -> dict[str, str]:
+    """The headers that carry `api_key` in a wire format."""
+    if kind == "anthropic_messages":
+        headers = {"anthropic-version": ANTHROPIC_VERSION}
+        if api_key:
+            headers["x-api-key"] = api_key
+        return headers
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def _post(
+    endpoint: Endpoint,
+    path: str,
+    api_key: str,
+    payload: dict,
+    droppable: tuple[str, ...] = (),
+) -> dict:
+    """POST to the endpoint. A `droppable` field named in a 400 is left out and retried."""
+    url = f"{endpoint.base_url.rstrip('/')}{path}"
     if endpoint.public_only:
         try:
             egress.validate_public_host(urlsplit(url).hostname or "")
         except (egress.EgressRefused, egress.EgressFailed) as exc:
             raise EndpointError(exc.code) from None
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    payload: dict = {
-        "model": endpoint.model,
-        "temperature": request.temperature,
-        "messages": [
-            {"role": "system", "content": request.system},
-            {"role": "user", "content": request.user},
-        ],
-    }
-    if request.json_mode:
-        payload["response_format"] = {"type": "json_object"}
+    headers = auth_headers(endpoint.kind, api_key)
+    remaining = list(droppable)
     try:
-        response = httpx.post(url, headers=headers, json=payload, timeout=endpoint.timeout)
-        if response.status_code == 400 and "response_format" in response.text:
-            payload.pop("response_format", None)
+        while True:
             response = httpx.post(url, headers=headers, json=payload, timeout=endpoint.timeout)
+            if response.status_code != 400:
+                break
+            refused = next((name for name in remaining if name in response.text), None)
+            if refused is None:
+                break
+            remaining.remove(refused)
+            payload = {key: value for key, value in payload.items() if key != refused}
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise EndpointError(type(exc).__name__) from None
     if response.status_code >= 300:
@@ -127,21 +141,108 @@ def openai_chat(endpoint: Endpoint, api_key: str, request: ChatRequest) -> Compl
         )
     try:
         body = response.json()
-        text = body["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, TypeError, ValueError):
-        raise EndpointError("unreadable_reply") from None
+    except ValueError:
+        raise EndpointError("unreadable_reply", 200) from None
+    if not isinstance(body, dict):
+        raise EndpointError("unreadable_reply", 200)
+    return body
+
+
+def _completion(
+    endpoint: Endpoint, text: str, body: dict, input_key: str, output_key: str
+) -> Completion:
     usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
     return Completion(
         text=text,
         endpoint_id=endpoint.id,
         endpoint_name=endpoint.name,
         model=endpoint.model,
-        input_tokens=usage.get("prompt_tokens"),
-        output_tokens=usage.get("completion_tokens"),
+        input_tokens=usage.get(input_key),
+        output_tokens=usage.get(output_key),
     )
 
 
-ADAPTERS: dict[str, Adapter] = {"openai_chat": openai_chat}
+def _messages(request: ChatRequest) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": request.system},
+        {"role": "user", "content": request.user},
+    ]
+
+
+def openai_chat(endpoint: Endpoint, api_key: str, request: ChatRequest) -> Completion:
+    """`POST {base}/chat/completions`."""
+    payload: dict = {
+        "model": endpoint.model,
+        "temperature": request.temperature,
+        "messages": _messages(request),
+    }
+    if request.json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    body = _post(
+        endpoint, "/chat/completions", api_key, payload, ("response_format", "temperature")
+    )
+    try:
+        text = body["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        raise EndpointError("unreadable_reply", 200) from None
+    return _completion(endpoint, text, body, "prompt_tokens", "completion_tokens")
+
+
+def openai_responses(endpoint: Endpoint, api_key: str, request: ChatRequest) -> Completion:
+    """`POST {base}/responses`, asking the provider not to store the exchange."""
+    payload: dict = {
+        "model": endpoint.model,
+        "temperature": request.temperature,
+        # JSON mode looks for the word "JSON" in `input`, not in `instructions`.
+        "input": _messages(request),
+        "store": False,
+    }
+    if request.json_mode:
+        payload["text"] = {"format": {"type": "json_object"}}
+    body = _post(endpoint, "/responses", api_key, payload, ("text.format", "temperature"))
+    try:
+        text = "".join(
+            part["text"]
+            for item in body["output"]
+            if item.get("type") == "message"
+            for part in item["content"]
+            if part.get("type") == "output_text"
+        )
+    except (KeyError, TypeError, AttributeError):
+        raise EndpointError("unreadable_reply", 200) from None
+    # A failed or refused response is a 200 with no text.
+    if not text:
+        raise EndpointError("no_text_in_reply", 200)
+    return _completion(endpoint, text, body, "input_tokens", "output_tokens")
+
+
+def anthropic_messages(endpoint: Endpoint, api_key: str, request: ChatRequest) -> Completion:
+    """`POST {base}/messages`. This API version takes no temperature."""
+    system = request.system
+    if request.json_mode:
+        # JSON mode needs a schema here, so it is asked for in words.
+        system = f"{system}\n\nReply with a single JSON object and nothing else."
+    payload = {
+        "model": endpoint.model,
+        "max_tokens": ANTHROPIC_MAX_TOKENS,
+        "system": system,
+        "messages": [{"role": "user", "content": request.user}],
+    }
+    body = _post(endpoint, "/messages", api_key, payload)
+    try:
+        text = "".join(part["text"] for part in body["content"] if part.get("type") == "text")
+    except (KeyError, TypeError, AttributeError):
+        raise EndpointError("unreadable_reply", 200) from None
+    if not text:
+        raise EndpointError("no_text_in_reply", 200)
+    return _completion(endpoint, text, body, "input_tokens", "output_tokens")
+
+
+ADAPTERS: dict[str, Adapter] = {
+    "openai_chat": openai_chat,
+    "openai_responses": openai_responses,
+    "anthropic_messages": anthropic_messages,
+}
 
 
 _resting: dict[str, float] = {}

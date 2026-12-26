@@ -263,6 +263,7 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
             "/api/v1/model-providers",
             {
                 "name": "main",
+                "kind": "openai_chat",
                 "base_url": "https://models.example/v1",
                 "model": "m1",
                 "api_keys": ["sk-1"],

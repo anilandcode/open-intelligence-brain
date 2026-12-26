@@ -60,7 +60,15 @@ The **74 settings** below are taken from `Settings.model_fields`. Defaults are d
 
 ### Model providers and fallback
 
-An owner or admin can register any number of OpenAI-compatible endpoints per workspace (`openbrain models`, or `/api/v1/model-providers`). API keys are sealed in the [vault](security-hardening-ops.md), so a vault key must be configured; a loopback endpoint may have no key.
+An owner or admin can register any number of model endpoints per workspace (`openbrain models`, or `/api/v1/model-providers`). API keys are sealed in the [vault](security-hardening-ops.md), so a vault key must be configured; a loopback endpoint may have no key.
+
+| `kind` | Request sent | Base URL examples |
+| --- | --- | --- |
+| `openai_chat` (default) | `POST {base}/chat/completions`, bearer key | `https://api.openai.com/v1`; Gemini's compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai`; a local Ollama `http://127.0.0.1:11434/v1` |
+| `openai_responses` | `POST {base}/responses`, bearer key, `store: false` | `https://api.openai.com/v1` |
+| `anthropic_messages` | `POST {base}/messages`, `x-api-key`, `anthropic-version: 2026-10-21`, `max_tokens` 8192, no temperature | `https://api.anthropic.com/v1` |
+
+These take API keys. A Claude, ChatGPT or Gemini chat subscription is not an API key and cannot be entered here.
 
 - With at least one enabled provider, the workspace's chat model calls (claim extraction, cited answers, dreaming, owner profile, native extraction engine) use only those providers, in order. If none can answer, the Brain falls back to deterministic extraction and quoted answers. It does not fall back to `BRAIN_LLM_BASE_URL`.
 - With no enabled provider, the `BRAIN_LLM_*` endpoint above applies as before.
