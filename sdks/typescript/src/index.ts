@@ -100,6 +100,138 @@ export interface DeletionResult {
   detail: string;
 }
 
+export type JobSensitivity = "public" | "internal" | "private";
+export type JobStatus = "active" | "paused" | "completed" | "canceled";
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export interface Job {
+  id: string;
+  workspace_id: string;
+  title: string;
+  goal: string;
+  status: JobStatus;
+  sensitivity: JobSensitivity;
+  version: number;
+  created_by_client: string;
+  created_by_actor: string;
+  last_client: string;
+  last_actor: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JobCreate {
+  title: string;
+  goal: string;
+  client?: string;
+  sensitivity?: JobSensitivity;
+}
+
+export interface JobCheckpointState {
+  next_steps: string[];
+  decisions: string[];
+  open_questions: string[];
+  unreviewed_drafts: string[];
+  metadata: Record<string, JsonValue>;
+}
+
+export interface JobArtifactCreate {
+  kind: string;
+  title: string;
+  content?: string;
+  uri?: string | null;
+  sensitivity?: JobSensitivity;
+}
+
+export interface JobCheckpointCreate extends Partial<JobCheckpointState> {
+  expected_version: number;
+  summary: string;
+  client?: string;
+  status?: JobStatus;
+  artifacts?: JobArtifactCreate[];
+}
+
+export interface JobCheckpoint extends JobCheckpointState {
+  id: string;
+  job_id: string;
+  version: number;
+  client: string;
+  actor: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface JobArtifact extends Required<JobArtifactCreate> {
+  id: string;
+  job_id: string;
+  checkpoint_version: number | null;
+  client: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface JobDetail {
+  job: Job;
+  latest_checkpoint: JobCheckpoint | null;
+  artifacts: JobArtifact[];
+}
+
+export interface JobResumeOptions {
+  limit?: number;
+  max_chars?: number;
+}
+
+export interface JobCanonicalKnowledge {
+  knowledge_id: string;
+  type: string;
+  statement: string;
+  rationale: string;
+  source_id: string;
+  source_title: string;
+  source_excerpt: string;
+  revision_count: number;
+  stale: boolean;
+  inferred: boolean;
+  valid_from: string | null;
+  valid_to: string | null;
+  superseded_by: string | null;
+  tags: string[];
+  entities: string[];
+  as_of: string | null;
+  due_for_review: boolean;
+  expired: boolean;
+}
+
+export interface JobOwnerProfileEntry {
+  text: string;
+  knowledge_id: string;
+  source_id: string;
+  source_title: string;
+  type: string;
+  sensitivity: JobSensitivity;
+  approved_at: string;
+  expires_at: string | null;
+}
+
+export interface JobOwnerProfile {
+  workspace_id: string;
+  owner_key: string;
+  user_id: string | null;
+  static: JobOwnerProfileEntry[];
+  dynamic: JobOwnerProfileEntry[];
+  total_items: number;
+  version: number;
+  generator: string;
+  built_at: string;
+}
+
+export interface JobResume extends JobDetail {
+  canonical_knowledge: JobCanonicalKnowledge[];
+  owner_profile: JobOwnerProfile | null;
+  unreviewed_drafts: string[];
+  brief: string;
+}
+
 export type ToolRisk = "read" | "write" | "destructive" | "external-send";
 
 export interface PluginService {
@@ -509,6 +641,34 @@ export class BrainClient {
   /** Execute reviewed source deletion (fails with 409 if canonical knowledge depends on it). */
   async deleteSource(sourceId: string): Promise<DeletionResult> {
     return this.request<DeletionResult>("DELETE", `/api/v1/sources/${sourceId}`);
+  }
+
+  /** List the most recently updated jobs visible in this workspace. */
+  async listJobs(limit?: number): Promise<Job[]> {
+    return this.request<Job[]>("GET", "/api/v1/jobs", undefined, { limit });
+  }
+
+  /** Create a job for cross-client handoff. */
+  async createJob(payload: JobCreate): Promise<Job> {
+    return this.request<Job>("POST", "/api/v1/jobs", payload);
+  }
+
+  /** Read a job, its latest checkpoint, and readable artifacts. */
+  async inspectJob(jobId: string): Promise<JobDetail> {
+    return this.request<JobDetail>("GET", `/api/v1/jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  /** Fetch a bounded handoff brief without restating the goal. */
+  async resumeJob(jobId: string, options: JobResumeOptions = {}): Promise<JobResume> {
+    return this.request<JobResume>("GET", `/api/v1/jobs/${encodeURIComponent(jobId)}/resume`, undefined, {
+      limit: options.limit,
+      max_chars: options.max_chars,
+    });
+  }
+
+  /** Save unreviewed working state; stale writes return a 409 with the current checkpoint. */
+  async checkpointJob(jobId: string, payload: JobCheckpointCreate): Promise<JobDetail> {
+    return this.request<JobDetail>("POST", `/api/v1/jobs/${encodeURIComponent(jobId)}/checkpoint`, payload);
   }
 
   async plugins(): Promise<Plugin[]> {

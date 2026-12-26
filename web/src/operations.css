@@ -75,6 +75,58 @@
 .run-field { display: grid; gap: 8px; }
 .run-field :is(input, select) { width: 100%; min-width: 0; }
 .policy-form input[type="checkbox"] { margin-right: 8px; }
+.jobs {
+  margin-bottom: 24px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.jobs :is(h3, h4, h5, p, ul, blockquote) { margin: 0; }
+.job-layout, .job-form-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 12px;
+}
+.job-form-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.job-list, .job-handoff, .job-form, .job-handoff section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.job-card, .job-row, .job-context, .job-conflict {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--ob-radius-md);
+}
+.job-card, .job-row { background: var(--surface); }
+.job-row {
+  display: grid;
+  gap: 6px;
+  cursor: pointer;
+  text-align: start;
+  color: var(--ink);
+}
+.job-row:hover, .job-row[aria-pressed="true"] { background: var(--surface-soft); }
+.job-row[aria-pressed="true"] { border-color: var(--ink); }
+.job-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.job-meta .run-state { color: var(--ink-soft); }
+.job-status[data-status="active"], .job-canonical .run-state { background: var(--green-soft); color: var(--green); }
+.job-status[data-status="paused"] { background: var(--amber-soft); color: var(--amber); }
+.job-handoff { gap: 16px; }
+.job-handoff ul { padding-inline-start: 20px; }
+.job-handoff li + li { margin-top: 6px; }
+.job-handoff blockquote { border-inline-start: 2px solid var(--green); padding-inline-start: 8px; margin-block: 4px; }
+.job-canonical { border-inline-start: 3px solid var(--green); }
+.job-drafts { border-inline-start: 3px solid var(--amber); background: var(--amber-soft); }
+.job-text { white-space: pre-wrap; }
+.job-form :is(input, textarea, select), .job-brief { box-sizing: border-box; width: 100%; min-width: 0; }
+.job-form textarea, .job-brief { resize: vertical; }
+.job-form > button { justify-self: start; }
+.job-conflict { background: var(--danger-soft); color: var(--danger); }
+@media (max-width: 700px) {
+  .job-layout { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 560px) {
   .policy-form { grid-template-columns: minmax(0, 1fr); }
   .run-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }

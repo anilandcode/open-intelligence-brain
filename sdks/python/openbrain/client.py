@@ -264,6 +264,82 @@ class Brain:
         """Execute reviewed deletion of a source (blocked if canonical knowledge depends on it)."""
         return self._request("DELETE", f"/api/v1/sources/{source_id}")
 
+    def list_jobs(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """List the most recently updated jobs visible in this workspace."""
+        return self._request("GET", "/api/v1/jobs", params={"limit": limit})
+
+    def create_job(
+        self,
+        title: str,
+        goal: str,
+        *,
+        client: str | None = None,
+        sensitivity: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a job whose goal and working state can be shared across clients."""
+        payload = {
+            "title": title,
+            "goal": goal,
+            "client": client,
+            "sensitivity": sensitivity,
+        }
+        return self._request(
+            "POST",
+            "/api/v1/jobs",
+            data={key: value for key, value in payload.items() if value is not None},
+        )
+
+    def inspect_job(self, job_id: str) -> dict[str, Any]:
+        """Return the job, its latest checkpoint, and readable artifacts."""
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request("GET", f"/api/v1/jobs/{job}")
+
+    def resume_job(
+        self, job_id: str, *, limit: int | None = None, max_chars: int | None = None
+    ) -> dict[str, Any]:
+        """Fetch a bounded handoff brief by job ID, without restating the goal."""
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request(
+            "GET",
+            f"/api/v1/jobs/{job}/resume",
+            params={"limit": limit, "max_chars": max_chars},
+        )
+
+    def checkpoint_job(
+        self,
+        job_id: str,
+        *,
+        expected_version: int,
+        summary: str,
+        client: str | None = None,
+        status: str | None = None,
+        next_steps: list[str] | None = None,
+        decisions: list[str] | None = None,
+        open_questions: list[str] | None = None,
+        unreviewed_drafts: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Save working state. A stale write raises BrainError with the 409 response."""
+        job = urllib.parse.quote(job_id, safe="")
+        payload = {
+            "expected_version": expected_version,
+            "summary": summary,
+            "client": client,
+            "status": status,
+            "next_steps": next_steps,
+            "decisions": decisions,
+            "open_questions": open_questions,
+            "unreviewed_drafts": unreviewed_drafts,
+            "metadata": metadata,
+            "artifacts": artifacts,
+        }
+        return self._request(
+            "POST",
+            f"/api/v1/jobs/{job}/checkpoint",
+            data={key: value for key, value in payload.items() if value is not None},
+        )
+
     def search(
         self,
         query: str = "",

@@ -185,6 +185,71 @@ describe("@openbrain/sdk BrainClient", () => {
     );
   });
 
+  it("creates, lists, inspects, resumes, and checkpoints shared-context jobs", async () => {
+    const job = { id: "job_1", title: "Rollout", goal: "Ship the rollout", version: 1 };
+    const detail = { job, latest_checkpoint: null, artifacts: [] };
+    const resumed = {
+      ...detail, brief: "Goal: Ship the rollout", canonical_knowledge: [],
+      owner_profile: null, unreviewed_drafts: [],
+    };
+    const checkpointed = {
+      ...detail, job: { ...job, version: 2 }, latest_checkpoint: { summary: "Reviewed" },
+    };
+    const calls = [];
+    const responses = [job, [], detail, resumed, checkpointed];
+    const client = new BrainClient({
+      workspaceId: "work",
+      apiKey: "test-key",
+      fetch: async (url, options) => {
+        const parsed = new URL(url);
+        const body = options.body === undefined ? undefined : JSON.parse(options.body);
+        calls.push([options.method, parsed.pathname + parsed.search, body]);
+        assert.equal(options.headers["X-Brain-Workspace"], "work");
+        assert.equal(options.headers["X-Brain-Token"], "test-key");
+        return { ok: true, status: 200, json: async () => responses.shift() };
+      },
+    });
+    const create = { title: "Rollout", goal: "Ship the rollout", client: "claude-code" };
+    const checkpoint = {
+      expected_version: 1,
+      summary: "Reviewed",
+      client: "codex",
+      next_steps: ["Confirm rollout"],
+      unreviewed_drafts: ["Draft"],
+      metadata: { stage: [1, true] },
+      artifacts: [{ kind: "link", title: "Checklist", uri: "https://example.test" }],
+    };
+    assert.deepEqual(await client.createJob(create), job);
+    assert.deepEqual(await client.listJobs(7), []);
+    assert.deepEqual(await client.inspectJob("job_1?test"), detail);
+    assert.deepEqual(await client.resumeJob(job.id, { limit: 4, max_chars: 800 }), resumed);
+    assert.deepEqual(await client.checkpointJob(job.id, checkpoint), checkpointed);
+    assert.deepEqual(calls, [
+      ["POST", "/api/v1/jobs", create],
+      ["GET", "/api/v1/jobs?limit=7", undefined],
+      ["GET", "/api/v1/jobs/job_1%3Ftest", undefined],
+      ["GET", "/api/v1/jobs/job_1/resume?limit=4&max_chars=800", undefined],
+      ["POST", "/api/v1/jobs/job_1/checkpoint", checkpoint],
+    ]);
+  });
+
+  it("surfaces checkpoint conflicts with the server's current version and checkpoint", async () => {
+    const body = {
+      detail: {
+        message: "Job version conflict",
+        current_version: 2,
+        latest_checkpoint: { summary: "Reviewed" },
+      },
+    };
+    const client = new BrainClient({
+      fetch: async () => ({ ok: false, status: 409, text: async () => JSON.stringify(body) }),
+    });
+    await assert.rejects(
+      client.checkpointJob("job_1", { expected_version: 1, summary: "Stale" }),
+      { message: `OpenBrain API error (409): ${JSON.stringify(body)}` },
+    );
+  });
+
   it("uses the connected-tool routes and payloads", async () => {
     const calls = [];
     const fakeFetch = async (url, options) => {

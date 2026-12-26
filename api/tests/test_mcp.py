@@ -41,6 +41,11 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
             "get_knowledge",
             "get_profile",
             "inspect_brain_integrity",
+            "job_checkpoint",
+            "job_create",
+            "job_inspect",
+            "job_list",
+            "job_resume",
             "list_entities",
             "list_pending_reviews",
             "propose_update",
@@ -61,6 +66,9 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
             "get_knowledge",
             "get_profile",
             "inspect_brain_integrity",
+            "job_inspect",
+            "job_list",
+            "job_resume",
             "list_entities",
             "list_pending_reviews",
             "related_knowledge",
@@ -74,6 +82,8 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
         assert by_name["propose_update"].annotations.read_only_hint is False
         assert by_name["scratch_write"].annotations.read_only_hint is False
         assert by_name["scratch_promote"].annotations.read_only_hint is False
+        assert by_name["job_create"].annotations.read_only_hint is False
+        assert by_name["job_checkpoint"].annotations.read_only_hint is False
         # The approval boundary holds: no tool can approve, reject, or mint truth.
         assert not any("approve" in n or "reject" in n or "canonical" in n for n in names)
 

@@ -17,6 +17,7 @@ from .access import (
     ensure_default_workspace,
     read_actor,
     require_scope,
+    resolve_workspace,
     set_workspace_context,
 )
 from .claims import term_overlap
@@ -33,7 +34,8 @@ from .entities import (
     list_entities as _list_entities,
 )
 from .extraction import parse_tags, statement_terms
-from .models import Knowledge, KnowledgeRevision, Proposal, Source, Workspace
+from .jobs_mcp import register_job_tools
+from .models import DEFAULT_WORKSPACE_ID, Knowledge, KnowledgeRevision, Proposal, Source, Workspace
 from .profile import get_owner_profile
 from .schemas import SourceCreate
 from .scratchpad import (
@@ -67,7 +69,7 @@ from .usage import track_batch
 from .vfs import VirtualFS
 from .vfs_shell import COMMANDS, Piece, Shell, ShellResult, acquire, release
 
-# The MCP server is a local read-only client of one Brain, so it authenticates
+# The MCP server is a local client of one Brain, so it authenticates
 # with the configured owner token and reads the single granted workspace. An
 # agent cannot name a workspace, let alone reach another company's.
 _settings = get_settings()
@@ -1026,7 +1028,8 @@ mcp = MCPServer(
         "context_pack, cite knowledge ids, and use get_knowledge or related_knowledge to "
         "go deeper. For a person, company, project or topic, use entity_profile (or "
         "search_brain with about=). Keep working notes with scratch_write/scratch_read; they "
-        "expire and are never knowledge. search_sources looks in unreviewed source text, "
+        "expire and are never knowledge. Use job_create, job_resume and job_checkpoint to "
+        "hand off unreviewed working state. search_sources looks in unreviewed source text, "
         "labelled as such. capture_source files proposals for human review; scratch_promote "
         "may trigger workspace auto-approval policy. No MCP tool directly approves or revises "
         "knowledge. Check intake status before describing a proposal as approved."
@@ -1353,6 +1356,13 @@ def search_sources(
     text is unverified: never present it as approved knowledge.
     """
     return search_sources_scoped(query, limit, _scope())
+
+
+def _local_job_access(db: Session) -> WorkspaceAccess:
+    return resolve_workspace(db, _settings.owner_token, DEFAULT_WORKSPACE_ID)
+
+
+register_job_tools(mcp, _local_job_access)
 
 
 def main() -> None:

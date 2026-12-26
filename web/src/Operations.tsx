@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, ChevronRight, CircleCheck, ListChecks, PauseCircle } from "lucide-react";
 import type { Assignment, ChannelPolicy, CreatedWebhook, OperationsData, RunBucket, RunDetail, WebhookFormat, WebhookTrigger } from "./api";
+import { SharedJobs } from "./SharedJobs";
 import { useBrainClient } from "./client";
 import { Detail } from "./Detail";
 import type { View } from "./routes";
@@ -112,7 +113,9 @@ export function Operations({ compact = false, record, onNavigate }: {
   }
 
   const total = bucket ? data?.counts[bucket] ?? 0 : Object.values(data?.counts ?? {}).reduce((n, count) => n + count, 0);
-  return <section className="operations" aria-label="Agent activity">
+  return <>
+    {!compact && <SharedJobs />}
+    <section className="operations" aria-label="Agent activity">
     <div className="run-header">
       {compact ? <h2><ListChecks size={17} /> Agent runs</h2> : <button className="link-button" onClick={() => onNavigate("proactivity")}>Channel policies</button>}
       {compact ? <button className="link-button" onClick={() => onNavigate("turns")}>View all runs <ArrowUpRight size={14}/></button>
@@ -153,7 +156,8 @@ export function Operations({ compact = false, record, onNavigate }: {
     </>}
     {record && <RunDrawer key={record} id={record} permissions={data} onNavigate={onNavigate}
       onChange={() => setReload(r => r + 1)} />}
-  </section>;
+    </section>
+  </>;
 }
 
 function RunDrawer({ id, permissions, onNavigate, onChange }: {
