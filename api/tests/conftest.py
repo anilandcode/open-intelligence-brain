@@ -37,7 +37,8 @@ def clean_database():
 
 @pytest.fixture
 def client():
-    with TestClient(app) as test_client:
+    # HTTPS, so the client sends Secure cookies (the plugin OAuth browser binding).
+    with TestClient(app, base_url="https://testserver") as test_client:
         yield test_client
 
 

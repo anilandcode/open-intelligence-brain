@@ -8,6 +8,7 @@ Routes:
     DELETE /api/v1/plugins/{plugin_id}/connections/{id}     revoke a connection and forget its token
     POST   /api/v1/plugins/{plugin_id}/oauth/start          begin OAuth consent for the caller
     GET    /api/v1/plugins/{plugin_id}/oauth/callback       the provider's redirect back
+    POST   /api/v1/plugins/{plugin_id}/oauth/confirm        the CLI initiator finishes its flow
     GET    /api/v1/sync-jobs                                the caller's sync jobs
     POST   /api/v1/sync-jobs                                sync one service through a connection
     POST   /api/v1/sync-jobs/{id}/run                       queue a job to run on the next sweep
@@ -27,7 +28,7 @@ import json
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -67,6 +68,7 @@ from .plugins.registry import (
 from .plugins.runtime import connection_owner, oauth_client_for, owned_connection
 from .plugins_schemas import (
     ConnectionSave,
+    OAuthConfirm,
     OAuthStart,
     OAuthStarted,
     PluginConnectionRead,
@@ -554,17 +556,48 @@ def revoke_plugin_connection(
 def start_plugin_oauth(
     plugin_id: str,
     body: OAuthStart,
+    response: Response,
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> OAuthStarted:
+    """Begin consent. The browser that receives this response is the only one whose
+    callback can complete it: the binding nonce rides in an HttpOnly cookie."""
     require_scope(access, "connectors:manage")
     manifest = _manifest_or_404(db, access.workspace_id, plugin_id)
     try:
-        url = oauth.start(db, access, manifest, body.alias)
+        url, state, binding = oauth.start(
+            db, access, manifest, body.alias, cli_port=body.cli_redirect_port
+        )
     except oauth.OAuthError as exc:
         status = 503 if exc.code.endswith("not_configured") else 409
         raise HTTPException(status, exc.code) from exc
+    if binding:
+        oauth.bind_browser(response, plugin_id, state, binding)
     return OAuthStarted(authorize_url=url)
+
+
+@router.post("/plugins/{plugin_id}/oauth/confirm", response_model=PluginConnectionRead)
+def confirm_plugin_oauth(
+    plugin_id: str,
+    body: OAuthConfirm,
+    access: WorkspaceAccess = Depends(_resolve_access),
+    db: Session = Depends(get_db),
+) -> PluginConnectionRead:
+    """Finish a CLI flow with the confirmation its loopback listener received. Only
+    the credential that started the flow may finish it."""
+    require_scope(access, "connectors:manage")
+    try:
+        connection = oauth.confirm(db, access, plugin_id, body.state, body.confirmation)
+    except oauth.OAuthError as exc:
+        if exc.code.endswith("not_configured"):
+            status = 503
+        elif exc.code == "not_initiator":
+            status = 403
+        else:
+            status = 409
+        raise HTTPException(status, exc.code) from exc
+    _refresh_mcp_tools(db, plugin_id, connection, connection.user_id)
+    return _connection_read(db, connection)
 
 
 def _console(result: str) -> RedirectResponse:
@@ -575,13 +608,33 @@ def _console(result: str) -> RedirectResponse:
 @router.get("/plugins/{plugin_id}/oauth/callback", include_in_schema=False)
 def plugin_oauth_callback(
     plugin_id: str,
+    request: Request,
     state: str = Query("", max_length=200),
     code: str = Query("", max_length=4000),
     error: str = Query("", max_length=200),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
-    """The provider's redirect. Carries no Brain credential; only the state row decides
-    whose connection this is, and the response never echoes a code or token."""
+    """The provider's redirect. Carries no Brain credential; the state row decides
+    whose connection this is, and only the browser holding the state's binding
+    cookie may complete it. The response never echoes a code or token."""
+    binding = request.cookies.get(oauth.binding_cookie_name(state), "")
+    if oauth.cli_port_for(db, plugin_id, state):
+        workspace_id = oauth.pending_workspace_id(db, plugin_id, state)
+        if workspace_id is not None:
+            set_workspace_context(db, workspace_id)
+        try:
+            target = oauth.hold_for_cli(db, plugin_id, state, code, error)
+        except oauth.OAuthError as exc:
+            return _console(exc.code)
+        return RedirectResponse(target, status_code=303)
+    response = _finish_oauth_callback(db, plugin_id, state, code, error, binding)
+    oauth.unbind_browser(response, plugin_id, state)
+    return response
+
+
+def _finish_oauth_callback(
+    db: Session, plugin_id: str, state: str, code: str, error: str, binding: str
+) -> RedirectResponse:
     pending = oauth.pending_identity(db, plugin_id, state)
     workspace_id = pending[0] if pending is not None else None
     state_user_id = pending[1] if pending is not None else ""
@@ -590,14 +643,21 @@ def plugin_oauth_callback(
     if error:
         # Consume the state so a denied consent cannot be completed later.
         try:
-            oauth.complete(db, plugin_id, state, "")
+            oauth.complete(db, plugin_id, state, "", binding)
         except oauth.OAuthError:
             pass
         return _console("denied")
     try:
-        connection = oauth.complete(db, plugin_id, state, code)
+        connection = oauth.complete(db, plugin_id, state, code, binding)
     except oauth.OAuthError as exc:
         return _console(exc.code)
+    _refresh_mcp_tools(db, plugin_id, connection, state_user_id)
+    return _console("connected")
+
+
+def _refresh_mcp_tools(
+    db: Session, plugin_id: str, connection: PluginConnection, state_user_id: str
+) -> None:
     if plugin_id.startswith("mcp-"):
         from .plugins import mcp_plugins
         from .plugins.models import McpServer
@@ -625,14 +685,13 @@ def plugin_oauth_callback(
                 else None
             )
             if member is None or member.role not in {"owner", "admin"}:
-                return _console("connected")
+                return
             try:
                 mcp_plugins.refresh_tools(db, connection.workspace_id, server, connection)
                 db.commit()
             except Exception:
                 db.rollback()
                 logger.warning("MCP tool refresh after OAuth callback failed")
-    return _console("connected")
 
 
 def _job_read(db: Session, row: SyncJob) -> SyncJobRead:
