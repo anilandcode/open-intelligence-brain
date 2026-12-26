@@ -1,0 +1,22 @@
+0.74.1
+MCP server "open-brain" added to user settings. (http)
+Warning: MCP servers are configured but disabled because this folder is untrusted.
+User-level servers are also suppressed in untrusted folders to prevent accidental side-effects.
+
+Configured MCP servers:
+
+○ open-brain: http://127.0.0.1:8000/mcp (http) - Disabled
+{
+  "mcpServers": {
+    "open-brain": {
+      "url": "http://127.0.0.1:8000/mcp",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}$ GEMINI_CLI_TRUST_WORKSPACE=true gemini mcp list
+Configured MCP servers:
+
+✓ open-brain: http://127.0.0.1:8000/mcp (http) - Connected

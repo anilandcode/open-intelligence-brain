@@ -1,0 +1,18 @@
+2.1.358 (Claude Code)
+Added HTTP MCP server open-brain with URL: http://127.0.0.1:8000/mcp to local config
+Headers: {
+  "Authorization": "[REDACTED]"
+}
+File modified: ~/.claude.json [project: ~/work/matrix]
+Checking MCP server health…
+
+open-brain: http://127.0.0.1:8000/mcp (HTTP) - ✔ Connected
+open-brain:
+  Scope: Local config (private to you in this project)
+  Status: ✔ Connected
+  Type: http
+  URL: http://127.0.0.1:8000/mcp
+  Headers:
+    Authorization: [REDACTED]
+
+To remove this server, run: claude mcp remove open-brain -s local
