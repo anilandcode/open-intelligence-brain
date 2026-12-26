@@ -1,9 +1,6 @@
-// A hosted build is served by the API itself, so the origin that delivered this
-// page is the origin that answers the API. Only the dev server splits the two
-// across ports, which is why the fallback is per-mode rather than a constant.
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV ? "http://localhost:8000" : window.location.origin);
+// Vite proxies local API requests so OAuth can set the browser-binding cookie
+// on a same-origin response, just as when the API serves the hosted console.
+const API_URL = import.meta.env.VITE_API_URL || window.location.origin;
 
 export function mcpServerUrl(apiBase = API_URL): string {
   return `${apiBase.replace(/\/+$/, "")}/mcp`;

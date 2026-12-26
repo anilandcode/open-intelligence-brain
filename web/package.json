@@ -4,8 +4,8 @@
   "version": "0.3.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "dev:site": "VITE_SHOW_LANDING=true vite --host 0.0.0.0",
+    "dev": "vite",
+    "dev:site": "VITE_SHOW_LANDING=true vite",
     "build": "tsc -b && vite build",
     "build:site": "VITE_SHOW_LANDING=true VITE_CONSOLE_URL=https://brain.trulyagentic.io tsc -b && VITE_SHOW_LANDING=true VITE_CONSOLE_URL=https://brain.trulyagentic.io vite build",
     "lint": "eslint .",

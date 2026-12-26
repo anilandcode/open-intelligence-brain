@@ -1,14 +1,19 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { loadEnv } from "vite";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   resolve: {
     // Arc items import as @/components/arc/* (registry convention). decodeURI
     // undoes %20 in paths like "Digital Brain" (URL.pathname keeps it encoded).
     alias: { "@": decodeURI(new URL("./src", import.meta.url).pathname) },
   },
-  server: { port: 5173 },
+  server: {
+    host: "127.0.0.1",
+    port: 5173,
+    proxy: apiProxy(mode),
+  },
   test: {
     environment: "jsdom",
     setupFiles: "./src/test-setup.ts",
@@ -27,4 +32,9 @@ export default defineConfig({
       VITE_GOOGLE_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
     },
   },
-});
+}));
+
+function apiProxy(mode: string) {
+  const target = loadEnv(mode, ".").VITE_API_URL || "http://localhost:8000";
+  return { "/api": target, "/mcp": target };
+}
