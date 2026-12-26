@@ -33,6 +33,11 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
         listed = await mcp_client.list_tools()
         names = {tool.name for tool in listed.tools}
         assert names == {
+            "agent_list",
+            "agent_run_cancel",
+            "agent_run_dispatch",
+            "agent_run_inspect",
+            "agent_run_list",
             "ask_brain",
             "brain_status",
             "capture_source",

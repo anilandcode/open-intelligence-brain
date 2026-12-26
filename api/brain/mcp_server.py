@@ -20,6 +20,7 @@ from .access import (
     resolve_workspace,
     set_workspace_context,
 )
+from .agents_mcp import register_agent_tools
 from .claims import term_overlap
 from .config import Settings, get_settings
 from .database import SessionLocal
@@ -1363,6 +1364,7 @@ def _local_job_access(db: Session) -> WorkspaceAccess:
 
 
 register_job_tools(mcp, _local_job_access)
+register_agent_tools(mcp, _local_job_access)
 
 
 def main() -> None:

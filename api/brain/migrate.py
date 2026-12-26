@@ -458,6 +458,16 @@ def ensure_job_tables() -> None:
     )
 
 
+def ensure_agent_tables() -> None:
+    """Add the agent registry and run tables without altering existing tables."""
+    from .models import AgentDefinition, AgentRun, RunAttempt
+
+    AgentRun.metadata.create_all(
+        engine,
+        tables=[AgentDefinition.__table__, AgentRun.__table__, RunAttempt.__table__],
+    )
+
+
 def ensure_dream_runs_table() -> list[str]:
     """Create the workspace-scoped dreaming queue and its pending-work index."""
     from .models import DreamRun

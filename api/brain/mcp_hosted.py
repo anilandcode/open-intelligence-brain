@@ -40,6 +40,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from . import __version__
 from .access import AccessDenied, ReadScope, WorkspaceAccess, actor_ref, require_scope
+from .agents_mcp import register_agent_tools
 from .config import Settings, get_settings
 from .connections import StagedAction
 from .credentials import api_credential_is_active
@@ -303,6 +304,7 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     # non-approving and non-canonical — no tool here can mint truth.
     intake = ToolAnnotations(read_only_hint=False, open_world_hint=False)
     register_job_tools(server, _caller_access)
+    register_agent_tools(server, _caller_access)
 
     if settings.fs_enabled:
 

@@ -480,6 +480,100 @@ class JobArtifact(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class AgentDefinition(Base):
+    """One version of a dispatchable agent in a workspace.
+
+    Built-in agents are declared in code and mirrored here, so a run names the
+    exact version that executed it and an admin can disable or narrow an agent
+    without a deploy. A definition never carries an approval capability.
+    """
+
+    __tablename__ = "agent_definitions"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", "version"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    key: Mapped[str] = mapped_column(String(40))
+    version: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text, default="")
+    builtin: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    capabilities_json: Mapped[str] = mapped_column(Text, default="[]")
+    tool_classes_json: Mapped[str] = mapped_column(Text, default="[]")
+    max_sensitivity: Mapped[str] = mapped_column(String(16), default="private")
+    step_budget: Mapped[int] = mapped_column(Integer, default=6)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class AgentRun(Base):
+    """One agent's unit of work for a job. State is the row, not a process."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "idempotency_key"),
+        UniqueConstraint("parent_run_id", "ordinal"),
+        Index("ix_agent_runs_job_created", "job_id", "created_at"),
+        Index("ix_agent_runs_queue", "status", "lease_expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"))
+    parent_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    root_run_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer, default=0)
+    depth: Mapped[int] = mapped_column(Integer, default=0)
+    agent_key: Mapped[str] = mapped_column(String(40))
+    agent_version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    stop_reason: Mapped[str] = mapped_column(String(40), default="")
+    question: Mapped[str] = mapped_column(Text, default="")
+    input_json: Mapped[str] = mapped_column(Text, default="{}")
+    output_json: Mapped[str] = mapped_column(Text, default="{}")
+    routing_json: Mapped[str] = mapped_column(Text, default="{}")
+    # Delegated authority, fixed at dispatch and re-narrowed at execution.
+    role: Mapped[str] = mapped_column(String(16), default="member")
+    max_sensitivity: Mapped[str] = mapped_column(String(16), default="internal")
+    credential_id: Mapped[str | None] = mapped_column(String(64))
+    user_id: Mapped[str | None] = mapped_column(String(64))
+    requested_by: Mapped[str] = mapped_column(String(160), default="")
+    client: Mapped[str] = mapped_column(String(80), default="api")
+    idempotency_key: Mapped[str | None] = mapped_column(String(80))
+    step_budget: Mapped[int] = mapped_column(Integer, default=6)
+    steps_used: Mapped[int] = mapped_column(Integer, default=0)
+    time_budget_seconds: Mapped[int] = mapped_column(Integer, default=120)
+    spend_budget: Mapped[int] = mapped_column(Integer, default=20_000)
+    spend_used: Mapped[int] = mapped_column(Integer, default=0)
+    fanout_budget: Mapped[int] = mapped_column(Integer, default=6)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    leased_by: Mapped[str | None] = mapped_column(String(60))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class RunAttempt(Base):
+    """One delivery of a run to a worker. Redelivery adds a row, never edits one."""
+
+    __tablename__ = "run_attempts"
+    __table_args__ = (UniqueConstraint("run_id", "number"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id"), index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    worker_id: Mapped[str] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    steps_json: Mapped[str] = mapped_column(Text, default="[]")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AgentNote(Base):
     """An agent's short-lived working note. Never knowledge, never cited as an answer.
 
