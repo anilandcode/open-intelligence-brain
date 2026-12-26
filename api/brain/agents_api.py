@@ -21,6 +21,21 @@ from .orchestrator import (
     stage_delivery,
     update_agent,
 )
+from .work import (
+    ClaimResponse,
+    LeaseState,
+    ResultResponse,
+    WorkClaim,
+    WorkHeartbeat,
+    WorkRead,
+    WorkRelease,
+    WorkResult,
+    claim_work,
+    heartbeat_work,
+    list_work,
+    release_work,
+    submit_result,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["Agents"])
 Database = Annotated[Session, Depends(get_db)]
@@ -81,3 +96,34 @@ def cancel(run_id: str, db: Database, access: Caller) -> RunDetail:
 @router.post("/agent-runs/{run_id}/deliveries", status_code=201)
 def deliver(run_id: str, payload: DeliveryCreate, db: Database, access: Caller) -> dict[str, Any]:
     return stage_delivery(db, access, run_id, payload)
+
+
+@router.get("/agent-work")
+def work_listing(
+    db: Database, access: Caller, limit: Annotated[int, Query(ge=1, le=100)] = 30
+) -> list[WorkRead]:
+    return list_work(db, access, limit)
+
+
+@router.post("/agent-work/claim")
+def work_claim(payload: WorkClaim, db: Database, access: Caller) -> ClaimResponse:
+    return claim_work(db, access, payload)
+
+
+@router.post("/agent-work/{work_id}/heartbeat")
+def work_heartbeat(
+    work_id: str, payload: WorkHeartbeat, db: Database, access: Caller
+) -> LeaseState:
+    return heartbeat_work(db, access, work_id, payload)
+
+
+@router.post("/agent-work/{work_id}/result")
+def work_result(work_id: str, payload: WorkResult, db: Database, access: Caller) -> ResultResponse:
+    return submit_result(db, access, work_id, payload)
+
+
+@router.post("/agent-work/{work_id}/release")
+def work_release(
+    work_id: str, payload: WorkRelease, db: Database, access: Caller
+) -> ResultResponse:
+    return release_work(db, access, work_id, payload)

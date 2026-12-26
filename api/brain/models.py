@@ -530,6 +530,8 @@ class AgentDefinition(Base):
     tool_classes_json: Mapped[str] = mapped_column(Text, default="[]")
     max_sensitivity: Mapped[str] = mapped_column(String(16), default="private")
     step_budget: Mapped[int] = mapped_column(Integer, default=6)
+    # Whether an admin lets this agent's step be handed to an outside worker.
+    external_allowed: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
@@ -543,6 +545,7 @@ class AgentRun(Base):
         UniqueConstraint("parent_run_id", "ordinal"),
         Index("ix_agent_runs_job_created", "job_id", "created_at"),
         Index("ix_agent_runs_queue", "status", "lease_expires_at"),
+        Index("ix_agent_runs_work", "workspace_id", "executor", "status"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -578,6 +581,17 @@ class AgentRun(Base):
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     leased_by: Mapped[str | None] = mapped_column(String(60))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who executes this step: the built-in worker, or an outside tool that
+    # claims it over the worker protocol. An outside worker's lease is fenced
+    # by a token only it holds; only the digest is stored.
+    executor: Mapped[str] = mapped_column(String(16), default="builtin")
+    assigned_client: Mapped[str | None] = mapped_column(String(80))
+    offered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token_hash: Mapped[str | None] = mapped_column(String(64))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    progress: Mapped[str] = mapped_column(String(400), default="")
+    # How many independent sub-runs of this run may execute at once.
+    parallelism: Mapped[int] = mapped_column(Integer, default=4)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

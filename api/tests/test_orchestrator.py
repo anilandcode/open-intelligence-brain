@@ -205,7 +205,8 @@ def test_run_survives_a_worker_restart_without_redoing_finished_agents(
     assert _sweep("worker-b") == [(run["id"], "completed")]
     done = _get(client, headers, run["id"])
     assert done["status"] == "completed" and done["output"]["verdict"] == "pass"
-    assert len(research_calls) == 1
+    # One call per sub-question, made once: the restart redid none of them.
+    assert len(research_calls) == 2
     assert len(_child(done, "researcher")["attempts"]) == 1
     attempts = _child(done, "summarizer")["attempts"]
     assert [(a["worker_id"], a["status"]) for a in attempts] == [
@@ -234,7 +235,7 @@ def test_duplicate_dispatch_returns_the_same_run(client, headers):
     assert again.json()["id"] == first.json()["id"]
     assert again.json()["status"] == "completed"
     with SessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(AgentRun)) == 4
+        assert db.scalar(select(func.count()).select_from(AgentRun)) == 6
     assert _checkpoints(job["id"]) == 1
     changed = _dispatch(
         client, headers, job["id"], question="Something else?", idempotency_key="handoff-42"
@@ -759,7 +760,7 @@ def test_attempt_rows_are_append_only(client, headers):
         numbers = db.execute(
             select(RunAttempt.run_id, RunAttempt.number).order_by(RunAttempt.started_at)
         ).all()
-    assert len(numbers) == len(set(numbers)) == 3
+    assert len(numbers) == len(set(numbers)) == 5
 
 
 def test_decompose_drops_the_instruction_and_keeps_the_question():
