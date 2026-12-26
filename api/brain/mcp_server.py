@@ -406,7 +406,27 @@ def _capture_result(db, source: Source, scope: ReadScope) -> CaptureResult:
 # the default workspace as its owner.
 
 
+# Each read function checks the same operation scope as its REST route, carried
+# on the ReadScope, so no transport can skip it. Limits are capped at the REST
+# maximum where the route has one, else at the hosted MCP maximum.
+SEARCH_LIMIT_MAX = 500
+REVIEW_LIMIT_MAX = 500
+PROFILE_LIMIT_MAX = 100
+SOURCE_SEARCH_LIMIT_MAX = 30
+ENTITY_LIST_LIMIT_MAX = 100
+ENTITY_PROFILE_LIMIT_MAX = 50
+RELATED_LIMIT_MAX = 20
+CONTEXT_PACK_LIMIT_MAX = 20
+
+
+def _bounded_limit(limit: int, maximum: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("limit must be an integer")
+    return max(1, min(limit, maximum))
+
+
 def brain_status_scoped(scope: ReadScope) -> BrainStatus:
+    scope.require_any_scope("brain:read")
     with SessionLocal() as db:
         return BrainStatus.model_validate(overview(db, scope))
 
@@ -424,6 +444,8 @@ def search_brain_scoped(
     activity_context: str | None = "search",
     known_at: datetime | None = None,
 ) -> BrainSearchResult:
+    scope.require_any_scope("brain:read")
+    limit = _bounded_limit(limit, SEARCH_LIMIT_MAX)
     as_of_dt: datetime | None = None
     if as_of:
         try:
@@ -498,6 +520,8 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
 
 
 def list_entities_scoped(kind: str | None, query: str, limit: int, scope: ReadScope) -> EntityList:
+    scope.require_any_scope("brain:read")
+    limit = _bounded_limit(limit, ENTITY_LIST_LIMIT_MAX)
     with SessionLocal() as db:
         rows = _list_entities(db, scope, kind=kind, q=query, limit=limit)
         items = [
@@ -520,7 +544,9 @@ def get_profile_scoped(
     actor: str = "local-mcp",
 ) -> OwnerProfileResult:
     if scopes_ops is not None and "brain:read" not in scopes_ops and "admin" not in scopes_ops:
-        raise PermissionError("This credential lacks the 'brain:read' scope")
+        raise PermissionError("This credential lacks scope brain:read")
+    scope.require_scope("brain:read")
+    limit = _bounded_limit(limit, PROFILE_LIMIT_MAX)
     with SessionLocal() as db:
         profile = get_owner_profile(db, scope, limit=limit)
         cited_ids = [entry.knowledge_id for entry in (*profile.static, *profile.dynamic)]
@@ -565,6 +591,8 @@ def get_profile_scoped(
 def entity_profile_scoped(
     name: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
 ) -> EntityProfile:
+    scope.require_any_scope("brain:read")
+    limit = _bounded_limit(limit, ENTITY_PROFILE_LIMIT_MAX)
     with SessionLocal() as db:
         entity = find_readable(db, scope, name)
         if entity is None:
@@ -595,6 +623,7 @@ def entity_profile_scoped(
 
 
 def ask_brain_scoped(question: str, scope: ReadScope, actor: str = "local-mcp") -> GroundedAnswer:
+    scope.require_scope("brain:ask")
     with SessionLocal() as db:
         result = answer_question(db, scope, question)
         record_answer(db, scope.workspace_id, question, result, via="agent")
@@ -628,6 +657,8 @@ def ask_brain_scoped(question: str, scope: ReadScope, actor: str = "local-mcp") 
 
 
 def list_pending_reviews_scoped(limit: int, scope: ReadScope) -> ReviewQueue:
+    scope.require_any_scope("reviews:read")
+    limit = _bounded_limit(limit, REVIEW_LIMIT_MAX)
     with SessionLocal() as db:
         rows = db.execute(
             scope.apply(
@@ -676,6 +707,7 @@ def list_pending_reviews_scoped(limit: int, scope: ReadScope) -> ReviewQueue:
 
 
 def inspect_brain_integrity_scoped(scope: ReadScope) -> IntegrityResult:
+    scope.require_any_scope("reviews:read")
     with SessionLocal() as db:
         return IntegrityResult.model_validate(integrity_snapshot(db, scope))
 
@@ -696,6 +728,7 @@ def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
 def get_knowledge_scoped(
     knowledge_id: str, scope: ReadScope, actor: str = "local-mcp"
 ) -> KnowledgeDetail:
+    scope.require_any_scope("brain:read")
     with SessionLocal() as db:
         item = _readable_knowledge(db, scope, knowledge_id)
         track_batch(
@@ -762,6 +795,8 @@ def related_knowledge_scoped(
     knowledge_id: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
 ) -> RelatedResult:
     """Approved items connected to one item: same source, similar wording, or conflicting."""
+    scope.require_any_scope("brain:read")
+    limit = _bounded_limit(limit, RELATED_LIMIT_MAX)
     with SessionLocal() as db:
         item = _readable_knowledge(db, scope, knowledge_id)
         others = [
@@ -823,6 +858,8 @@ def context_pack_scoped(
     actor: str = "local-mcp",
 ) -> ContextPack:
     """The approved knowledge most relevant to a task, as a cited brief."""
+    scope.require_any_scope("brain:read")
+    limit = _bounded_limit(limit, CONTEXT_PACK_LIMIT_MAX)
     result = search_brain_scoped(task, limit, scope, actor=actor, activity_context=None)
     lines = [
         f"Approved knowledge relevant to: {task}",
@@ -1015,6 +1052,8 @@ def scratch_promote_scoped(
 def search_sources_scoped(
     query: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
 ) -> SourceSearchResult:
+    scope.require_any_scope("sources:read")
+    limit = _bounded_limit(limit, SOURCE_SEARCH_LIMIT_MAX)
     with SessionLocal() as db:
         hits = _search_sources(db, scope, query, limit=limit)
         approved_ids = list(dict.fromkeys(hit.knowledge_id for hit in hits if hit.knowledge_id))

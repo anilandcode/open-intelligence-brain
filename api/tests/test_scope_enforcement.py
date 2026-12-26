@@ -531,3 +531,188 @@ def test_hosted_mcp_write_tools_require_operation_scopes(
 
 def test_hosted_mcp_server_info_uses_brain_version(client):
     assert build_hosted_mcp().version == __version__
+
+
+_READ_TOOL_SCOPES = {
+    "brain_status": "brain:read",
+    "search_brain": "brain:read",
+    "ask_brain": "brain:ask",
+    "list_pending_reviews": "reviews:read",
+    "inspect_brain_integrity": "reviews:read",
+    "get_profile": "brain:read",
+    "get_knowledge": "brain:read",
+    "related_knowledge": "brain:read",
+    "context_pack": "brain:read",
+    "list_entities": "brain:read",
+    "entity_profile": "brain:read",
+    "search_sources": "sources:read",
+}
+
+_READ_TOOL_ARGS = {
+    "brain_status": {},
+    "search_brain": {"query": "approval"},
+    "ask_brain": {"question": "Who approves knowledge?"},
+    "list_pending_reviews": {},
+    "inspect_brain_integrity": {},
+    "get_profile": {},
+    "get_knowledge": {"knowledge_id": "missing-knowledge"},
+    "related_knowledge": {"knowledge_id": "missing-knowledge"},
+    "context_pack": {"task": "Plan the launch"},
+    "list_entities": {},
+    "entity_profile": {"name": "Acme"},
+    "search_sources": {"query": "approval"},
+}
+
+
+def _scoped_key(client, headers, scopes):
+    created = client.post(
+        "/api/v1/workspaces/default/tokens",
+        headers=headers,
+        json={"role": "member", "scopes": scopes},
+    )
+    assert created.status_code == 201, created.text
+    return created.json()["principal"]
+
+
+@pytest.fixture
+def hosted_caller(client):
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    from brain.mcp_oauth import SCOPE_DEFAULT, access_token_from_principal, resolve_brain_principal
+
+    tokens = []
+
+    def sign_in(key):
+        with SessionLocal() as db:
+            principal = resolve_brain_principal(db, key)
+        access = access_token_from_principal(
+            token=key,
+            client_id="brain-api-key",
+            principal=principal,
+            scopes=[SCOPE_DEFAULT],
+            expires_at=None,
+            resource="http://127.0.0.1:8000/mcp",
+        )
+        tokens.append(auth_context_var.set(AuthenticatedUser(access)))
+
+    yield sign_in
+    for token in reversed(tokens):
+        auth_context_var.reset(token)
+
+
+def _hosted_tool(name):
+    tool = build_hosted_mcp()._tool_manager.get_tool(name)
+    assert tool is not None, name
+    return tool.fn
+
+
+@pytest.mark.parametrize("tool_name", sorted(_READ_TOOL_SCOPES))
+def test_hosted_mcp_read_tools_require_operation_scopes(client, headers, hosted_caller, tool_name):
+    hosted_caller(_scoped_key(client, headers, ["sources:write"]))
+
+    with pytest.raises(
+        PermissionError,
+        match=re.escape(f"This credential lacks scope {_READ_TOOL_SCOPES[tool_name]}"),
+    ):
+        _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])
+
+
+@pytest.mark.parametrize("tool_name", sorted(_READ_TOOL_SCOPES))
+def test_hosted_mcp_read_tools_pass_with_their_scope(client, headers, hosted_caller, tool_name):
+    hosted_caller(_scoped_key(client, headers, [_READ_TOOL_SCOPES[tool_name]]))
+
+    try:
+        _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])
+    except PermissionError as exc:  # pragma: no cover - the assertion is the point
+        pytest.fail(f"{tool_name} refused a key holding its scope: {exc}")
+    except ValueError:
+        pass  # "not found" for the missing ids is not a scope refusal
+
+
+def test_hosted_mcp_legacy_read_key_keeps_reads_but_not_ask(client, headers, hosted_caller):
+    from brain.mcp_hosted import _caller_scope
+    from brain.models import ApiCredential
+
+    key = _scoped_key(client, headers, ["sources:write"])
+    with SessionLocal() as db:
+        credential = db.get(ApiCredential, resolve_workspace(db, key, None).credential_id)
+        credential.legacy_read_access = True
+        db.commit()
+    hosted_caller(key)
+
+    assert _caller_scope().legacy_read_access is True
+    _hosted_tool("search_brain")(query="approval")
+    _hosted_tool("search_sources")(query="approval")
+    with pytest.raises(PermissionError, match=re.escape("lacks scope brain:ask")):
+        _hosted_tool("ask_brain")(question="Who approves knowledge?")
+
+
+_HTTP_TOOLS = [
+    "brain_status",
+    "search_brain",
+    "ask_brain",
+    "list_pending_reviews",
+    "inspect_brain_integrity",
+    "get_profile",
+]
+
+
+@pytest.mark.parametrize("tool_name", _HTTP_TOOLS)
+def test_rest_mcp_call_refuses_tools_without_operation_scope(client, headers, tool_name):
+    key_headers = {"X-Brain-Token": _scoped_key(client, headers, ["memory:write"])}
+
+    response = client.post(
+        "/api/v1/mcp/call",
+        headers=key_headers,
+        json={"tool": tool_name, "params": _READ_TOOL_ARGS[tool_name]},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "result" not in body, body
+    assert "lacks" in body["error"], body
+    assert _READ_TOOL_SCOPES[tool_name] in body["error"], body
+
+
+@pytest.mark.parametrize("tool_name", _HTTP_TOOLS)
+def test_rest_mcp_call_still_serves_unrestricted_owner(client, headers, tool_name):
+    response = client.post(
+        "/api/v1/mcp/call",
+        headers=headers,
+        json={"tool": tool_name, "params": _READ_TOOL_ARGS[tool_name]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert "error" not in response.json(), response.json()
+
+
+def test_rest_mcp_call_caps_and_validates_limit(client, headers):
+    from brain import mcp_server
+
+    seen = []
+    original = mcp_server._bounded_limit
+
+    def spy(limit, maximum):
+        bounded = original(limit, maximum)
+        seen.append(bounded)
+        return bounded
+
+    mcp_server._bounded_limit = spy
+    try:
+        capped = client.post(
+            "/api/v1/mcp/call",
+            headers=headers,
+            json={"tool": "list_pending_reviews", "params": {"limit": 100000}},
+        )
+    finally:
+        mcp_server._bounded_limit = original
+    assert "error" not in capped.json(), capped.json()
+    assert seen == [mcp_server.REVIEW_LIMIT_MAX]
+
+    invalid = client.post(
+        "/api/v1/mcp/call",
+        headers=headers,
+        json={"tool": "list_pending_reviews", "params": {"limit": "all"}},
+    )
+    assert invalid.json()["error"] == "limit must be an integer"

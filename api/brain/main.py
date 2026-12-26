@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import operations
 from . import turns as harness_turns
@@ -54,9 +55,12 @@ from .connections_api import router as connections_router
 from .connectors import ConnectorError, ingest_fetched
 from .database import Base, SessionLocal, engine, get_db
 from .deploy_guard import (
+    LoopbackOnlyMiddleware,
     check_owner_token,
     report_or_retire_stale_owner_grants,
+    serves_loopback_only,
     should_seed_demo,
+    trusted_hosts,
 )
 from .entities import (
     clean_refs,
@@ -82,6 +86,7 @@ from .mcp_oauth import (  # noqa: F401 — register OAuth tables on Base.metadat
     McpOAuthCode,
     McpOAuthPending,
     McpOAuthTokenRow,
+    delete_oauth_rows_for_grant,
 )
 from .mcp_plugins_api import router as mcp_plugins_router
 from .middleware import (
@@ -116,6 +121,7 @@ from .migrate import (
     add_workspace_columns,
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
+    backfill_mcp_oauth_grant_links,
     ensure_agent_tables,
     ensure_dream_runs_table,
     ensure_job_tables,
@@ -361,6 +367,11 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Linked %d existing OAuth rows to API credentials", oauth_links
         )
+    oauth_grant_links = backfill_mcp_oauth_grant_links()
+    if oauth_grant_links:
+        logging.getLogger(__name__).info(
+            "Linked %d existing OAuth rows to legacy workspace grants", oauth_grant_links
+        )
     # create_all does not alter existing tables, so an existing deployment needs
     # the columns added before any query that selects them.
     migrated = add_workspace_columns()
@@ -589,6 +600,10 @@ app.add_middleware(
         "MCP-Protocol-Version",
     ],
 )
+if serves_loopback_only(settings):
+    app.add_middleware(LoopbackOnlyMiddleware)
+# Outermost: a request whose Host is not ours (DNS rebinding) never reaches a route.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts(settings), www_redirect=False)
 
 
 def resolve_access(
@@ -1229,6 +1244,7 @@ def revoke_workspace_token(
         if cred is None or cred.workspace_id != workspace.id:
             raise HTTPException(status_code=404, detail="Token not found")
         raise HTTPException(status_code=404, detail="Token not found")
+    delete_oauth_rows_for_grant(db, grant.id)
     db.delete(grant)
     audit_access(db, access, "token.revoked", f"Revoked token {token_id}")
     db.commit()

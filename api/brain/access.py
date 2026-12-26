@@ -78,15 +78,60 @@ class ReadScope:
     `workspace_id` string is what let `sensitivity` sit unenforced.
     """
 
-    def __init__(self, workspace_id: str, role: str, max_sensitivity: str | None = None) -> None:
+    def __init__(
+        self,
+        workspace_id: str,
+        role: str,
+        max_sensitivity: str | None = None,
+        *,
+        operation_scopes: frozenset[str] | None = None,
+        legacy_read_access: bool = False,
+    ) -> None:
         self.workspace_id = workspace_id
         self.role = role
         self.max_sensitivity = max_sensitivity
         self.permitted = allowed_sensitivities(role, max_sensitivity)
+        # The caller's operation scopes travel with the read scope so every
+        # transport that reaches a shared read function is held to the same
+        # scope the REST route checks. None = unrestricted, as on WorkspaceAccess.
+        self.operation_scopes = (
+            frozenset(operation_scopes) if operation_scopes is not None else None
+        )
+        self.legacy_read_access = legacy_read_access
 
     @classmethod
     def of(cls, access: "WorkspaceAccess") -> "ReadScope":
-        return cls(access.workspace_id, access.role, access.max_sensitivity)
+        return cls(
+            access.workspace_id,
+            access.role,
+            access.max_sensitivity,
+            operation_scopes=access.scopes,
+            legacy_read_access=access.legacy_read_access,
+        )
+
+    def require_any_scope(self, *needed: str) -> None:
+        """Refuse a scoped credential without any listed read operation.
+
+        Mirrors `require_any_scope` for callers that hold only a ReadScope.
+        """
+        if not needed:
+            raise ValueError("At least one scope is required")
+        ops = self.operation_scopes
+        if (
+            ops is None
+            or self.legacy_read_access
+            or "admin" in ops
+            or any(scope in ops for scope in needed)
+        ):
+            return
+        raise PermissionError(f"This credential lacks scope {' or '.join(needed)}")
+
+    def require_scope(self, needed: str) -> None:
+        """Refuse a scoped credential without `needed`; mirrors `require_scope`."""
+        ops = self.operation_scopes
+        if ops is None or "admin" in ops or needed in ops:
+            return
+        raise PermissionError(f"This credential lacks scope {needed}")
 
     def may_read(self, sensitivity: str) -> bool:
         return sensitivity in self.permitted
@@ -152,6 +197,8 @@ class WorkspaceAccess:
     max_sensitivity: str | None = None
     credential_id: str | None = None
     legacy_read_access: bool = False
+    # The `workspace_grants` row that answered for a legacy plaintext token.
+    grant_id: str | None = None
 
     @property
     def workspace_id(self) -> str:
@@ -424,6 +471,7 @@ def resolve_workspace(
         role=target.role,
         scope=target.scope,
         scopes=None,
+        grant_id=target.id,
     )
 
 
