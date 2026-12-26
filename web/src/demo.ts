@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import { Conflict, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
+import { Conflict, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -162,6 +162,41 @@ export function createDemoClient(): BrainClient {
 
   const client: BrainClient = {
     listJobs: async (limit = 30) => copy(sampleJobs.slice(0, limit).map(detail => detail.job)),
+    timeline: async ({ job_id, event_type, since, until, clock = "occurred_at", limit = 50 } = {}) => {
+      const available = job_id === undefined ? sampleJobs : [sampleJob(job_id)];
+      const items = available.flatMap(({ job, latest_checkpoint }) => {
+        const base = {
+          job_id: job.id, sensitivity: job.sensitivity, actor: job.created_by_actor,
+          source_id: null, source_version_id: null, source_span_id: null, span_start: null, span_end: null,
+          source_excerpt: null, knowledge_id: null, revision_id: null,
+        };
+        const events: TimelineEvent[] = [{
+          ...base, id: job.id, event_type: "job_created", client: job.created_by_client,
+          occurred_at: job.created_at, recorded_at: job.created_at, summary: job.title,
+        }];
+        if (job.id === "sample-job-1") {
+          const item = knowledge[0];
+          events.push({
+            ...base, id: "demo-evidence", event_type: "source", client: "claude-code", source_id: item.source_id,
+            summary: "Customer interview captured after the call.",
+            occurred_at: new Date(Date.parse(job.created_at) - 86_400_000).toISOString(), recorded_at: job.created_at,
+          }, {
+            ...base, id: "demo-approval", event_type: "approval", client: null,
+            occurred_at: job.created_at, recorded_at: job.created_at, summary: item.statement,
+            source_id: item.source_id, source_version_id: `${item.source_id}-v1`, source_excerpt: item.source_excerpt,
+            knowledge_id: item.id, revision_id: `${item.id}-r1`,
+          });
+        }
+        if (latest_checkpoint) events.push({
+          ...base, id: latest_checkpoint.id, event_type: "checkpoint", client: latest_checkpoint.client,
+          occurred_at: latest_checkpoint.created_at, recorded_at: latest_checkpoint.created_at, summary: latest_checkpoint.summary,
+        });
+        return events;
+      });
+      return copy(items.filter(item => (!event_type || item.event_type === event_type) &&
+        (!since || item[clock] >= since) && (!until || item[clock] < until))
+        .sort((a, b) => a[clock].localeCompare(b[clock])).slice(-limit));
+    },
     createJob: async ({ title, goal, client: label = "api", sensitivity = "internal" }) => {
       const job: JobDetail["job"] = {
         id: id("job"), workspace_id: "sample-workspace", title, goal, status: "active", sensitivity, version: 1,

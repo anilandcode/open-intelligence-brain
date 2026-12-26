@@ -21,6 +21,7 @@ from .access import (
     WorkspaceAccess,
     actor_ref,
     require_in_workspace,
+    source_available,
     workspace_counts,
 )
 from .answers import write_answer
@@ -63,7 +64,9 @@ from .models import (
     ApiCredential,
     AuditEvent,
     Entity,
+    EpisodicEvent,
     EvalQuestion,
+    Job,
     Knowledge,
     KnowledgeEdge,
     KnowledgeEntity,
@@ -79,6 +82,7 @@ from .models import (
 from .retrieval import (
     hybrid_search,
     search_fts,
+    sync_fts_delete,
     sync_fts_insert,
     sync_fts_update,
 )
@@ -363,6 +367,7 @@ def add_source_version(
     *,
     create_proposals: bool = True,
     allow_auto_approval: bool = True,
+    use_model: bool = True,
     actor: WorkspaceAccess | None = None,
 ) -> SourceVersion:
     if source.kind == "transcript":
@@ -429,7 +434,7 @@ def add_source_version(
 
     candidates: list[_Candidate] = []
     skipped_unchanged = 0
-    claims = extract_claims(content) if create_proposals else None
+    claims = extract_claims(content) if create_proposals and use_model else None
     model = get_chat_model() if claims is not None else None
     if claims is not None:
         # Model path: self-contained claims, each pinned to a verbatim quote.
@@ -612,11 +617,16 @@ def create_source_with_proposals(
     actor: WorkspaceAccess | None = None,
     *,
     allow_auto_approval: bool = True,
+    index_externally: bool = True,
+    expires_at: datetime | None = None,
+    job: Job | None = None,
+    client: str = "api",
+    occurred_at: datetime | None = None,
 ) -> Source:
     data = payload.model_dump()
     if payload.kind == "transcript":
         data["content"] = normalize_transcript(payload.content)
-    source = Source(id=new_id("src"), workspace_id=workspace_id, **data)
+    source = Source(id=new_id("src"), workspace_id=workspace_id, expires_at=expires_at, **data)
     db.add(source)
     db.flush()
     add_source_version(
@@ -625,6 +635,7 @@ def create_source_with_proposals(
         source.content,
         "Initial capture",
         allow_auto_approval=allow_auto_approval,
+        use_model=index_externally,
         actor=actor,
     )
     audit(
@@ -636,9 +647,23 @@ def create_source_with_proposals(
         f"Imported {source.title}",
         actor=actor,
     )
+    if job is not None and actor is not None:
+        from .timeline import capture_event
+
+        capture_event(
+            db,
+            job,
+            actor,
+            event_type="transcript" if source.kind == "transcript" else "source",
+            client=client,
+            summary=source.title,
+            occurred_at=occurred_at,
+            source=source,
+        )
     db.commit()
     db.refresh(source)
-    offer_to_engine(source)
+    if index_externally:
+        offer_to_engine(source)
     return source
 
 
@@ -801,8 +826,8 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
     engine = get_engine()
     if engine.name == "deterministic":
         return 0
-    source = db.get(Source, source_id)
-    if source is None or source.workspace_id != scope.workspace_id:
+    source = db.scalar(scope.apply(select(Source).where(Source.id == source_id), Source))
+    if source is None:
         return 0
     if not source.engine_document_id:
         return 0
@@ -1124,7 +1149,22 @@ def approve_proposal(
             entities,
             timeframe,
         )
-    v_from = valid_from or datetime.now(UTC)
+    now = datetime.now(UTC)
+    v_from = aware_utc(valid_from) or now
+    old_item = None
+    if supersedes_knowledge_id:
+        old_item = (
+            require_in_workspace(db, actor, Knowledge, supersedes_knowledge_id)
+            if actor is not None
+            else db.get(Knowledge, supersedes_knowledge_id)
+        )
+        if (
+            old_item is None
+            or old_item.workspace_id != proposal.workspace_id
+            or old_item.status != "canonical"
+            or old_item.valid_to is not None
+        ):
+            raise ValueError("The knowledge to supersede is not current")
     canonical = Knowledge(
         id=new_id("know"),
         version=1,
@@ -1136,6 +1176,7 @@ def approve_proposal(
         rationale=rationale if rationale is not None else proposal.rationale,
         source_excerpt=proposal.source_excerpt or version.content[:600],
         valid_from=v_from,
+        approved_at=now,
         valid_to=None,
         superseded_by=None,
         inferred=proposal.inferred,
@@ -1154,36 +1195,29 @@ def approve_proposal(
     db.flush()
 
     # If this proposal explicitly supersedes an existing canonical item
-    if supersedes_knowledge_id:
-        old_item = db.get(Knowledge, supersedes_knowledge_id)
-        if (
-            old_item is not None
-            and old_item.workspace_id == proposal.workspace_id
-            and old_item.status == "canonical"
-            and old_item.valid_to is None
-        ):
-            old_item.superseded_by = canonical.id
-            old_item.valid_to = v_from
-            old_item.status = "superseded"
-            db.add(
-                KnowledgeEdge(
-                    id=new_id("edge"),
-                    workspace_id=canonical.workspace_id,
-                    from_knowledge_id=canonical.id,
-                    to_knowledge_id=old_item.id,
-                    relation="updates",
-                    proposal_id=proposal.id,
-                )
+    if old_item is not None:
+        old_item.superseded_by = canonical.id
+        old_item.valid_to = v_from
+        old_item.status = "superseded"
+        db.add(
+            KnowledgeEdge(
+                id=new_id("edge"),
+                workspace_id=canonical.workspace_id,
+                from_knowledge_id=canonical.id,
+                to_knowledge_id=old_item.id,
+                relation="updates",
+                proposal_id=proposal.id,
             )
-            audit(
-                db,
-                canonical.workspace_id,
-                "knowledge.superseded",
-                "knowledge",
-                old_item.id,
-                f"Superseded by {canonical.id} during approval of {proposal.id}",
-                actor=actor,
-            )
+        )
+        audit(
+            db,
+            canonical.workspace_id,
+            "knowledge.superseded",
+            "knowledge",
+            old_item.id,
+            f"Superseded by {canonical.id} during approval of {proposal.id}",
+            actor=actor,
+        )
     if proposal.relation == "extends" and not as_new and update_target is not None:
         if update_target.status == "canonical" and update_target.valid_to is None:
             db.add(
@@ -1219,6 +1253,7 @@ def approve_proposal(
             source_version_id=evidence.source_version_id,
             source_span_id=evidence.source_span_id,
             source_excerpt=canonical.source_excerpt,
+            approved_at=now,
             change_note=(
                 f"Initial approval (supersedes {supersedes_knowledge_id})"
                 if supersedes_knowledge_id
@@ -1406,7 +1441,7 @@ def aware_utc(value: datetime | None) -> datetime | None:
     # SQLite hands back naive datetimes even for timezone-aware columns.
     if value is not None and value.tzinfo is None:
         return value.replace(tzinfo=UTC)
-    return value
+    return value.astimezone(UTC) if value is not None else None
 
 
 def is_expired(item: Knowledge, now: datetime | None = None) -> bool:
@@ -1768,6 +1803,7 @@ def search_knowledge(
     as_of: datetime | None = None,
     include_superseded: bool = False,
     *,
+    known_at: datetime | None = None,
     knowledge_type: str | None = None,
     tag: str | None = None,
     entity_id: str | None = None,
@@ -1777,8 +1813,14 @@ def search_knowledge(
 
     Uses FTS5 BM25 ranking when available, falls back to ILIKE. Both paths
     respect workspace and sensitivity scoping through the same ReadScope,
-    with bi-temporal filtering via as_of.
+    with valid-time filtering via as_of and system-time reconstruction via known_at.
     """
+    as_of = aware_utc(as_of)
+    known_at = aware_utc(known_at)
+    if known_at is not None:
+        return _search_known_knowledge(
+            db, scope, query, limit, as_of, known_at, knowledge_type, tag, entity_id
+        )
     valid_statuses = (
         ["canonical", "superseded"] if (as_of is not None or include_superseded) else ["canonical"]
     )
@@ -1857,6 +1899,139 @@ def search_knowledge(
             for _, _, item in sorted(scored, key=lambda row: (row[0], row[1]), reverse=True)[:limit]
         ]
     )
+
+
+def _search_known_knowledge(
+    db: Session,
+    scope: ReadScope,
+    query: str,
+    limit: int,
+    as_of: datetime | None,
+    known_at: datetime,
+    knowledge_type: str | None,
+    tag: str | None,
+    entity_id: str | None,
+) -> list[Knowledge]:
+    revision = KnowledgeRevision
+    latest = (
+        select(revision.knowledge_id, func.max(revision.revision).label("version"))
+        .join(Knowledge, Knowledge.id == revision.knowledge_id)
+        .where(Knowledge.workspace_id == scope.workspace_id, revision.approved_at <= known_at)
+        .group_by(revision.knowledge_id)
+        .subquery()
+    )
+    replacement = Knowledge.__table__.alias("replacement")
+    replaced = and_(replacement.c.approved_at <= known_at, Knowledge.valid_to.is_not(None))
+    retired = (
+        select(AuditEvent.action)
+        .where(
+            AuditEvent.workspace_id == scope.workspace_id,
+            AuditEvent.resource_type == "knowledge",
+            AuditEvent.resource_id == Knowledge.id,
+            AuditEvent.action.in_(("knowledge.retired", "knowledge.restored")),
+            AuditEvent.created_at <= known_at,
+        )
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(1)
+        .correlate(Knowledge)
+        .scalar_subquery()
+    )
+    stmt = scope.apply(
+        select(Knowledge, revision, replaced.label("replaced"))
+        .join(latest, latest.c.knowledge_id == Knowledge.id)
+        .join(
+            revision,
+            and_(revision.knowledge_id == Knowledge.id, revision.revision == latest.c.version),
+        )
+        .outerjoin(replacement, replacement.c.id == Knowledge.superseded_by)
+        .where(
+            revision.source_id.in_(scope.source_ids()),
+            Knowledge.approved_at <= known_at,
+            func.coalesce(retired, "") != "knowledge.retired",
+            *_knowledge_filters(knowledge_type, tag, entity_id),
+        ),
+        Knowledge,
+    )
+    if as_of is None:
+        stmt = stmt.where(or_(replacement.c.id.is_(None), ~replaced))
+    else:
+        stmt = stmt.where(
+            Knowledge.valid_from <= as_of,
+            or_(replacement.c.id.is_(None), ~replaced, Knowledge.valid_to > as_of),
+        )
+    terms = _query_terms(query)
+    if terms:
+        stmt = stmt.where(
+            or_(
+                *(
+                    field.ilike(f"%{term}%")
+                    for term in terms
+                    for field in (revision.statement, revision.rationale)
+                )
+            )
+        )
+    scored = []
+    for item, wording, was_replaced in db.execute(stmt):
+        snapshot = Knowledge(
+            id=item.id,
+            workspace_id=item.workspace_id,
+            proposal_id=item.proposal_id,
+            type=item.type,
+            inferred=item.inferred,
+            version=wording.revision,
+            approved_at=wording.approved_at,
+            source_id=wording.source_id,
+            source_excerpt=wording.source_excerpt,
+            statement=wording.statement,
+            rationale=wording.rationale,
+            status="superseded" if was_replaced else "canonical",
+            valid_from=item.valid_from,
+            valid_to=item.valid_to if was_replaced else None,
+            superseded_by=item.superseded_by if was_replaced else None,
+            summary="",
+            tags="[]",
+        )
+        words = Counter(
+            re.findall(r"[a-z0-9]+", f"{wording.statement} {wording.rationale}".lower())
+        )
+        scored.append(
+            (
+                not item.inferred,
+                sum(words[t] for t in terms),
+                wording.approved_at,
+                item.id,
+                snapshot,
+            )
+        )
+    scored.sort(key=lambda row: row[:4], reverse=True)
+    return [row[4] for row in scored[:limit]]
+
+
+def search_provenance(db: Session, scope: ReadScope, items: list[Knowledge]) -> dict[str, dict]:
+    """Resolve exact source versions and spans for the wording actually returned."""
+    versions = {item.id: item.version for item in items}
+    if not versions:
+        return {}
+    result = {}
+    rows = db.execute(
+        select(KnowledgeRevision, SourceSpan)
+        .outerjoin(SourceSpan, SourceSpan.id == KnowledgeRevision.source_span_id)
+        .where(
+            KnowledgeRevision.knowledge_id.in_(versions),
+            KnowledgeRevision.source_id.in_(scope.source_ids()),
+        )
+    )
+    for revision, span in rows:
+        if revision.revision == versions[revision.knowledge_id]:
+            result[revision.knowledge_id] = {
+                "revision_id": revision.id,
+                "source_version_id": revision.source_version_id,
+                "source_span_id": revision.source_span_id,
+                "span_start": span.start_offset if span else None,
+                "span_end": span.end_offset if span else None,
+                "source_excerpt": span.text if span else revision.source_excerpt,
+            }
+    return result
 
 
 def latest_source_version(db: Session, source_id: str) -> SourceVersion | None:
@@ -2501,6 +2676,7 @@ def export_workspace_data(db: Session, scope: ReadScope) -> dict:
                 "sensitivity": row.sensitivity,
                 "content": row.content,
                 "created_at": timestamp(row.created_at),
+                **({"expires_at": timestamp(row.expires_at)} if row.expires_at else {}),
             }
             for row in sources
         ],
@@ -2863,6 +3039,7 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
                 sensitivity=row["sensitivity"],
                 content=row["content"],
                 created_at=_parse_timestamp(row["created_at"]),
+                expires_at=_parse_timestamp(row["expires_at"]) if row.get("expires_at") else None,
             )
         )
     db.flush()
@@ -3365,10 +3542,12 @@ def reindex_knowledge_embeddings(
     Also rebuilds full-text search index to keep hybrid search in parity.
     """
     embedder = get_embedder()
+    eligible = select(Source.id).where(Source.workspace_id == workspace_id, *source_available())
     items = db.scalars(
         select(Knowledge).where(
             Knowledge.workspace_id == workspace_id,
             Knowledge.status.in_(("canonical", "superseded")),
+            Knowledge.source_id.in_(eligible),
         )
     ).all()
 
@@ -3391,7 +3570,11 @@ def reindex_knowledge_embeddings(
             # A reviewer may have edited the item while the provider ran.
             result = db.execute(
                 update(Knowledge)
-                .where(Knowledge.id == item_id, Knowledge.version == version)
+                .where(
+                    Knowledge.id == item_id,
+                    Knowledge.version == version,
+                    Knowledge.source_id.in_(eligible),
+                )
                 .values(
                     embedding=json.dumps(vec),
                     embedding_model=embedder.model,
@@ -3463,6 +3646,25 @@ def decrypt_backup_data(encrypted_bytes: bytes, passphrase: str) -> dict:
     return json.loads(decrypted.decode("utf-8"))
 
 
+def redact_source(db: Session, source: Source, actor: WorkspaceAccess) -> None:
+    """Hide immutable evidence without destroying a canonical revision's references."""
+    if source.redacted_at is not None:
+        return
+    source.redacted_at = datetime.now(UTC)
+    db.execute(
+        update(EpisodicEvent)
+        .where(EpisodicEvent.source_id == source.id)
+        .values(redacted_at=source.redacted_at)
+    )
+    for item in db.scalars(select(Knowledge).where(Knowledge.source_id == source.id)):
+        item.embedding = None
+        item.embedding_version = None
+        item.embedding_model = None
+        sync_fts_delete(db, item.id)
+    audit(db, source.workspace_id, "source.redacted", "source", source.id, actor=actor)
+    db.commit()
+
+
 def execute_source_deletion(
     db: Session,
     source: Source,
@@ -3527,6 +3729,7 @@ def execute_source_deletion(
     source_title = source.title
     workspace_id = source.workspace_id
 
+    db.execute(EpisodicEvent.__table__.delete().where(EpisodicEvent.source_id == source_id))
     db.delete(source)
     audit(
         db,

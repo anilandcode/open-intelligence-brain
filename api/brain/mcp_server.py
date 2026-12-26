@@ -62,6 +62,7 @@ from .services import (
     overview,
     propose_knowledge_update,
     search_knowledge,
+    search_provenance,
     stale_knowledge_ids,
 )
 from .unanswered import record_answer
@@ -102,6 +103,11 @@ class BrainHit(BaseModel):
     source_id: str
     source_title: str
     source_excerpt: str
+    revision_id: str | None = None
+    source_version_id: str | None = None
+    source_span_id: str | None = None
+    span_start: int | None = None
+    span_end: int | None = None
     revision_count: int
     stale: bool
     inferred: bool = False
@@ -415,6 +421,7 @@ def search_brain_scoped(
     about: str | None = None,
     actor: str = "local-mcp",
     activity_context: str | None = "search",
+    known_at: datetime | None = None,
 ) -> BrainSearchResult:
     as_of_dt: datetime | None = None
     if as_of:
@@ -436,6 +443,7 @@ def search_brain_scoped(
             query,
             limit=limit,
             as_of=as_of_dt,
+            known_at=known_at,
             include_superseded=include_superseded,
             knowledge_type=knowledge_type,
             tag=tag,
@@ -459,6 +467,7 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
     linked = entities_for_items(db, scope, ids)
     revisions = knowledge_revision_counts(db, ids)
     stale = stale_knowledge_ids(db, matches)
+    evidence = search_provenance(db, scope, matches)
     items = []
     for match in matches:
         source = db.get(Source, match.source_id)
@@ -482,7 +491,7 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
                 as_of=match.as_of.date().isoformat() if match.as_of else None,
                 due_for_review=is_due_for_review(match),
                 expired=is_expired(match),
-            )
+            ).model_copy(update=evidence.get(match.id, {}))
         )
     return items
 
@@ -1189,6 +1198,7 @@ def search_brain(
     type: Annotated[str | None, Field(max_length=40)] = None,
     tag: Annotated[str | None, Field(max_length=40)] = None,
     about: Annotated[str | None, Field(max_length=80)] = None,
+    known_at: Annotated[datetime | None, Field(description="System-time snapshot")] = None,
 ) -> BrainSearchResult:
     """Search only human-approved canonical knowledge and return its exact evidence.
 
@@ -1200,6 +1210,7 @@ def search_brain(
         limit,
         _scope(),
         as_of=as_of,
+        known_at=known_at,
         include_superseded=include_superseded,
         knowledge_type=type,
         tag=tag,

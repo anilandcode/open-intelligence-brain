@@ -93,10 +93,7 @@ class ReadScope:
 
     def source_ids(self):
         """Subquery of readable source ids. Joins against the source table."""
-        return select(Source.id).where(
-            Source.workspace_id == self.workspace_id,
-            Source.sensitivity.in_(self.permitted),
-        )
+        return self.apply(select(Source.id), Source)
 
     def apply(self, stmt, model):
         """Narrow a select to the rows this scope may read.
@@ -111,6 +108,7 @@ class ReadScope:
             return stmt.where(
                 Source.workspace_id == self.workspace_id,
                 Source.sensitivity.in_(self.permitted),
+                *source_available(),
             )
         if model is Knowledge:
             return stmt.where(
@@ -123,6 +121,13 @@ class ReadScope:
                 Proposal.source_id.in_(self.source_ids()),
             )
         return stmt.where(model.workspace_id == self.workspace_id)
+
+
+def source_available():
+    return (
+        Source.redacted_at.is_(None),
+        or_(Source.expires_at.is_(None), Source.expires_at > datetime.now(UTC)),
+    )
 
 
 @dataclass(frozen=True)
@@ -212,7 +217,9 @@ def require_any_scope(access: WorkspaceAccess, *needed: str) -> None:
     )
 
 
-def require_in_workspace(db: Session, access: WorkspaceAccess, model, record_id: str):
+def require_in_workspace(
+    db: Session, access: WorkspaceAccess, model, record_id: str, *, include_unavailable=False
+):
     """Load a record only if the caller may both see its workspace and read it.
 
     Two independent checks, because workspace membership is not permission. A
@@ -225,7 +232,11 @@ def require_in_workspace(db: Session, access: WorkspaceAccess, model, record_id:
     record = db.get(model, record_id)
     if record is None or record.workspace_id != access.workspace_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if not _readable(access, db, model, record):
+    if model is Source and include_unavailable:
+        readable = access.can_read_source(record.id, record.sensitivity)
+    else:
+        readable = _readable(access, db, model, record)
+    if not readable:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return record
 
@@ -238,11 +249,19 @@ def _readable(access: WorkspaceAccess, db: Session, model, record) -> bool:
     visible, and is refused.
     """
     if model is Source:
-        return access.can_read_source(record.id, record.sensitivity)
+        return (
+            access.can_read_source(record.id, record.sensitivity)
+            and db.scalar(select(Source.id).where(Source.id == record.id, *source_available()))
+            is not None
+        )
     source_id = getattr(record, "source_id", None)
     if source_id is None:
         return False
-    sensitivity = db.scalar(select(Source.sensitivity).where(Source.id == source_id))
+    sensitivity = db.scalar(
+        select(Source.sensitivity).where(
+            Source.id == source_id, Source.workspace_id == access.workspace_id, *source_available()
+        )
+    )
     if sensitivity is None:
         return False
     return access.can_read_source(source_id, sensitivity)

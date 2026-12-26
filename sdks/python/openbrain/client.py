@@ -268,6 +268,32 @@ class Brain:
         """List the most recently updated jobs visible in this workspace."""
         return self._request("GET", "/api/v1/jobs", params={"limit": limit})
 
+    def timeline(
+        self,
+        job_id: str | None = None,
+        *,
+        event_type: str | None = None,
+        clock: str = "occurred_at",
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read the workspace or job timeline on the selected clock."""
+        path = "/api/v1/timeline"
+        if job_id is not None:
+            path = f"/api/v1/jobs/{urllib.parse.quote(job_id, safe='')}/timeline"
+        return self._request(
+            "GET",
+            path,
+            params={
+                "event_type": event_type,
+                "clock": clock,
+                "since": since.isoformat() if isinstance(since, datetime) else since,
+                "until": until.isoformat() if isinstance(until, datetime) else until,
+                "limit": limit,
+            },
+        )
+
     def create_job(
         self,
         title: str,
@@ -275,6 +301,7 @@ class Brain:
         *,
         client: str | None = None,
         sensitivity: str | None = None,
+        capture_transcripts: bool | None = None,
     ) -> dict[str, Any]:
         """Create a job whose goal and working state can be shared across clients."""
         payload = {
@@ -282,6 +309,7 @@ class Brain:
             "goal": goal,
             "client": client,
             "sensitivity": sensitivity,
+            "capture_transcripts": capture_transcripts,
         }
         return self._request(
             "POST",
@@ -295,14 +323,19 @@ class Brain:
         return self._request("GET", f"/api/v1/jobs/{job}")
 
     def resume_job(
-        self, job_id: str, *, limit: int | None = None, max_chars: int | None = None
+        self,
+        job_id: str,
+        *,
+        limit: int | None = None,
+        max_chars: int | None = None,
+        client: str | None = None,
     ) -> dict[str, Any]:
         """Fetch a bounded handoff brief by job ID, without restating the goal."""
         job = urllib.parse.quote(job_id, safe="")
         return self._request(
             "GET",
             f"/api/v1/jobs/{job}/resume",
-            params={"limit": limit, "max_chars": max_chars},
+            params={"limit": limit, "max_chars": max_chars, "client": client},
         )
 
     def checkpoint_job(
@@ -346,6 +379,8 @@ class Brain:
         limit: int = 20,
         as_of: datetime | str | None = None,
         include_superseded: bool = False,
+        *,
+        known_at: datetime | str | None = None,
     ) -> list[dict[str, Any]]:
         """Search canonical knowledge using hybrid BM25 and vector retrieval.
 
@@ -354,12 +389,16 @@ class Brain:
             limit: Maximum items to return.
             as_of: Bi-temporal time-travel filter: retrieve facts valid on this date.
             include_superseded: Whether to include historically superseded facts.
+            known_at: What the Brain knew at this system time.
         """
         as_of_str = as_of.isoformat() if isinstance(as_of, datetime) else as_of
         params = {
             "q": query,
             "limit": limit,
             "as_of": as_of_str,
+            "known_at": known_at.isoformat()
+            if isinstance(known_at, datetime)
+            else known_at,
             "include_superseded": str(include_superseded).lower()
             if include_superseded
             else None,

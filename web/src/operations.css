@@ -117,6 +117,16 @@
 .job-handoff ul { padding-inline-start: 20px; }
 .job-handoff li + li { margin-top: 6px; }
 .job-handoff blockquote { border-inline-start: 2px solid var(--green); padding-inline-start: 8px; margin-block: 4px; }
+.job-timeline { border-block: 1px solid var(--line); padding-block: 12px; scroll-margin-block-start: 64px; }
+.job-timeline-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: start; }
+.job-timeline-header h4 { display: flex; align-items: center; gap: 6px; }
+.timeline-events { list-style: none; margin: 0; padding: 0 0 0 12px; border-inline-start: 2px solid var(--line); }
+.timeline-events > li { display: grid; gap: 6px; padding: 8px 4px; overflow-wrap: anywhere; }
+.timeline-event-meta, .timeline-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.timeline-clocks { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12px; }
+.timeline-clocks div { display: flex; flex-wrap: wrap; gap: 4px; }
+.timeline-clocks dt { font-weight: 600; }
+.timeline-clocks dd { margin: 0; }
 .job-canonical { border-inline-start: 3px solid var(--green); }
 .job-drafts { border-inline-start: 3px solid var(--amber); background: var(--amber-soft); }
 .job-text { white-space: pre-wrap; }
