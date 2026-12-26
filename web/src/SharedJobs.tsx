@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, ListChecks } from "lucide-react";
 import { Conflict, type Job, type JobResume, type JobSensitivity, type JobStatus } from "./api";
 import { useBrainClient } from "./client";
+import { JobTimeline } from "./JobTimeline";
 
 const sensitivities: JobSensitivity[] = ["public", "internal", "private"];
 const statuses: JobStatus[] = ["active", "paused", "completed", "canceled"];
@@ -120,10 +121,11 @@ function JobHandoff({ id, onUpdate }: { id: string; onUpdate: (job: Job) => void
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [copyNotice, setCopyNotice] = useState("");
+  const [showTimeline, setShowTimeline] = useState(false);
 
   useEffect(() => {
     let active = true;
-    client.resumeJob(id).then(result => {
+    client.resumeJob(id, { client: "web" }).then(result => {
       if (!active) return;
       setPack(result);
       setLoading(false);
@@ -206,6 +208,12 @@ function JobHandoff({ id, onUpdate }: { id: string; onUpdate: (job: Job) => void
         <button className="link-button" disabled={loading || saving} onClick={refresh}>Reload context</button>
       </div>
       <section><h4>Goal</h4><p className="job-text">{pack.job.goal}</p></section>
+      <div>
+        <button type="button" className="secondary-button" aria-expanded={showTimeline} onClick={() => setShowTimeline(value => !value)}>
+          {showTimeline ? "Hide Job Timeline" : "Show Job Timeline"}
+        </button>
+      </div>
+      {showTimeline && <JobTimeline key={reload} id={id} route={route} version={pack.job.version} />}
       <section>
         <h4>Latest checkpoint{checkpoint && ` · v${checkpoint.version} · ${checkpoint.client}`} {checkpoint && <span className="run-state">Unreviewed</span>}</h4>
         {checkpoint ? <>

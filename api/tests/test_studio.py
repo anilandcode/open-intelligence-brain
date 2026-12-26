@@ -541,6 +541,94 @@ class TestInterviews:
             == 404
         )
 
+    def test_member_cannot_read_private_knowledge_copied_into_owner_draft(self, client, headers):
+        from brain.access import ensure_default_workspace, grant_workspace
+
+        def approve(sensitivity: str, content: str) -> dict:
+            source = client.post(
+                "/api/v1/sources",
+                json={
+                    "title": f"{sensitivity} memo",
+                    "kind": "note",
+                    "sensitivity": sensitivity,
+                    "content": content,
+                },
+                headers=headers,
+            )
+            assert source.status_code == 201, source.text
+            proposals = client.get("/api/v1/proposals", headers=headers).json()
+            proposal = next(p for p in proposals if p["source_id"] == source.json()["id"])
+            approved = client.post(
+                f"/api/v1/proposals/{proposal['id']}/approve", headers=headers, json={}
+            )
+            assert approved.status_code == 200, approved.text
+            return approved.json()
+
+        private = approve(
+            "private", "We decided the board will approve the confidential acquisition in March."
+        )
+        public = approve("public", "We decided the public roadmap ships the new console in May.")
+        assembled = client.post(
+            "/api/v1/studio/drafts/assemble",
+            json={
+                "title": "Owner draft",
+                "knowledge_ids": [private["id"]],
+                "include_excerpts": True,
+            },
+            headers=headers,
+        )
+        assert assembled.status_code == 201, assembled.text
+        draft = assembled.json()
+        private_section = draft["sections"][0]
+        assert private["statement"] in private_section["content"]
+        public_section = client.post(
+            f"/api/v1/studio/drafts/{draft['id']}/sections",
+            json={
+                "title": "Roadmap",
+                "content": public["statement"],
+                "knowledge_ids": [public["id"]],
+            },
+            headers=headers,
+        )
+        assert public_section.status_code == 201, public_section.text
+
+        with SessionLocal() as db:
+            workspace = ensure_default_workspace(db)
+            grant_workspace(db, workspace, "member-private-draft-reader", role="member")
+            db.commit()
+        member = {"X-Brain-Token": "member-private-draft-reader"}
+
+        response = client.get(f"/api/v1/studio/drafts/{draft['id']}", headers=member)
+        assert response.status_code == 200, response.text
+        assert private["statement"] not in response.text
+        if private["source_excerpt"].strip():
+            assert private["source_excerpt"].strip() not in response.text
+        sections = {s["id"]: s for s in response.json()["sections"]}
+        assert sections[private_section["id"]]["content"] == ""
+        assert sections[private_section["id"]]["content_withheld"] is True
+        assert sections[private_section["id"]]["knowledge_items"] == []
+        readable = sections[public_section.json()["id"]]
+        assert readable["content"] == public["statement"]
+        assert readable["content_withheld"] is False
+
+        title_only = client.put(
+            f"/api/v1/studio/drafts/{draft['id']}/sections/{private_section['id']}",
+            json={"title": "Renamed"},
+            headers=member,
+        )
+        assert title_only.status_code == 404
+        assert private["statement"] not in title_only.text
+        deleted = client.delete(
+            f"/api/v1/studio/drafts/{draft['id']}/sections/{private_section['id']}",
+            headers=member,
+        )
+        assert deleted.status_code == 404
+
+        owner_view = client.get(f"/api/v1/studio/drafts/{draft['id']}", headers=headers).json()
+        owner_sections = {s["id"]: s for s in owner_view["sections"]}
+        assert owner_sections[private_section["id"]]["content"] == private_section["content"]
+        assert owner_sections[private_section["id"]]["content_withheld"] is False
+
 
 class TestDrafts:
     def test_create_draft(self, client, headers):

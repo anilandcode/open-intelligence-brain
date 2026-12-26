@@ -24,6 +24,36 @@ function fillCheckpoint(jobs: ReturnType<typeof within>) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Operations shared-context jobs", () => {
+  it("shows both timeline clocks and exact evidence links for the selected job", async () => {
+    const client = createDemoClient();
+    const timeline = vi.spyOn(client, "timeline");
+    const jobs = setup(client);
+    await openSample(jobs);
+    fireEvent.click(jobs.getByRole("button", { name: "Show Job Timeline" }));
+    const history = within(jobs.getByRole("region", { name: "Job Timeline" }));
+    const source = (await history.findByText("Customer interview captured after the call.")).closest("li")!;
+    expect(within(source).getByText("Occurred")).toBeVisible();
+    expect(within(source).getByText("Recorded")).toBeVisible();
+    const [occurred, recorded] = source.querySelectorAll("time");
+    expect(occurred.dateTime).not.toBe(recorded.dateTime);
+    expect(within(source).getByRole("link", { name: "Original source" })).toHaveAttribute("href", "#/console/sources?record=sample-source-1");
+    expect(history.getByRole("link", { name: "Revision history" })).toHaveAttribute("href", "#/console/brain?record=sample-knowledge-1");
+    fireEvent.change(history.getByLabelText("Order by"), { target: { value: "recorded_at" } });
+    expect(timeline).toHaveBeenLastCalledWith({ job_id: "sample-job-1", clock: "recorded_at" });
+    expect(await history.findByText("Customer interview captured after the call.")).toBeVisible();
+  });
+
+  it("allows retrying an unavailable timeline and shows an empty state", async () => {
+    const client = createDemoClient();
+    vi.spyOn(client, "timeline").mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+    const jobs = setup(client);
+    await openSample(jobs);
+    fireEvent.click(jobs.getByRole("button", { name: "Show Job Timeline" }));
+    const history = within(jobs.getByRole("region", { name: "Job Timeline" }));
+    expect(await history.findByRole("alert")).toHaveTextContent("Couldn’t load the timeline");
+    fireEvent.click(history.getByRole("button", { name: "Retry timeline" }));
+    expect(await history.findByText("No timeline events yet.")).toBeVisible();
+  });
   it("lists job status, sensitivity, version and last client", async () => {
     const jobs = setup();
     const row = within(await jobs.findByRole("button", { name: /Prepare the onboarding handoff/ }));

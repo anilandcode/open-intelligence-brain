@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import HTTPException
@@ -35,6 +36,7 @@ from .jobs import (
     list_jobs,
     resume_job,
 )
+from .timeline import EventType, TimelineClock, TimelineEvent, TimelineQuery, query_timeline
 
 
 def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], WorkspaceAccess]):
@@ -60,10 +62,18 @@ def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], Wo
         goal: Goal,
         client: ClientLabel = "mcp",
         sensitivity: Sensitivity = "internal",
+        capture_transcripts: bool = False,
     ) -> JobRead:
         """Save a goal for handoff. Jobs are working state, never approved knowledge."""
         return run(
-            create_job, JobCreate(title=title, goal=goal, client=client, sensitivity=sensitivity)
+            create_job,
+            JobCreate(
+                title=title,
+                goal=goal,
+                client=client,
+                sensitivity=sensitivity,
+                capture_transcripts=capture_transcripts,
+            ),
         )
 
     @server.tool(title="List shared-context jobs", annotations=read_only)
@@ -81,9 +91,30 @@ def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], Wo
         job_id: str,
         limit: Annotated[int, Field(ge=1, le=20)] = 8,
         max_chars: Annotated[int, Field(ge=500, le=12_000)] = 6_000,
+        client: ClientLabel = "mcp",
     ) -> JobResume:
         """Resume by ID without restating the brief. Only the approved section is canonical."""
-        return run(resume_job, job_id, ResumeOptions(limit=limit, max_chars=max_chars))
+        return run(
+            resume_job, job_id, ResumeOptions(limit=limit, max_chars=max_chars, client=client)
+        )
+
+    @server.tool(title="Query episodic timeline", annotations=read_only)
+    def timeline_query(
+        job_id: str | None = None,
+        event_type: EventType | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        clock: TimelineClock = "occurred_at",
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+    ) -> list[TimelineEvent]:
+        """Read authorized history by occurrence time or recording time."""
+        try:
+            query = TimelineQuery(
+                event_type=event_type, since=since, until=until, clock=clock, limit=limit
+            )
+        except ValidationError as exc:
+            raise ToolError("since must precede until") from exc
+        return run(query_timeline, query, job_id)
 
     @server.tool(title="Checkpoint a shared-context job", annotations=write)
     def job_checkpoint(

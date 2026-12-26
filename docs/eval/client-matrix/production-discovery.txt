@@ -1,0 +1,9 @@
+$ curl -s https://brain.trulyagentic.io/.well-known/oauth-authorization-server
+{"issuer":"https://brain.trulyagentic.io/","authorization_endpoint":"https://brain.trulyagentic.io/authorize","token_endpoint":"https://brain.trulyagentic.io/token","registration_endpoint":"https://brain.trulyagentic.io/register","scopes_supported":["brain:read","brain:ask"],"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_meth
+$ curl -s https://brain.trulyagentic.io/.well-known/oauth-protected-resource/mcp
+{"resource":"https://brain.trulyagentic.io/mcp","authorization_servers":["https://brain.trulyagentic.io/"],"scopes_supported":["brain:read"],"bearer_methods_supported":["header"]}
+$ curl -si -X POST https://brain.trulyagentic.io/mcp (no credentials)
+HTTP/2 401 
+www-authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://brain.trulyagentic.io/.well-known/oauth-protected-resource/mcp"
+$ curl -si https://brain.trulyagentic.io/api/v1/mcp/sse (no credentials)
+HTTP/2 401 

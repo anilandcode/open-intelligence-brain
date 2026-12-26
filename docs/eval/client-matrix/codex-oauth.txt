@@ -1,0 +1,17 @@
+codex-cli 0.180.0
+$ codex mcp add open-brain-oauth --url http://127.0.0.1:8000/mcp
+Added global MCP server 'open-brain-oauth'.
+Detected OAuth support. Starting OAuth flow…
+(authorize URL opened; consent approved on /mcp/consent with a Brain token)
+Successfully logged in.
+$ codex mcp list
+Name              Url                        Bearer Token Env Var  Status   Auth        
+open-brain        http://127.0.0.1:8000/mcp  BRAIN_TOKEN           enabled  Bearer token
+open-brain-oauth  http://127.0.0.1:8000/mcp  -                     enabled  OAuth       
+# server log
+POST /register -> 201 (5.8ms) [req_9fb6d8a8c3b943a8] [ip:127.0.0.1]
+GET /authorize -> 302 (6.5ms) [req_85116ed7e39d44f1] [ip:127.0.0.1]
+GET /mcp/consent -> 200 (1.9ms) [req_7ec99cae802b4210] [ip:127.0.0.1]
+GET /authorize -> 302 (4.6ms) [req_4ed3c6e2acba438c] [ip:127.0.0.1]
+POST /mcp/consent -> 302 (7.0ms) [req_4bc4863416864c0e] [ip:127.0.0.1]
+POST /token -> 200 (7.2ms) [req_3af7401be43246af] [ip:127.0.0.1]

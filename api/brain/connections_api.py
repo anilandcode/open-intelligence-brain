@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from .access import WorkspaceAccess, actor_ref, require_scope, resolve_request_access
@@ -282,11 +282,23 @@ def verify_link(
 def list_staged(
     access: WorkspaceAccess = Depends(_resolve_access), db: Session = Depends(get_db)
 ) -> list[StagedActionRead]:
-    rows = db.scalars(
-        select(StagedAction)
-        .where(StagedAction.workspace_id == access.workspace_id)
-        .order_by(StagedAction.created_at.desc())
-    ).all()
+    require_scope(access, "reviews:write")
+    query = select(StagedAction).where(StagedAction.workspace_id == access.workspace_id)
+    if not access.can_administer:
+        # Payloads are drafted outbound messages: a non-admin sees only the
+        # rows they staged or that would run on a connection they own.
+        kind, actor = actor_ref(access)
+        owned = select(PluginConnection.id).where(
+            PluginConnection.workspace_id == access.workspace_id,
+            PluginConnection.user_id == connection_owner(access),
+        )
+        query = query.where(
+            or_(
+                and_(StagedAction.created_by_kind == kind, StagedAction.created_by_id == actor),
+                and_(StagedAction.connection_id != "", StagedAction.connection_id.in_(owned)),
+            )
+        )
+    rows = db.scalars(query.order_by(StagedAction.created_at.desc())).all()
     return [_staged_read(row) for row in rows]
 
 

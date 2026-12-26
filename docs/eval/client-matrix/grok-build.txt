@@ -1,0 +1,63 @@
+grok 1.0.116 (d45bc0d81417)
+$ grok mcp add --transport http open-brain http://127.0.0.1:8000/mcp --header "Authorization: Bearer $BRAIN_TOKEN"
+Added HTTP MCP server 'open-brain' with URL: http://127.0.0.1:8000/mcp to user config
+File modified: ~/.grok/config.toml
+$ grok mcp list
+  open-brain: http://127.0.0.1:8000/mcp
+$ grok mcp doctor
+
+MCP Doctor
+
+  Config sources
+    ~/.grok/config.toml                      1 server
+    ~/.claude.json                           0 servers
+    ~/.cursor/mcp.json                       not found
+    .mcp.json                                not found
+
+  open-brain (http: http://127.0.0.1:8000/mcp)
+    ✓ server started (0.0s)
+    ✓ handshake OK (protocol 2026-07-28)
+    ✓ 28 tools discovered
+
+Found 1 healthy, 0 failing.
+
+$ grok mcp list-tools open-brain
+Tools for open-brain (28):
+- action_status (staged_action_id)
+- ask_brain (question)
+- brain_shell (command, cwd)
+- brain_status ()
+- capture_source (title, content, kind, sensitivity)
+- connect_link (plugin)
+- context_pack (task, limit, max_chars)
+- entity_profile (name, limit)
+- find_tools (query, plugin)
+- get_knowledge (knowledge_id)
+- get_profile (limit)
+- get_tool_schema (tool_name)
+- inspect_brain_integrity ()
+- job_checkpoint (job_id, expected_version, summary, client, status, next_steps, decisions, open_questions, unreviewed_drafts, metadata, artifacts)
+- job_create (title, goal, client, sensitivity)
+- job_inspect (job_id)
+- job_list (limit)
+- job_resume (job_id, limit, max_chars)
+- list_entities (kind, query, limit)
+- list_pending_reviews (limit)
+- propose_update (knowledge_id, statement, reason, evidence)
+- related_knowledge (knowledge_id, limit)
+- run_tool (tool_name, connection_id, arguments)
+- scratch_promote (note_id, title)
+- scratch_read (topic, limit)
+- scratch_write (content, topic, days)
+- search_brain (query, limit, type, tag, about)
+- search_sources (query, limit)
+$ cat ~/.grok/config.toml
+[cli]
+installer = "npm"
+
+[mcp_servers.open-brain]
+url = "http://127.0.0.1:8000/mcp"
+enabled = true
+
+[mcp_servers.open-brain.headers]
+Authorization = "Bearer <token>"

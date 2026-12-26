@@ -131,6 +131,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             query=args.query,
             limit=args.limit,
             as_of=args.as_of,
+            known_at=args.known_at,
             include_superseded=args.include_superseded,
         )
     except BrainError as exc:
@@ -1006,7 +1007,11 @@ def cmd_jobs_create(args: argparse.Namespace) -> int:
     return _connected_request(
         args,
         lambda client: client.create_job(
-            args.title, args.goal, client=args.client, sensitivity=args.sensitivity
+            args.title,
+            args.goal,
+            client=args.client,
+            sensitivity=args.sensitivity,
+            capture_transcripts=args.capture_transcripts,
         ),
         _render_job,
     )
@@ -1022,9 +1027,30 @@ def cmd_jobs_resume(args: argparse.Namespace) -> int:
     return _connected_request(
         args,
         lambda client: client.resume_job(
-            args.job_id, limit=args.limit, max_chars=args.max_chars
+            args.job_id, limit=args.limit, max_chars=args.max_chars, client=args.client
         ),
         lambda pack: print(pack["brief"]),
+    )
+
+
+def cmd_timeline(args: argparse.Namespace) -> int:
+    def render(events):
+        for event in events:
+            print(f"{event[args.clock]} · {event['event_type']} · {event['summary']}")
+        if not events:
+            print("No timeline events.")
+
+    return _connected_request(
+        args,
+        lambda client: client.timeline(
+            args.job_id,
+            event_type=args.event_type,
+            clock=args.clock,
+            since=args.since,
+            until=args.until,
+            limit=args.limit,
+        ),
+        render,
     )
 
 
@@ -1683,10 +1709,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument(
         "--as-of", help="Historical ISO-8601 timestamp for time travel"
     )
+    p_search.add_argument("--known-at", help="ISO-8601 snapshot of what the Brain knew")
     p_search.add_argument(
         "--include-superseded", action="store_true", help="Include superseded facts"
     )
     p_search.set_defaults(func=cmd_search)
+
+    p_timeline = sub.add_parser(
+        "timeline", parents=[common], help="Read episodic history"
+    )
+    p_timeline.add_argument("--job-id")
+    p_timeline.add_argument("--event-type")
+    p_timeline.add_argument(
+        "--clock", choices=["occurred_at", "recorded_at"], default="occurred_at"
+    )
+    p_timeline.add_argument("--since")
+    p_timeline.add_argument("--until")
+    p_timeline.add_argument("--limit", type=int)
+    p_timeline.set_defaults(func=cmd_timeline)
 
     # ask
     p_ask = sub.add_parser(
@@ -1855,6 +1895,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_jobs_create.add_argument(
         "--sensitivity", choices=["public", "internal", "private"]
     )
+    p_jobs_create.add_argument(
+        "--capture-transcripts", action="store_true", default=None
+    )
     p_jobs_create.set_defaults(func=cmd_jobs_create)
     p_jobs_inspect = jobs_sub.add_parser(
         "inspect", parents=[common], help="Inspect a job"
@@ -1869,6 +1912,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=int, help="Maximum cited knowledge items"
     )
     p_jobs_resume.add_argument("--max-chars", type=int, help="Maximum brief length")
+    p_jobs_resume.add_argument("--client", help="Client attribution label")
     p_jobs_resume.set_defaults(func=cmd_jobs_resume)
     p_jobs_checkpoint = jobs_sub.add_parser(
         "checkpoint", parents=[common], help="Save unreviewed job state"

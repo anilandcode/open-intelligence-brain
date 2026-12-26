@@ -58,6 +58,14 @@ READ_SCOPE_ROUTE_CASES = [
     ("/api/v1/search/sources?q=read-scope", "sources:read"),
     ("/api/v1/sources/missing-source/versions", "sources:read"),
     ("/api/v1/sources/missing-source/deletion-preview", "sources:read"),
+    ("/api/v1/studio/interviews", "sources:read"),
+    ("/api/v1/studio/interviews", "brain:read"),
+    ("/api/v1/studio/interviews/missing-interview", "sources:read"),
+    ("/api/v1/studio/interviews/missing-interview", "brain:read"),
+    ("/api/v1/studio/drafts", "sources:read"),
+    ("/api/v1/studio/drafts", "brain:read"),
+    ("/api/v1/studio/drafts/missing-draft", "sources:read"),
+    ("/api/v1/studio/drafts/missing-draft", "brain:read"),
     ("/api/v1/proposals", "reviews:read"),
     ("/api/v1/dreaming", "reviews:read"),
     ("/api/v1/gardening", "reviews:read"),
@@ -121,6 +129,22 @@ def test_route_accepts_its_declared_scope(client, headers, path, scope):
     key = _create_key(client, headers, role=role, scopes=[scope])
     response = client.get(path, headers={"X-Brain-Token": key["principal"]})
     assert response.status_code != 403, f"{path} with {scope}: {response.text}"
+
+
+@pytest.mark.parametrize("scopes", [["sources:write"], ["brain:read"], ["brain:ask"]])
+def test_post_export_requires_admin_scope(client, headers, scopes):
+    key = _create_key(client, headers, role="admin", scopes=scopes)
+    key_headers = {"X-Brain-Token": key["principal"]}
+    for body in ({}, {"passphrase": "correct horse battery staple"}):
+        response = client.post("/api/v1/export", headers=key_headers, json=body)
+        assert response.status_code == 403, response.text
+        assert "workspace_id" not in response.text
+
+
+def test_post_export_accepts_admin_scope(client, headers):
+    key = _create_key(client, headers, role="admin", scopes=["admin"])
+    response = client.post("/api/v1/export", headers={"X-Brain-Token": key["principal"]}, json={})
+    assert response.status_code == 200, response.text
 
 
 @pytest.mark.parametrize(

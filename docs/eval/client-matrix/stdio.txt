@@ -1,0 +1,26 @@
+$ claude mcp add open-brain-stdio -e BRAIN_DATABASE_URL=... -- .venv/bin/open-brain-mcp
+Added stdio MCP server open-brain-stdio with command: .venv/bin/open-brain-mcp to local config
+File modified: ~/.claude.json [project: ~/work/matrix]
+
+open-brain: http://127.0.0.1:8000/mcp (HTTP) - ✔ Connected
+open-brain-stdio: .venv/bin/open-brain-mcp - ✔ Connected
+$ grok mcp add open-brain-stdio -e BRAIN_DATABASE_URL=... -- .venv/bin/open-brain-mcp
+Added stdio MCP server 'open-brain-stdio' with command: .venv/bin/open-brain-mcp to user config
+File modified: ~/.grok/config.toml
+
+  open-brain-stdio (stdio: .venv/bin/open-brain-mcp)
+    ✓ command found (.venv/bin/open-brain-mcp)
+    ✓ server started (0.0s)
+    ✓ handshake OK (protocol 2025-11-25)
+    ✓ 22 tools discovered
+
+Found 2 healthy, 0 failing.
+
+$ codex mcp add open-brain-stdio --env BRAIN_DATABASE_URL=... -- .venv/bin/open-brain-mcp
+Added global MCP server 'open-brain-stdio'.
+Name              Command                                                              Args  Env                       Cwd  Status   Auth       
+open-brain-stdio  .venv/bin/open-brain-mcp  -     BRAIN_DATABASE_URL=*****  -    enabled  Unsupported
+
+Name              Url                        Bearer Token Env Var  Status   Auth        
+open-brain        http://127.0.0.1:8000/mcp  BRAIN_TOKEN           enabled  Bearer token
+open-brain-oauth  http://127.0.0.1:8000/mcp  -                     enabled  OAuth       

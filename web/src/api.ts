@@ -217,7 +217,17 @@ export type Job = {
   created_by_actor: string; last_client: string; last_actor: string;
   created_at: string; updated_at: string;
 };
-export type JobCreate = Pick<Job, "title" | "goal"> & { client?: string; sensitivity?: JobSensitivity };
+export type JobCreate = Pick<Job, "title" | "goal"> & { client?: string; sensitivity?: JobSensitivity; capture_transcripts?: boolean };
+export type TimelineClock = "occurred_at" | "recorded_at";
+export type TimelineEventType = "job_created" | "checkpoint" | "handoff" | "source" | "transcript" | "approval" | "turn" | "tool_call";
+export type TimelineEvent = {
+  id: string; job_id: string | null; event_type: TimelineEventType; sensitivity: JobSensitivity;
+  occurred_at: string; recorded_at: string; actor: string; client: string | null; summary: string;
+  source_id: string | null; source_version_id: string | null; source_span_id: string | null;
+  source_excerpt: string | null; span_start: number | null; span_end: number | null;
+  knowledge_id: string | null; revision_id: string | null;
+};
+export type TimelineOptions = { job_id?: string; event_type?: TimelineEventType; clock?: TimelineClock; since?: string; until?: string; limit?: number };
 export type JobCheckpointState = {
   next_steps: string[]; decisions: string[]; open_questions: string[]; unreviewed_drafts: string[];
   metadata: Record<string, unknown>;
@@ -267,7 +277,7 @@ export type AgentRun = {
   output: AgentRunOutput; attempts: AgentRunAttempt[]; children: AgentRun[];
 };
 export type JobDetail = { job: Job; latest_checkpoint: JobCheckpoint | null; artifacts: JobArtifact[] };
-export type JobResumeOptions = { limit?: number; max_chars?: number };
+export type JobResumeOptions = { limit?: number; max_chars?: number; client?: string };
 export type JobCanonicalKnowledge = {
   knowledge_id: string; type: string; statement: string; rationale: string; source_id: string;
   source_title: string; source_excerpt: string; revision_count: number; stale: boolean; inferred: boolean;
@@ -1316,12 +1326,19 @@ export const api = {
     return request<OperationsData>(`/api/v1/operations?${params}`);
   },
   listJobs: (limit = 30) => request<Job[]>(`/api/v1/jobs?${new URLSearchParams({ limit: String(limit) })}`),
+  timeline: ({ job_id, ...options }: TimelineOptions = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) if (value !== undefined) params.set(key, String(value));
+    const path = job_id === undefined ? "/api/v1/timeline" : `/api/v1/jobs/${encodeURIComponent(job_id)}/timeline`;
+    return request<TimelineEvent[]>(`${path}${params.size ? `?${params}` : ""}`);
+  },
   createJob: (payload: JobCreate) => request<Job>("/api/v1/jobs", { method: "POST", body: JSON.stringify(payload) }),
   inspectJob: (id: string) => request<JobDetail>(`/api/v1/jobs/${encodeURIComponent(id)}`),
   resumeJob: (id: string, options: JobResumeOptions = {}) => {
     const params = new URLSearchParams();
     if (options.limit !== undefined) params.set("limit", String(options.limit));
     if (options.max_chars !== undefined) params.set("max_chars", String(options.max_chars));
+    if (options.client !== undefined) params.set("client", options.client);
     return request<JobResume>(`/api/v1/jobs/${encodeURIComponent(id)}/resume${params.size ? `?${params}` : ""}`);
   },
   checkpointJob: (id: string, payload: JobCheckpointCreate) => request<JobDetail>(

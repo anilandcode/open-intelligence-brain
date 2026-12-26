@@ -176,6 +176,8 @@ class Source(Base):
     # a derived claim to the wrong source would corrupt the provenance chain.
     engine_document_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     proposals: Mapped[list["Proposal"]] = relationship(back_populates="source")
 
@@ -440,6 +442,9 @@ class Job(Base):
     goal: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="active")
     sensitivity: Mapped[str] = mapped_column(String(16), default="internal")
+    capture_transcripts: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_by_client: Mapped[str] = mapped_column(String(80))
     created_by_actor: Mapped[str] = mapped_column(String(80))
@@ -447,6 +452,28 @@ class Job(Base):
     last_actor: Mapped[str] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class EpisodicEvent(Base):
+    __tablename__ = "episodic_events"
+    __table_args__ = (Index("ix_episodes_workspace_job", "workspace_id", "job_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"))
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    event_type: Mapped[str] = mapped_column(String(24))
+    sensitivity: Mapped[str] = mapped_column(String(16))
+    actor: Mapped[str] = mapped_column(String(80))
+    client: Mapped[str | None] = mapped_column(String(80))
+    summary: Mapped[str] = mapped_column(Text)
+    source_id: Mapped[str | None] = mapped_column(ForeignKey("sources.id"), index=True)
+    source_excerpt: Mapped[str | None] = mapped_column(Text)
+    knowledge_id: Mapped[str | None] = mapped_column(ForeignKey("knowledge.id"))
+    revision_id: Mapped[str | None] = mapped_column(ForeignKey("knowledge_revisions.id"))
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}")
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class JobCheckpoint(Base):

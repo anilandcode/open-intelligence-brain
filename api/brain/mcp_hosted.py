@@ -23,6 +23,7 @@ import asyncio
 import html
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import HTTPException
@@ -46,7 +47,12 @@ from .connections import StagedAction
 from .credentials import api_credential_is_active
 from .database import SessionLocal
 from .jobs_mcp import register_job_tools
-from .mcp_oauth import SCOPE_DEFAULT, BrainOAuthProvider, mcp_request_ua_var
+from .mcp_oauth import (
+    SCOPE_DEFAULT,
+    BrainOAuthProvider,
+    hashed_client_auth_routes,
+    mcp_request_ua_var,
+)
 from .mcp_server import (
     BRAIN_SHELL_DESCRIPTION,
     ask_brain_scoped,
@@ -337,17 +343,27 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         type: Annotated[str | None, Field(max_length=40)] = None,
         tag: Annotated[str | None, Field(max_length=40)] = None,
         about: Annotated[str | None, Field(max_length=80)] = None,
+        as_of: Annotated[datetime | None, Field(description="Valid-time snapshot")] = None,
+        known_at: Annotated[datetime | None, Field(description="System-time snapshot")] = None,
     ) -> Any:
         """Search only human-approved canonical knowledge and return its exact evidence.
 
         Optionally narrow to one knowledge type (decision, lesson, belief, fact…), one tag,
         or items about one person, company, project or topic (`about`, a name or alias).
         """
-        scope, _, actor = _caller_identity()
+        scope, scopes_ops, actor = _caller_identity()
+        if (
+            (as_of is not None or known_at is not None)
+            and scopes_ops is not None
+            and not ({"brain:read", "admin"} & set(scopes_ops))
+        ):
+            raise ToolError("This credential lacks scope brain:read")
         return search_brain_scoped(
             query,
             limit,
             scope,
+            as_of=as_of.isoformat() if as_of else None,
+            known_at=known_at,
             knowledge_type=type,
             tag=tag,
             about=about,
@@ -728,6 +744,9 @@ def build_hosted_mcp_asgi(settings: Settings | None = None):
         host="0.0.0.0",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    assert _oauth_provider is not None
+    auth_routes = hashed_client_auth_routes(_oauth_provider)
+    asgi.routes[:] = [auth_routes.get(getattr(route, "path", ""), route) for route in asgi.routes]
     _mcp_asgi = asgi
     _session_manager = server.session_manager
     # Capture the ASGI wrapper so lifespan can swap a fresh manager per boot
