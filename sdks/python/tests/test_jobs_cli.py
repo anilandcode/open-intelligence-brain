@@ -40,7 +40,7 @@ def _mock_requests(monkeypatch, responses):
         body = json.loads(request.data) if request.data is not None else None
         calls.append((request.get_method(), request.full_url, body, request.headers))
         status, result = next(incoming)
-        response = io.BytesIO(json.dumps(result).encode())
+        response = io.BytesIO(b"" if status == 204 else json.dumps(result).encode())
         if status >= 400:
             raise urllib.error.HTTPError(
                 request.full_url, status, "API error", {}, response

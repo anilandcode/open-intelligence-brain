@@ -41,7 +41,7 @@ export interface Proposal {
 
 export interface Knowledge {
   id: string;
-  workspace_id: string;
+  workspace_id?: string;
   proposal_id: string;
   source_id: string;
   type: string;
@@ -55,10 +55,11 @@ export interface Knowledge {
   span_end?: number | null;
   status: string;
   version: number;
-  valid_from: string;
+  valid_from: string | null;
   valid_to?: string | null;
   superseded_by?: string | null;
   approved_at: string;
+  as_of?: string | null;
 }
 
 export interface Citation {
@@ -218,6 +219,27 @@ export interface TimelineEvent {
   revision_id: string | null;
 }
 
+interface JobCaptureOptions {
+  title: string;
+  content: string;
+  sensitivity?: JobSensitivity;
+  client?: string;
+  occurred_at?: string | Date | null;
+}
+
+export interface JobSourceCapture extends JobCaptureOptions {
+  kind?: "note" | "research" | "interview" | "decision" | "document";
+}
+
+export interface TranscriptCapture extends JobCaptureOptions {
+  kind?: "transcript";
+  retention_days?: number;
+}
+
+export interface CapturedSource {
+  source_id: string;
+}
+
 export interface JobCanonicalKnowledge {
   knowledge_id: string;
   type: string;
@@ -318,7 +340,7 @@ export interface PluginConnection {
 }
 
 export type AgentKey = "researcher" | "summarizer" | "verifier";
-export type AgentRunStatus = "pending" | "running" | "completed" | "failed" | "canceled";
+export type AgentRunStatus = "pending" | "running" | "completed" | "failed" | "cancelled" | "skipped";
 
 export interface AgentDefinition {
   key: AgentKey;
@@ -338,19 +360,19 @@ export interface AgentDefinition {
 }
 
 export interface AgentDefinitionUpdate {
-  enabled?: boolean;
-  external_allowed?: boolean;
-  max_sensitivity?: JobSensitivity;
+  enabled?: boolean | null;
+  external_allowed?: boolean | null;
+  max_sensitivity?: JobSensitivity | null;
 }
 
 export interface AgentRunCreate {
   job_id: string;
   /** Defaults to the job goal. */
-  question?: string;
+  question?: string | null;
   agent?: "auto" | "pipeline" | AgentKey;
   client?: string;
   /** Repeating a key returns the same run instead of starting another. */
-  idempotency_key?: string;
+  idempotency_key?: string | null;
   step_budget?: number;
   time_budget_seconds?: number;
   spend_budget?: number;
@@ -359,9 +381,9 @@ export interface AgentRunCreate {
   /** Offer these agents' steps to outside workers instead of running them built in. */
   external_agents?: ExternalAgentKey[];
   /** Reserve the offered steps for workers that claim with this client label. */
-  external_client?: string;
+  external_client?: string | null;
   /** Fall back to the built-in agent when nobody claims a step in this time. */
-  external_claim_timeout_seconds?: number;
+  external_claim_timeout_seconds?: number | null;
   /** How many independent sub-runs may execute at once (default 4). */
   parallelism?: number;
 }
@@ -543,7 +565,7 @@ export interface AgentRun {
 export interface AgentRunDelivery {
   tool_name: string;
   account_alias?: string;
-  connection_id?: string;
+  connection_id?: string | null;
   payload?: Record<string, unknown>;
   /** Payload field that receives the verified draft. Defaults to "text". */
   draft_field?: string;
@@ -925,6 +947,27 @@ export class BrainClient {
       since: since instanceof Date ? since.toISOString() : since,
       until: until instanceof Date ? until.toISOString() : until,
     });
+  }
+
+  /** Capture an immutable source on a job without auto-approval. */
+  async captureJobSource(jobId: string, { occurred_at, ...payload }: JobSourceCapture): Promise<CapturedSource> {
+    return this.request<CapturedSource>("POST", `/api/v1/jobs/${encodeURIComponent(jobId)}/sources`, {
+      ...payload,
+      occurred_at: occurred_at instanceof Date ? occurred_at.toISOString() : occurred_at,
+    });
+  }
+
+  /** Capture a transcript on an opted-in job, with server-managed expiry. */
+  async captureJobTranscript(jobId: string, { occurred_at, ...payload }: TranscriptCapture): Promise<CapturedSource> {
+    return this.request<CapturedSource>("POST", `/api/v1/jobs/${encodeURIComponent(jobId)}/transcripts`, {
+      ...payload,
+      occurred_at: occurred_at instanceof Date ? occurred_at.toISOString() : occurred_at,
+    });
+  }
+
+  /** Hide an immutable source and its timeline evidence without deleting it. */
+  async redactSource(sourceId: string): Promise<void> {
+    await this.request("POST", `/api/v1/sources/${encodeURIComponent(sourceId)}/redact`);
   }
 
   /** Create a job for cross-client handoff. */

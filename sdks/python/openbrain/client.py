@@ -264,6 +264,11 @@ class Brain:
         """Execute reviewed deletion of a source (blocked if canonical knowledge depends on it)."""
         return self._request("DELETE", f"/api/v1/sources/{source_id}")
 
+    def redact_source(self, source_id: str) -> None:
+        """Hide an immutable source and its timeline evidence without deleting it."""
+        source = urllib.parse.quote(source_id, safe="")
+        self._request("POST", f"/api/v1/sources/{source}/redact")
+
     def list_jobs(self, limit: int | None = None) -> list[dict[str, Any]]:
         """List the most recently updated jobs visible in this workspace."""
         return self._request("GET", "/api/v1/jobs", params={"limit": limit})
@@ -292,6 +297,64 @@ class Brain:
                 "until": until.isoformat() if isinstance(until, datetime) else until,
                 "limit": limit,
             },
+        )
+
+    def capture_job_source(
+        self,
+        job_id: str,
+        *,
+        title: str,
+        content: str,
+        kind: str | None = None,
+        sensitivity: str | None = None,
+        client: str | None = None,
+        occurred_at: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        """Capture an immutable source on a job without auto-approval."""
+        payload = {
+            "title": title,
+            "content": content,
+            "kind": kind,
+            "sensitivity": sensitivity,
+            "client": client,
+            "occurred_at": occurred_at.isoformat()
+            if isinstance(occurred_at, datetime)
+            else occurred_at,
+        }
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/jobs/{job}/sources",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def capture_job_transcript(
+        self,
+        job_id: str,
+        *,
+        title: str,
+        content: str,
+        sensitivity: str | None = None,
+        client: str | None = None,
+        occurred_at: datetime | str | None = None,
+        retention_days: int | None = None,
+    ) -> dict[str, Any]:
+        """Capture a transcript on an opted-in job, with server-managed expiry."""
+        payload = {
+            "title": title,
+            "content": content,
+            "sensitivity": sensitivity,
+            "client": client,
+            "occurred_at": occurred_at.isoformat()
+            if isinstance(occurred_at, datetime)
+            else occurred_at,
+            "retention_days": retention_days,
+        }
+        job = urllib.parse.quote(job_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/jobs/{job}/transcripts",
+            data={name: value for name, value in payload.items() if value is not None},
         )
 
     def create_job(

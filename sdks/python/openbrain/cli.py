@@ -1097,6 +1097,7 @@ def cmd_runs_deliver(args: argparse.Namespace) -> int:
             args.run_id,
             tool_name=args.tool,
             account_alias=args.account,
+            connection_id=args.connection_id,
             payload=args.payload,
             draft_field=args.draft_field,
         ),
@@ -1198,6 +1199,46 @@ def cmd_timeline(args: argparse.Namespace) -> int:
             limit=args.limit,
         ),
         render,
+    )
+
+
+def cmd_jobs_capture_source(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.capture_job_source(
+            args.job_id,
+            title=args.title,
+            content=args.content,
+            kind=args.kind,
+            sensitivity=args.sensitivity,
+            client=args.client,
+            occurred_at=args.occurred_at,
+        ),
+        lambda result: print(f"Captured source: {result['source_id']}"),
+    )
+
+
+def cmd_jobs_capture_transcript(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.capture_job_transcript(
+            args.job_id,
+            title=args.title,
+            content=args.content,
+            sensitivity=args.sensitivity,
+            client=args.client,
+            occurred_at=args.occurred_at,
+            retention_days=args.retention_days,
+        ),
+        lambda result: print(f"Captured transcript: {result['source_id']}"),
+    )
+
+
+def cmd_redact_source(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.redact_source(args.source_id),
+        lambda _: print(f"Redacted source: {args.source_id}"),
     )
 
 
@@ -2146,6 +2187,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_jobs_checkpoint.set_defaults(func=cmd_jobs_checkpoint)
 
+    p_jobs_source = jobs_sub.add_parser(
+        "capture-source", parents=[common], help="Capture a source on a job"
+    )
+    p_jobs_source.add_argument(
+        "--kind", choices=["note", "research", "interview", "decision", "document"]
+    )
+    p_jobs_source.set_defaults(func=cmd_jobs_capture_source)
+    p_jobs_transcript = jobs_sub.add_parser(
+        "capture-transcript",
+        parents=[common],
+        help="Capture a transcript on a job that has opted in",
+    )
+    p_jobs_transcript.add_argument("--retention-days", type=int)
+    p_jobs_transcript.set_defaults(func=cmd_jobs_capture_transcript)
+    for capture in (p_jobs_source, p_jobs_transcript):
+        capture.add_argument("job_id")
+        capture.add_argument("--title", required=True)
+        capture.add_argument("--content", required=True)
+        capture.add_argument("--sensitivity", choices=["public", "internal", "private"])
+        capture.add_argument(
+            "--client", default="openbrain-cli", help="Client attribution label"
+        )
+        capture.add_argument("--occurred-at", help="ISO-8601 event timestamp")
+
     p_runs = sub.add_parser(
         "runs", parents=[common], help="Dispatch and inspect built-in agent runs"
     )
@@ -2276,6 +2341,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_runs_deliver.add_argument("run_id")
     p_runs_deliver.add_argument("--tool", required=True, help="Provider write tool")
     p_runs_deliver.add_argument("--account", help="Connected account alias")
+    p_runs_deliver.add_argument("--connection-id", help="Connected account ID")
     p_runs_deliver.add_argument("--payload", type=_json_object, metavar="JSON")
     p_runs_deliver.add_argument(
         "--draft-field", help="Payload field that receives the draft (default: text)"
@@ -2339,6 +2405,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview deletion dependencies without deleting",
     )
     p_del_src.set_defaults(func=cmd_delete_source)
+
+    p_redact_src = sub.add_parser(
+        "redact-source",
+        parents=[common],
+        help="Hide an immutable source without deleting it",
+    )
+    p_redact_src.add_argument("source_id", help="Source ID to redact")
+    p_redact_src.set_defaults(func=cmd_redact_source)
 
     p_plugins = sub.add_parser(
         "plugins", parents=[common], help="Manage provider plugins"
