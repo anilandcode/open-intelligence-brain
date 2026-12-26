@@ -9,7 +9,7 @@ $ grok mcp doctor
 MCP Doctor
 
   Config sources
-    ~/.grok/config.toml                      1 server
+    ~/.grok/config.toml                      2 servers
     ~/.claude.json                           0 servers
     ~/.cursor/mcp.json                       not found
     .mcp.json                                not found
@@ -17,13 +17,24 @@ MCP Doctor
   open-brain (http: http://127.0.0.1:8000/mcp)
     ✓ server started (0.0s)
     ✓ handshake OK (protocol 2026-07-28)
+    ✓ 34 tools discovered
+
+  open-brain-stdio (stdio: .venv/bin/open-brain-mcp)
+    ✓ command found (.venv/bin/open-brain-mcp)
+    ✓ server started (0.0s)
+    ✓ handshake OK (protocol 2025-11-25)
     ✓ 28 tools discovered
 
-Found 1 healthy, 0 failing.
+Found 2 healthy, 0 failing.
 
 $ grok mcp list-tools open-brain
-Tools for open-brain (28):
+Tools for open-brain (34):
 - action_status (staged_action_id)
+- agent_list ()
+- agent_run_cancel (run_id)
+- agent_run_dispatch (job_id, question, agent, idempotency_key, client)
+- agent_run_inspect (run_id)
+- agent_run_list (limit, job_id)
 - ask_brain (question)
 - brain_shell (command, cwd)
 - brain_status ()
@@ -37,10 +48,10 @@ Tools for open-brain (28):
 - get_tool_schema (tool_name)
 - inspect_brain_integrity ()
 - job_checkpoint (job_id, expected_version, summary, client, status, next_steps, decisions, open_questions, unreviewed_drafts, metadata, artifacts)
-- job_create (title, goal, client, sensitivity)
+- job_create (title, goal, client, sensitivity, capture_transcripts)
 - job_inspect (job_id)
 - job_list (limit)
-- job_resume (job_id, limit, max_chars)
+- job_resume (job_id, limit, max_chars, client)
 - list_entities (kind, query, limit)
 - list_pending_reviews (limit)
 - propose_update (knowledge_id, statement, reason, evidence)
@@ -49,8 +60,9 @@ Tools for open-brain (28):
 - scratch_promote (note_id, title)
 - scratch_read (topic, limit)
 - scratch_write (content, topic, days)
-- search_brain (query, limit, type, tag, about)
+- search_brain (query, limit, type, tag, about, as_of, known_at)
 - search_sources (query, limit)
+- timeline_query (job_id, event_type, since, until, clock, limit)
 $ cat ~/.grok/config.toml
 [cli]
 installer = "npm"

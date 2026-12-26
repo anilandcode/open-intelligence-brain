@@ -1,7 +1,7 @@
 # Client capability matrix
 
 What each AI client can really do against Open Brain, how it was checked, and the
-exact setup that worked. Checked on 2026-12-26 against `main` plus the client-secret token fix (server version 2.16.0).
+exact setup that worked. Checked on 2026-12-26 against `main` (server version 2.16.0).
 
 Read [Agent integrations](agent-integrations.md) first for the safety contract; every
 path below is bound by it. Nothing here lets a client approve knowledge.
@@ -48,7 +48,7 @@ REST job handoff itself is verified by the probe (`POST /api/v1/jobs`, then
 | ChatGPT or Gemini app with a pasted Brain token header | Unsupported. Their custom-server forms offer OAuth or no authentication, not a static header. Use OAuth. |
 | Stdio from any hosted web product | Unsupported. They cannot start a local process. |
 | Legacy HTTP+SSE MCP transport | Not offered at `/mcp`. Antigravity and Gemini Enterprise do not support it either. `/api/v1/mcp/sse` was not tested with any client. |
-| Provider tools, `brain_shell` over stdio | Not available. Stdio exposes 22 tools; hosted exposes 28. The six hosted-only tools are `brain_shell`, `find_tools`, `get_tool_schema`, `run_tool`, `action_status`, `connect_link`. The five `job_*` tools are on both. |
+| Provider tools, `brain_shell` over stdio | Not available. Stdio exposes 28 tools; hosted exposes 34. The six hosted-only tools are `brain_shell`, `find_tools`, `get_tool_schema`, `run_tool`, `action_status`, `connect_link`. The five `job_*` tools, the five `agent_*` tools and `timeline_query` are on both. |
 
 ### Clients that register with a client secret
 
@@ -146,7 +146,7 @@ grok mcp add --transport http open-brain https://brain.example/mcp \
   --header "Authorization: Bearer $BRAIN_TOKEN"
 # OAuth: omit --header, then
 grok mcp login open-brain
-grok mcp doctor                 # expect "handshake OK" and "28 tools discovered"
+grok mcp doctor                 # expect "handshake OK" and "34 tools discovered"
 grok mcp list-tools open-brain
 ```
 
@@ -169,7 +169,7 @@ mcp_servers:
 
 ```bash
 pip install "hermes-agent[mcp]"   # a plain install cannot speak HTTP MCP
-hermes mcp test open-brain         # expect "Connected" and "Tools discovered: 28"
+hermes mcp test open-brain         # expect "Connected" and "Tools discovered: 34"
 ```
 
 A plain `pip install hermes-agent` failed with "requires HTTP transport but
