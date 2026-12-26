@@ -12,7 +12,7 @@ File modified: ~/.grok/config.toml
     ✓ command found (.venv/bin/open-brain-mcp)
     ✓ server started (0.0s)
     ✓ handshake OK (protocol 2025-11-25)
-    ✓ 22 tools discovered
+    ✓ 23 tools discovered
 
 Found 2 healthy, 0 failing.
 
