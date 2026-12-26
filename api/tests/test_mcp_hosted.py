@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 
@@ -21,6 +22,7 @@ from brain.mcp_hosted import _caller_scope, build_hosted_mcp
 from brain.mcp_oauth import (
     SCOPE_DEFAULT,
     BrainTokenVerifier,
+    McpOAuthClient,
     access_token_from_principal,
     resolve_brain_principal,
 )
@@ -554,20 +556,28 @@ class TestHostedMcpProviderTools:
 
 
 class TestOAuthConsentFlow:
-    def test_register_authorize_consent_exchange(self, client, headers):
+    @pytest.mark.parametrize("auth_method", ["none", "client_secret_post", "client_secret_basic"])
+    def test_register_authorize_consent_exchange(self, client, headers, auth_method):
         # Dynamic client registration
         reg = client.post(
             "/register",
             json={
                 "client_name": "test-client",
                 "redirect_uris": ["http://127.0.0.1:9999/callback"],
-                "token_endpoint_auth_method": "none",
+                "token_endpoint_auth_method": auth_method,
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
             },
         )
         assert reg.status_code in (200, 201), reg.text
         client_id = reg.json()["client_id"]
+        secret = reg.json().get("client_secret")
+        assert bool(secret) == (auth_method != "none")
+        if secret:
+            with SessionLocal() as db:
+                registered = db.get(McpOAuthClient, client_id)
+                assert registered is not None
+                assert registered.client_secret_hash == hashlib.sha256(secret.encode()).hexdigest()
 
         # Start authorize → redirect to consent
         auth = client.get(
@@ -602,18 +612,34 @@ class TestOAuthConsentFlow:
         code = cb.split("code=")[1].split("&")[0]
 
         # PKCE: verifier "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" → challenge above
-        token_resp = client.post(
-            "/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": "http://127.0.0.1:9999/callback",
-                "client_id": client_id,
-                "code_verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-                "resource": "http://127.0.0.1:8000/mcp",
-            },
+        token_form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://127.0.0.1:9999/callback",
+            "client_id": client_id,
+            "code_verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            "resource": "http://127.0.0.1:8000/mcp",
+        }
+
+        def client_request(path, data, credential):
+            if auth_method == "client_secret_basic":
+                data = {key: value for key, value in data.items() if key != "client_id"}
+                return client.post(path, data=data, auth=(client_id, credential))
+            if auth_method == "client_secret_post":
+                data = {**data, "client_secret": credential}
+            return client.post(path, data=data)
+
+        if secret:
+            missing = client.post("/token", data=token_form)
+            wrong = client_request("/token", token_form, "not-the-registered-secret")
+            for rejected in (missing, wrong):
+                assert rejected.status_code == 401
+                assert rejected.json()["error"] == "invalid_client"
+        token_resp = client_request("/token", token_form, secret)
+        assert token_resp.status_code == 200, (
+            token_resp.json().get("error"),
+            token_resp.json().get("error_description"),
         )
-        assert token_resp.status_code == 200, token_resp.text
         body = token_resp.json()
         assert body["token_type"].lower() == "bearer"
         assert body["access_token"]
@@ -627,3 +653,23 @@ class TestOAuthConsentFlow:
         assert access is not None
         assert access.claims is not None
         assert access.claims["role"] == "owner"
+
+        if secret:
+            refresh = client_request(
+                "/token",
+                {
+                    "grant_type": "refresh_token",
+                    "client_id": client_id,
+                    "refresh_token": body["refresh_token"],
+                },
+                secret,
+            )
+            assert refresh.status_code == 200
+            fresh_token = refresh.json()["access_token"]
+            assert anyio.run(verifier.verify_token, fresh_token) is not None
+
+            revoke_form = {"client_id": client_id, "token": fresh_token}
+            assert client_request("/revoke", revoke_form, "wrong-secret").status_code == 401
+            assert anyio.run(verifier.verify_token, fresh_token) is not None
+            assert client_request("/revoke", revoke_form, secret).status_code == 200
+            assert anyio.run(verifier.verify_token, fresh_token) is None
