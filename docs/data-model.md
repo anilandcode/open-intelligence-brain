@@ -128,8 +128,8 @@ A dash means the ORM declares no foreign key. Multiple columns in a primary-key 
 | `webhook_triggers` | `WebhookTrigger` | `id` | `workspace_id` → `workspaces.id` | Workspace webhook configuration and protected signing secret. |
 | `webhook_deliveries` | `WebhookDelivery` | `id` | `trigger_id` → `webhook_triggers.id` | Accepted delivery identifiers for deduplication. |
 | `tool_calls` | `ToolCall` | `id` | `workspace_id` → `workspaces.id` | Execution/audit records for connected tool calls. |
-| `tool_grants` | `ToolGrant` | `id` | `workspace_id` → `workspaces.id` | Delegated permission to use tools under defined constraints. |
-| `tool_policies` | `ToolPolicy` | `id` | `workspace_id` → `workspaces.id` | Workspace rules for connected-tool access and staging. |
+| `tool_grants` | `ToolGrant` | `id` | `workspace_id` → `workspaces.id` | Per-credential grants for a specific tool on a specific provider connection. |
+| `tool_policies` | `ToolPolicy` | `id` | `workspace_id` → `workspaces.id` | Workspace rules for connected-tool access and staging, including recipient-domain and caller constraints. |
 | `staged_actions` | `StagedAction` | `id` | — | Pending and resolved external actions subject to review. |
 | `mcp_servers` | `McpServer` | `id` | `workspace_id` → `workspaces.id` | Workspace registrations for remote MCP servers. |
 | `mcp_server_tools` | `McpServerTool` | `id` | `server_id` → `mcp_servers.id`, `workspace_id` → `workspaces.id` | Discovered tools and workspace reviews for each remote server. |
@@ -155,7 +155,8 @@ A dash means the ORM declares no foreign key. Multiple columns in a primary-key 
 
 - **SQLite** is the local default. Keyword search uses the content-storing FTS5 virtual table `knowledge_fts` and BM25 ranking where available. FTS5 objects are created by retrieval code and are not ORM tables.
 - **PostgreSQL** is the hosted database. Full-text search uses a GIN expression index with English `to_tsvector` and ranks matches with `ts_rank_cd`. The runtime can fall back to portable text matching when indexed retrieval is unavailable. Keyword and vector candidates can be fused, but workspace, source sensitivity and lifecycle filtering remain authoritative. See [retrieval implementation](../api/brain/retrieval.py).
-- When the PostgreSQL `vector` extension is available, startup also adds a `knowledge.embedding_vec` shadow column, a trigger that keeps it in sync with `knowledge.embedding`, and an HNSW index per embedding dimension in use. These are created by [vectors.py](../api/brain/vectors.py), not the ORM, so the table inventory below does not show them.
+- On both databases, retrieval code creates `search_index_state` (`version INTEGER NOT NULL`) to track the installed search-index version. It is not an ORM table.
+- When the PostgreSQL `vector` extension is available, startup also adds a `knowledge.embedding_vec` shadow column and a trigger that keeps it in sync with `knowledge.embedding`. Startup creates HNSW indexes for up to four distinct embedding dimensions per run. These are created by [vectors.py](../api/brain/vectors.py), not the ORM, so the table inventory above does not show them.
 - CI runs backend tests and a dedicated PostgreSQL parity job; do not assume SQL syntax, indexes, or migration mechanics are identical across the dialects. See [CI](../.github/workflows/ci.yml) for the test configuration.
 - The application lifespan initializes missing tables using `Base.metadata.create_all` and invokes explicit compatibility upgrades in [migrate.py](../api/brain/migrate.py). `create_all` alone does not alter existing tables. The upgrades inspect the existing schema and include dialect-specific operations; back up before upgrading and check readiness afterward.
 

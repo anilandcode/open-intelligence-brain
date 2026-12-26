@@ -22,6 +22,8 @@ The personal commands other than `vault rotate` accept `--data-dir`; otherwise t
 
 `openbrain` is not published to PyPI (the PyPI package of that name is unrelated). Install it from a repository checkout with `python -m pip install -e ./sdks/python`. The package exposes `Brain`, its compatibility alias `BrainClient`, and `BrainError`. The synchronous client uses the standard library and can be used as a context manager.
 
+Use Python 3.11 or later for the SDK and developer CLI. Although the package metadata declares Python 3.9 or later, importing the SDK on 3.9 or 3.10 fails because the client imports `typing.Self`.
+
 ```python
 import os
 from openbrain import Brain
@@ -45,10 +47,10 @@ Both names run the same parser installed by the Python SDK. On supported command
 | Area | Commands and subcommands |
 | --- | --- |
 | Connectivity and search | `status` (alias `health`), `search`, `ask`, `timeline` |
-| Intake and review | `ingest` (alias `add`), `import-chats`, `review`, `delete-source` |
+| Intake and review | `ingest` (alias `add`), `import-chats`, `review`, `delete-source`, `redact-source` |
 | Policy and maintenance | `policy {get,set}`, `reindex`, `export`, `profile`, `graph` |
 | Machine access | `agents list`, `agents create`, `agents revoke`, `agents activity` |
-| Jobs and runs | `jobs {list,create,inspect,resume,checkpoint}`; `runs {agents,agent-set,dispatch,list,inspect,cancel,deliver}` |
+| Jobs and runs | `jobs {list,create,inspect,resume,checkpoint,capture-source,capture-transcript}`; `runs {agents,agent-set,dispatch,list,inspect,cancel,deliver}`; `runs work {list,claim,heartbeat,result,release}` |
 | Plugins and accounts | `plugins {list,enable,disable}`; `plugins oauth-app {get,set,delete}`; `connect`, `connections`, `disconnect` |
 | Connected-tool governance | `tools {find,schema,run}`; `actions {list,approve,reject}`; `grants {list,add,revoke}`; `rules {list,add,remove}` |
 | Sync, push and webhooks | `sync {list,run}`; `sync push {on,off}`; `triggers list`; `webhooks {list,create,delete}` |
@@ -91,9 +93,10 @@ A dash means there is no dedicated method, command or tool for that interface. S
 | Capture and imports | `add`, `preview_chat_import`, `import_chats` | `add` | `serve` runs the console | `capture_source`, `propose_update`, `search_sources` |
 | Recall, answers and citations | `search`, `ask`, `history`, `graph`, `reindex` | `search`, `ask`, `history` | — | `search_brain`, `ask_brain`, `get_knowledge`, `related_knowledge`, `context_pack` |
 | Review governance | `proposals`, `approve`, `batch_approve`, `reject`, `batch_reject` | `proposals`, `approve`, `batchApprove`, `reject`, `batchReject` | — | `list_pending_reviews` (read-only); no approval tool |
-| Source deletion | `deletion_preview`, `delete_source` | `deletionPreview`, `deleteSource` | — | — |
-| Job state and timelines | `list_jobs`, `timeline`, `create_job`, `inspect_job`, `resume_job`, `checkpoint_job` | `listJobs`, `timeline`, `createJob`, `inspectJob`, `resumeJob`, `checkpointJob` | — | `job_create`, `job_list`, `job_inspect`, `job_resume`, `job_checkpoint`, `timeline_query` |
-| Agent runs | `list_agent_definitions`, `update_agent_definition`, `dispatch_agent_run`, `list_agent_runs`, `inspect_agent_run`, `cancel_agent_run`, `stage_agent_run_delivery` | `listAgentDefinitions`, `updateAgentDefinition`, `dispatchAgentRun`, `listAgentRuns`, `inspectAgentRun`, `cancelAgentRun`, `stageAgentRunDelivery` | — | `agent_list`, `agent_run_dispatch`, `agent_run_list`, `agent_run_inspect`, `agent_run_cancel`; delivery is REST/SDK only |
+| Source deletion and redaction | `deletion_preview`, `delete_source`, `redact_source` | `deletionPreview`, `deleteSource`, `redactSource` | — | — |
+| Job state, capture and timelines | `list_jobs`, `timeline`, `create_job`, `inspect_job`, `resume_job`, `checkpoint_job`, `capture_job_source`, `capture_job_transcript` | `listJobs`, `timeline`, `createJob`, `inspectJob`, `resumeJob`, `checkpointJob`, `captureJobSource`, `captureJobTranscript` | — | `job_create`, `job_list`, `job_inspect`, `job_resume`, `job_checkpoint`, `timeline_query` |
+| Agent runs | `list_agent_definitions`, `update_agent_definition`, `dispatch_agent_run`, `list_agent_runs`, `inspect_agent_run`, `cancel_agent_run`, `stage_agent_run_delivery` | `listAgentDefinitions`, `updateAgentDefinition`, `dispatchAgentRun`, `listAgentRuns`, `inspectAgentRun`, `cancelAgentRun`, `stageAgentRunDelivery` | — | `agent_list`, `agent_run_dispatch`, `agent_run_list`, `agent_run_inspect`, `agent_run_cancel`; no delivery tool (use REST, an SDK, or `openbrain runs deliver`) |
+| External agent work | `list_agent_work`, `claim_agent_work`, `heartbeat_agent_work`, `submit_agent_work_result`, `release_agent_work` | `listAgentWork`, `claimAgentWork`, `heartbeatAgentWork`, `submitAgentWorkResult`, `releaseAgentWork` | — | `agent_work_list`, `agent_work_claim`, `agent_work_heartbeat`, `agent_work_result`, `agent_work_release` |
 | Policy and machine keys | `get_policy`, `update_policy`, `create_token`, `list_tokens`, `revoke_token`, `agent_activity` | — | `token` prints the personal owner token | — |
 | Backup and restore | `export_backup`, `preview_restore`, `restore_backup` | — | — | — |
 | Health, owner profile and entities | `health`, `get_profile`, `rebuild_profile` | — | `profile` prints or rebuilds the personal profile | `brain_status`, `inspect_brain_integrity`, `get_profile`, `list_entities`, `entity_profile` |
