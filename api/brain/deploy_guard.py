@@ -178,7 +178,10 @@ def report_or_retire_stale_owner_grants(db: Session, settings: Settings) -> int:
             previews,
         )
         return 0
+    from .mcp_oauth import delete_oauth_rows_for_grant
+
     for row in stale:
+        delete_oauth_rows_for_grant(db, row.id)
         db.delete(row)
     logger.warning("Retired %d legacy owner grant(s): %s", len(stale), previews)
     return len(stale)

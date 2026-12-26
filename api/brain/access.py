@@ -197,6 +197,8 @@ class WorkspaceAccess:
     max_sensitivity: str | None = None
     credential_id: str | None = None
     legacy_read_access: bool = False
+    # The `workspace_grants` row that answered for a legacy plaintext token.
+    grant_id: str | None = None
 
     @property
     def workspace_id(self) -> str:
@@ -469,6 +471,7 @@ def resolve_workspace(
         role=target.role,
         scope=target.scope,
         scopes=None,
+        grant_id=target.id,
     )
 
 
