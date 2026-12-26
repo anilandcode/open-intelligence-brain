@@ -534,6 +534,8 @@ export interface AgentRun {
   assigned_client?: string | null;
   leased_by?: string | null;
   heartbeat_at?: string | null;
+  /** Set once the run reached this step and outside workers can claim it. */
+  offered_at?: string | null;
   progress?: string;
   parallelism?: number;
 }

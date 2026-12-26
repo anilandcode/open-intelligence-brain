@@ -283,7 +283,7 @@ export type AgentRun = {
     external?: { agents: string[]; client: string | null; claim_timeout_seconds: number | null };
   };
   depth?: number; executor?: "builtin" | "external"; assigned_client?: string | null; leased_by?: string | null;
-  heartbeat_at?: string | null; progress?: string; parallelism?: number;
+  heartbeat_at?: string | null; offered_at?: string | null; progress?: string; parallelism?: number;
   output: AgentRunOutput; attempts: AgentRunAttempt[]; children: AgentRun[];
 };
 export type JobDetail = { job: Job; latest_checkpoint: JobCheckpoint | null; artifacts: JobArtifact[] };

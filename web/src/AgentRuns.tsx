@@ -233,7 +233,9 @@ function RunNode({ node }: { node: AgentRun }) {
     {outside && open(node) && <p className="section-sub">
       {node.status === "running" && node.leased_by
         ? `Claimed by ${node.leased_by}${node.progress ? `: ${node.progress}` : ""}`
-        : `Offered, waiting for ${node.assigned_client ?? "any worker"} to claim it.`}
+        : node.offered_at
+          ? `Offered, waiting for ${node.assigned_client ?? "any worker"} to claim it.`
+          : `Will be offered to ${node.assigned_client ?? "any outside worker"} when the run reaches this step.`}
     </p>}
     {node.attempts.map(attempt => <div key={attempt.number} className="agent-attempt">
       <span className="job-meta"><span>Attempt {attempt.number} · {attempt.worker_id}{seconds(attempt)}</span><span className="run-state">{attempt.status}</span></span>

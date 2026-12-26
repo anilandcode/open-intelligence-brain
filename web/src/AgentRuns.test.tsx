@@ -100,7 +100,7 @@ describe("AgentRuns", () => {
     fireEvent.click(form.getByRole("button", { name: "Dispatch" }));
     const detail = within(await view.findByRole("group", { name: "Run detail" }));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ external_agents: ["summarizer"], external_client: "hermes" }));
-    expect(detail.getByText("Offered, waiting for hermes to claim it.")).toBeTruthy();
+    expect(detail.getByText("Will be offered to hermes when the run reaches this step.")).toBeTruthy();
     const queue = within(view.getByRole("group", { name: "Outside work" }));
     expect(await queue.findByText("waiting for hermes")).toBeTruthy();
   });
