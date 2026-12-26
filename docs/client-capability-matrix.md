@@ -1,7 +1,7 @@
 # Client capability matrix
 
 What each AI client can really do against Open Brain, how it was checked, and the
-exact setup that worked. Checked on 2026-12-26 against `main` (server version 2.16.0).
+exact setup that worked. Checked on 2026-12-26 against `main` plus the client-secret token fix (server version 2.16.0).
 
 Read [Agent integrations](agent-integrations.md) first for the safety contract; every
 path below is bound by it. Nothing here lets a client approve knowledge.
@@ -47,9 +47,17 @@ REST job handoff itself is verified by the probe (`POST /api/v1/jobs`, then
 | ChatGPT, Gemini app, grok.com to a `localhost` or private address | Unsupported by the vendors. Their servers make the call, so the URL must be public HTTPS. grok.com rejects private addresses outright. |
 | ChatGPT or Gemini app with a pasted Brain token header | Unsupported. Their custom-server forms offer OAuth or no authentication, not a static header. Use OAuth. |
 | Stdio from any hosted web product | Unsupported. They cannot start a local process. |
-| A client that registers with a client secret (`client_secret_post` or `client_secret_basic`) | **Fails at the token step with HTTP 401.** Open Brain stores only a hash of the secret, so it cannot verify one, and refuses. The server's metadata still advertises both methods. Every client driven here registered as a public PKCE client (`none`) and is unaffected. Whether any hosted product registers with a secret is not known. |
 | Legacy HTTP+SSE MCP transport | Not offered at `/mcp`. Antigravity and Gemini Enterprise do not support it either. `/api/v1/mcp/sse` was not tested with any client. |
 | Provider tools, `brain_shell` over stdio | Not available. Stdio exposes 22 tools; hosted exposes 28. The six hosted-only tools are `brain_shell`, `find_tools`, `get_tool_schema`, `run_tool`, `action_status`, `connect_link`. The five `job_*` tools are on both. |
+
+### Clients that register with a client secret
+
+A client may register as a public PKCE client (`none`) or with a client secret
+(`client_secret_post` or `client_secret_basic`). Both work. The probe registers one
+client with `client_secret_post` and takes it through token exchange, refresh and a job
+handoff. `client_secret_basic` is covered by `api/tests/test_mcp_hosted.py`, not by the
+probe. All five driven CLIs registered as public clients, so none of them exercised the
+secret path. Open Brain stores only a hash of the secret and compares against it.
 
 ### Production differs from `main`
 
@@ -58,7 +66,9 @@ Read-only checks of `https://brain.trulyagentic.io` on 2026-12-26
 its metadata lists `token_endpoint_auth_methods_supported` as `client_secret_post` and
 `client_secret_basic` only. `main` also lists `none`. Clients that check for `none`
 before registering as a public client may refuse production until it is redeployed
-from `main`. No client was registered on production for this check.
+from `main`. Secret-based clients were refused at the token step before the fix that
+this matrix was checked with, so they are also expected to fail on production until
+then; that was not tested. No client was registered on production for this check.
 
 ## Re-running the checks
 
@@ -68,8 +78,7 @@ cd api
 BRAIN_TOKEN=<token> ../.venv/bin/python -m brain.client_matrix --base-url http://127.0.0.1:8000
 ```
 
-The probe exits non-zero if a supported shape fails, or if the secret-based client
-starts passing. The same shapes run in CI in `api/tests/test_client_matrix.py`.
+The probe exits non-zero if any shape fails. The same shapes run in CI in `api/tests/test_client_matrix.py`.
 Last local output: [`eval/client-matrix/probe.md`](eval/client-matrix/probe.md).
 
 ## Setup per client

@@ -51,12 +51,11 @@ def test_hosted_only_clients_cannot_send_a_static_header():
     assert hosted["grok.com"] == ("oauth",)
 
 
-def test_secret_based_dynamic_client_fails_closed(client, headers):
+def test_secret_based_dynamic_client_reaches_job_handoff(client, headers):
     (result,) = probe_profile(client, BASE, CONFIDENTIAL_CLIENT, headers["X-Brain-Token"])
-    assert not result.ok
-    assert "token -> HTTP 401" in (result.error or "")
-    # Registration and consent succeed; only the unverifiable secret is refused.
-    assert any(step.startswith("authorize + consent ok") for step in result.steps)
+    assert result.ok, result.error
+    assert "PKCE token exchange + refresh ok" in result.steps
+    assert result.steps[-1] == "job_create + job_resume ok"
 
 
 def test_oauth_probe_rejects_a_wrong_brain_token(client):
@@ -71,9 +70,8 @@ def test_rest_path_hands_off_a_job(client, headers):
 
 def test_run_and_render_report_expected_outcomes(client, headers):
     results = run(client, BASE, headers["X-Brain-Token"])
-    assert all(result.as_expected for result in results)
+    assert all(result.ok for result in results), [r.error for r in results if not r.ok]
     table = render(results)
-    assert "unsupported, fails closed" in table
     assert "FAIL |" not in table
     assert headers["X-Brain-Token"] not in table
 

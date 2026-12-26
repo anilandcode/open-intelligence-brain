@@ -106,13 +106,6 @@ class ProbeResult:
     ok: bool
     steps: list[str] = field(default_factory=list)
     error: str | None = None
-    # False marks a path Open Brain is known not to support; the probe then
-    # passes only while that path keeps failing closed.
-    expected_ok: bool = True
-
-    @property
-    def as_expected(self) -> bool:
-        return self.ok == self.expected_ok
 
 
 class ProbeError(RuntimeError):
@@ -354,11 +347,7 @@ def run(http: httpx.Client, base_url: str, brain_token: str) -> list[ProbeResult
     results: list[ProbeResult] = []
     for profile in PROFILES:
         results.extend(probe_profile(http, base_url, profile, brain_token))
-    # Open Brain keeps only a hash of a registered client secret, so the token
-    # endpoint cannot verify one: secret-based dynamic clients fail closed.
-    for unsupported in probe_profile(http, base_url, CONFIDENTIAL_CLIENT, brain_token):
-        unsupported.expected_ok = False
-        results.append(unsupported)
+    results.extend(probe_profile(http, base_url, CONFIDENTIAL_CLIENT, brain_token))
     results.append(probe_rest(http, base_url, brain_token))
     return results
 
@@ -367,10 +356,7 @@ def render(results: list[ProbeResult]) -> str:
     lines = ["| Client shape | Auth | Result | Steps |", "| --- | --- | --- | --- |"]
     for item in results:
         detail = "; ".join(item.steps) if item.ok else f"stopped at: {item.error}"
-        if item.expected_ok:
-            verdict = "pass" if item.ok else "FAIL"
-        else:
-            verdict = "UNEXPECTED PASS" if item.ok else "unsupported, fails closed"
+        verdict = "pass" if item.ok else "FAIL"
         lines.append(f"| {item.client} | {item.auth} | {verdict} | {detail} |")
     return "\n".join(lines)
 
@@ -386,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     with httpx.Client(timeout=30) as http:
         results = run(http, args.base_url, args.token)
     print(json.dumps([asdict(r) for r in results], indent=2) if args.json else render(results))
-    return 0 if all(r.as_expected for r in results) else 1
+    return 0 if all(r.ok for r in results) else 1
 
 
 if __name__ == "__main__":
