@@ -13,6 +13,7 @@ from typing import Protocol
 
 from fastapi import HTTPException
 from sqlalchemy import DateTime, and_, case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .access import (
@@ -1105,8 +1106,12 @@ def approve_proposal(
     # Resolved before the row is written: raising afterwards would leave an
     # approved proposal with no canonical item, which is worse than refusing.
     version = db.get(SourceVersion, evidence.source_version_id)
-    if version is None:
+    if version is None or version.source_id != proposal.source_id:
         raise ValueError("Proposal evidence points at a source version that is gone")
+    if evidence.source_span_id is not None:
+        span = db.get(SourceSpan, evidence.source_span_id)
+        if span is None or span.source_version_id != version.id:
+            raise ValueError("Proposal evidence points at a source span that is gone")
     if (
         update_target is not None
         and proposal.relation in ("update", "contradiction")
@@ -2688,6 +2693,84 @@ def _has_non_token_audit_event(db: Session, workspace_id: str) -> bool:
     )
 
 
+def _restore_reference_blockers(db: Session, backup: dict) -> list[str]:
+    """Restore keeps every id, so each row must name parents inside the backup.
+
+    A child row that names a parent outside the backup would attach to
+    whatever record already has that id, possibly in another workspace, and an
+    id that already exists on this deployment must never be written again.
+    """
+
+    def collection(name: str) -> list:
+        value = backup.get(name)
+        return value if isinstance(value, list) else []
+
+    blockers = []
+    malformed = sorted(
+        name
+        for name in _TRANSFER_COLLECTIONS
+        if name in backup
+        and (
+            not isinstance(backup[name], list)
+            or any(not isinstance(row, dict) for row in backup[name])
+        )
+    )
+    if malformed:
+        blockers.append(f"Invalid collections: {', '.join(malformed)}")
+    keyed = [
+        name
+        for name in _TRANSFER_COLLECTIONS
+        if name not in ("proposal_evidence", "knowledge_entities")
+    ]
+    ids: dict[str, set[str]] = {}
+    bad_ids = Counter()
+    for name in keyed:
+        seen: set[str] = set()
+        for row in collection(name):
+            row_id = row.get("id") if isinstance(row, dict) else None
+            if not isinstance(row_id, str) or not row_id or row_id in seen:
+                bad_ids[name] += 1
+                continue
+            seen.add(row_id)
+        ids[name] = seen
+    if bad_ids:
+        blockers.append(
+            "Backup rows with a missing or duplicate id: "
+            + ", ".join(f"{key}={count}" for key, count in sorted(bad_ids.items()))
+        )
+    dangling = Counter()
+    for name, field, target, needed in _TRANSFER_REFERENCES:
+        for row in collection(name):
+            if not isinstance(row, dict):
+                continue
+            value = row.get(field)
+            if (value is None and needed) or (value is not None and value not in ids[target]):
+                dangling[f"{name}.{field}"] += 1
+    if dangling:
+        blockers.append(
+            "Backup references rows it does not contain: "
+            + ", ".join(f"{key}={count}" for key, count in sorted(dangling.items()))
+        )
+    existing = Counter()
+    for name in keyed:
+        model = _TRANSFER_MODELS[name]
+        values = sorted(ids[name])
+        for start in range(0, len(values), 500):
+            existing[name] += (
+                db.scalar(
+                    select(func.count(model.id)).where(model.id.in_(values[start : start + 500]))
+                )
+                or 0
+            )
+    taken = {name: count for name, count in existing.items() if count}
+    if taken:
+        blockers.append(
+            "Backup ids already exist on this deployment: "
+            + ", ".join(f"{name}={count}" for name, count in sorted(taken.items()))
+        )
+    return blockers
+
+
 def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
     required = {
         "sources",
@@ -2824,6 +2907,7 @@ def restore_preview(db: Session, backup: dict, workspace_id: str) -> dict:
             "Backup rows belong to another workspace: "
             + ", ".join(f"{name}={count}" for name, count in sorted(leaked.items()))
         )
+    blockers.extend(_restore_reference_blockers(db, backup))
     empty_workspace = all(
         (db.scalar(select(func.count(model.id)).where(model.workspace_id == workspace_id)) or 0)
         == 0
@@ -2853,6 +2937,17 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
     preview = restore_preview(db, backup, workspace_id)
     if not preview["valid"]:
         raise ValueError("; ".join(preview["blockers"]))
+    try:
+        _write_restore(db, backup, workspace_id)
+    except IntegrityError as exc:
+        # Row-level security can hide another workspace's ids from the preview;
+        # the primary key still refuses them here.
+        db.rollback()
+        raise ValueError("Backup ids already exist on this deployment") from exc
+    return preview
+
+
+def _write_restore(db: Session, backup: dict, workspace_id: str) -> None:
     for row in backup["sources"]:
         db.add(
             Source(
@@ -2988,7 +3083,6 @@ def restore_workspace(db: Session, backup: dict, workspace_id: str) -> dict:
             )
         )
     db.commit()
-    return preview
 
 
 # Transfer: an admin-confirmed import of another workspace's backup into a new,
