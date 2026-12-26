@@ -13,7 +13,18 @@ from brain.database import SessionLocal
 from brain.mcp_hosted import build_hosted_mcp
 from brain.mcp_oauth import BrainTokenVerifier
 from brain.mcp_server import mcp
-from brain.models import Job, JobArtifact, JobCheckpoint, Knowledge, Proposal, Source
+from brain.models import (
+    Job,
+    JobArtifact,
+    JobCheckpoint,
+    Knowledge,
+    KnowledgeRevision,
+    Proposal,
+    Source,
+    SourceVersion,
+)
+from brain.services import propose_knowledge_update
+from brain.usage import UsageEvent
 
 JOBS = "/api/v1/jobs"
 GOAL = "Prepare the Quartz rollout checklist"
@@ -62,12 +73,12 @@ def _mint(client, headers, **overrides):
     return key, {"X-Brain-Token": key["principal"]}
 
 
-def _approved(client, headers, sensitivity, content):
+def _approved(client, headers, sensitivity, content, title="Quartz rollout"):
     response = client.post(
         "/api/v1/sources",
         headers=headers,
         json={
-            "title": "Quartz rollout",
+            "title": title,
             "kind": "decision",
             "sensitivity": sensitivity,
             "content": content,
@@ -325,6 +336,86 @@ def test_resume_limits_and_operation_scope(client, headers):
         ).status_code
         == 422
     )
+
+
+def test_resume_hydrates_distinct_sources_with_current_citations_and_tracks_usage(client, headers):
+    first = _approved(
+        client,
+        headers,
+        "internal",
+        "The Quartz rollout uses the amber deployment ring.",
+        title="Deployment rings",
+    )
+    second = _approved(
+        client,
+        headers,
+        "public",
+        "The Quartz project stores rollback instructions in the operator handbook.",
+        title="Operator handbook",
+    )
+    correction = "The Quartz rollout uses the violet deployment ring."
+    with SessionLocal() as db:
+        proposal_id = propose_knowledge_update(
+            db, db.get(Knowledge, first), correction, "Correct the ring", correction
+        ).id
+    approved = client.post(f"/api/v1/proposals/{proposal_id}/approve", headers=headers, json={})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["id"] == first
+
+    job = _create(client, headers, goal="Quartz")
+    key, _ = _mint(client, headers, max_sensitivity="internal")
+    pack = _mcp_result(_rpc(client, key["principal"], "job_resume", job_id=job["id"]))
+    hits = {hit["knowledge_id"]: hit for hit in pack["canonical_knowledge"]}
+    assert set(hits) == {first, second}
+    assert len({hit["source_id"] for hit in hits.values()}) == 2
+    assert hits[first]["source_title"] == f"Suggested correction: {correction}"
+    assert hits[second]["source_title"] == "Operator handbook"
+    assert hits[first]["revision_count"] == 2
+    assert hits[first]["source_excerpt"] == correction
+    with SessionLocal() as db:
+        for knowledge_id, hit in hits.items():
+            revision = db.get(KnowledgeRevision, hit["revision_id"])
+            version = db.get(SourceVersion, hit["source_version_id"])
+            assert revision.knowledge_id == knowledge_id
+            assert revision.revision == hit["revision_count"]
+            assert revision.source_span_id == hit["source_span_id"]
+            assert version.source_id == hit["source_id"]
+            assert version.content[hit["span_start"] : hit["span_end"]] == hit["source_excerpt"]
+        usage = db.scalars(select(UsageEvent)).all()
+        assert sorted(event.knowledge_id for event in usage) == sorted(hits)
+        assert {(event.context, event.query) for event in usage} == {("context_pack", "Quartz")}
+        assert {event.workspace_id for event in usage} == {db.get(Knowledge, first).workspace_id}
+        assert all(event.actor for event in usage)
+
+
+def test_resume_abstains_when_only_private_or_other_workspace_evidence_matches(client, headers):
+    keyword = "Molybdenumlattice"
+    private = _approved(
+        client, headers, "private", f"{keyword} budgets require controller signoff."
+    )
+    response = client.post(
+        "/api/v1/workspaces", headers=headers, json={"name": "Other", "slug": "other"}
+    )
+    assert response.status_code == 201, response.text
+    foreign = _approved(
+        client,
+        {**headers, "X-Brain-Workspace": "other"},
+        "public",
+        f"{keyword} alerts are configured by the communications team.",
+    )
+    _, limited = _mint(
+        client, {**headers, "X-Brain-Workspace": "default"}, max_sensitivity="internal"
+    )
+    job = _create(client, {**headers, "X-Brain-Workspace": "default"}, goal=keyword)
+    response = client.get(f"{JOBS}/{job['id']}/resume", headers=limited)
+    assert response.status_code == 200, response.text
+    pack = response.json()
+    assert pack["canonical_knowledge"] == []
+    assert pack["owner_profile"] is None
+    assert "Nothing approved matches this task. Do not invent positions." in pack["brief"]
+    assert private not in response.text and foreign not in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(UsageEvent)) == 0
 
 
 def test_hosted_jobs_tools_list_inspect_checkpoint_and_conflict(client, headers):

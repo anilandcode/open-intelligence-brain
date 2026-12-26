@@ -1,0 +1,83 @@
+"""REST transport for the agent registry and orchestrated runs."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from .access import WorkspaceAccess, resolve_request_access
+from .database import get_db
+from .orchestrator import (
+    AgentRead,
+    AgentUpdate,
+    DeliveryCreate,
+    RunCreate,
+    RunDetail,
+    cancel_run,
+    dispatch_run,
+    inspect_run,
+    list_agents,
+    list_runs,
+    stage_delivery,
+    update_agent,
+)
+
+router = APIRouter(prefix="/api/v1", tags=["Agents"])
+Database = Annotated[Session, Depends(get_db)]
+
+
+def _resolve_access(
+    db: Database,
+    x_brain_token: str = Header(default=""),
+    x_brain_session: str = Header(default=""),
+    x_brain_workspace: str | None = Header(default=None),
+) -> WorkspaceAccess:
+    try:
+        return resolve_request_access(db, x_brain_token, x_brain_session, x_brain_workspace)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            raise HTTPException(status_code=404, detail="Agent run not found") from exc
+        raise
+
+
+Caller = Annotated[WorkspaceAccess, Depends(_resolve_access)]
+
+
+@router.get("/agents")
+def agents(db: Database, access: Caller) -> list[AgentRead]:
+    return list_agents(db, access)
+
+
+@router.patch("/agents/{key}")
+def change_agent(key: str, payload: AgentUpdate, db: Database, access: Caller) -> AgentRead:
+    return update_agent(db, access, key, payload)
+
+
+@router.post("/agent-runs", status_code=201)
+def dispatch(payload: RunCreate, db: Database, access: Caller) -> RunDetail:
+    return dispatch_run(db, access, payload)
+
+
+@router.get("/agent-runs")
+def listing(
+    db: Database,
+    access: Caller,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    job_id: str | None = None,
+) -> list[RunDetail]:
+    return list_runs(db, access, limit, job_id)
+
+
+@router.get("/agent-runs/{run_id}")
+def inspect(run_id: str, db: Database, access: Caller) -> RunDetail:
+    return inspect_run(db, access, run_id)
+
+
+@router.post("/agent-runs/{run_id}/cancel")
+def cancel(run_id: str, db: Database, access: Caller) -> RunDetail:
+    return cancel_run(db, access, run_id)
+
+
+@router.post("/agent-runs/{run_id}/deliveries", status_code=201)
+def deliver(run_id: str, payload: DeliveryCreate, db: Database, access: Caller) -> dict[str, Any]:
+    return stage_delivery(db, access, run_id, payload)

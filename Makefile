@@ -18,6 +18,7 @@ dev-web:
 test:
 	.venv/bin/pytest api/tests
 	.venv/bin/python benchmarks/run_provenance_benchmark.py
+	.venv/bin/python benchmarks/run_orchestrator_benchmark.py
 	npm --prefix web run test
 	npm --prefix sdks/typescript test
 

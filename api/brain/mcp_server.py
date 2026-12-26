@@ -20,6 +20,7 @@ from .access import (
     resolve_workspace,
     set_workspace_context,
 )
+from .agents_mcp import register_agent_tools
 from .claims import term_overlap
 from .config import Settings, get_settings
 from .database import SessionLocal
@@ -485,14 +486,25 @@ def search_brain_scoped(
 
 
 def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
+    if not matches:
+        return []
     ids = [match.id for match in matches]
+    titles = dict(
+        db.execute(
+            scope.apply(
+                select(Source.id, Source.title).where(
+                    Source.id.in_({match.source_id for match in matches})
+                ),
+                Source,
+            )
+        ).all()
+    )
     linked = entities_for_items(db, scope, ids)
     revisions = knowledge_revision_counts(db, ids)
     stale = stale_knowledge_ids(db, matches)
     evidence = search_provenance(db, scope, matches)
     items = []
     for match in matches:
-        source = db.get(Source, match.source_id)
         items.append(
             BrainHit(
                 knowledge_id=match.id,
@@ -500,7 +512,7 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
                 statement=match.statement,
                 rationale=match.rationale,
                 source_id=match.source_id,
-                source_title=source.title if source else "",
+                source_title=titles.get(match.source_id, ""),
                 source_excerpt=match.source_excerpt,
                 revision_count=revisions.get(match.id, 0),
                 stale=match.id in stale,
@@ -1413,6 +1425,7 @@ def _local_job_access(db: Session) -> WorkspaceAccess:
 
 
 register_job_tools(mcp, _local_job_access)
+register_agent_tools(mcp, _local_job_access)
 
 
 def main() -> None:

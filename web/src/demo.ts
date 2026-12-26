@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import { Conflict, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
+import { Conflict, type AgentDefinition, type AgentRun, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -153,6 +153,63 @@ export function createDemoClient(): BrainClient {
     if (!detail) throw new Error("Sample job unavailable.");
     return detail;
   }
+  const sampleAgents: AgentDefinition[] = ([
+    ["researcher", "Researcher", "Finds approved evidence for each part of a question and abstains when nothing answers it.", ["knowledge_read"], [], 4],
+    ["summarizer", "Summarizer", "Writes a cited handoff draft from the evidence.", ["knowledge_read", "job_draft"], ["researcher"], 2],
+    ["verifier", "Verifier", "Re-checks every claim in a draft against the evidence as it stands now.", ["knowledge_read"], ["summarizer"], 2],
+  ] as const).map(([key, name, description, tools, requires, step_budget]) => ({
+    key, name, description, version: 1, builtin: true, enabled: true, capabilities: [], tool_classes: [...tools],
+    forbidden_tool_classes: ["approval", "canonical_write", "external_write"], max_sensitivity: "private",
+    step_budget, requires: [...requires],
+  }));
+  function sampleAgentRun(base: Pick<AgentRun, "id" | "question"> & Partial<AgentRun>): AgentRun {
+    return {
+      job_id: "sample-job-1", parent_run_id: null, ordinal: 0, agent_key: "orchestrator", agent_version: 1,
+      status: "completed", stop_reason: "done", max_sensitivity: "internal", requested_by: "Demo workspace", client: "codex",
+      step_budget: 24, steps_used: 0, time_budget_seconds: 120, spend_budget: 20000, spend_used: 0, fanout_budget: 3,
+      max_attempts: 3, attempt_count: 1, created_at: date(), started_at: date(), finished_at: date(),
+      routing: {}, output: {}, attempts: [], children: [], ...base,
+    };
+  }
+  function sampleChild(parent: string, ordinal: number, agent_key: string, summary: string, extra: Partial<AgentRun> = {}): AgentRun {
+    return sampleAgentRun({
+      id: `${parent}-${agent_key}`, question: "", parent_run_id: parent, ordinal, agent_key, steps_used: 1, step_budget: 4,
+      attempts: [{ number: 1, worker_id: "worker-1", status: "completed", detail: "done", steps: [{ tool: agent_key === "researcher" ? "search_knowledge" : agent_key === "summarizer" ? "draft" : "verify", summary, cost: 120 }], started_at: date(), finished_at: date() }],
+      ...extra,
+    });
+  }
+  const sampleEvidence = {
+    knowledge_id: "sample-knowledge-1", statement: "Customer onboarding starts with a kickoff call in the first week.",
+    source_id: "sample-source-1", source_title: "Onboarding playbook", excerpt: "Every new customer gets a kickoff call in week one.",
+  };
+  const agentRuns: AgentRun[] = [
+    sampleAgentRun({
+      id: "sample-run-1", question: "Draft a handoff for the first week of customer onboarding; who sends the first recap?",
+      steps_used: 4, spend_used: 410,
+      routing: { requested: "auto", plan: ["researcher", "summarizer", "verifier"], rule: "default_pipeline", reason: "Research, draft and verify is the default for an open request.", fallbacks: [] },
+      output: {
+        verdict: "pass", abstained: false,
+        claims: [{ text: sampleEvidence.statement, knowledge_ids: [sampleEvidence.knowledge_id], status: "verified" }],
+        verified_draft: `- ${sampleEvidence.statement} [${sampleEvidence.knowledge_id}]`,
+        evidence: [sampleEvidence], open_questions: ["who sends the first recap"],
+      },
+      children: [
+        sampleChild("sample-run-1", 0, "researcher", "1 grounded item(s) for: first week of customer onboarding", { steps_used: 2, attempt_count: 2, attempts: [
+          { number: 1, worker_id: "worker-1", status: "abandoned", detail: "Worker stopped; lease expired.", steps: [], started_at: date(), finished_at: date() },
+          { number: 2, worker_id: "worker-2", status: "completed", detail: "done", steps: [{ tool: "search_knowledge", summary: "1 grounded item(s) for: first week of customer onboarding", cost: 150 }, { tool: "search_knowledge", summary: "No approved evidence for: who sends the first recap", cost: 60 }], started_at: date(), finished_at: date() },
+        ] }),
+        sampleChild("sample-run-1", 1, "summarizer", "Drafted 1 cited claim(s) (deterministic)."),
+        sampleChild("sample-run-1", 2, "verifier", "1 of 1 claim(s) verified."),
+      ],
+    }),
+    sampleAgentRun({
+      id: "sample-run-2", question: "Find evidence for the renewal discount policy.", client: "claude-code", status: "completed",
+      steps_used: 1, spend_used: 40,
+      routing: { requested: "auto", plan: ["researcher"], rule: "lookup", reason: "The request asks for evidence only.", fallbacks: [] },
+      output: { verdict: "none", abstained: true, claims: [], evidence: [], open_questions: ["Find evidence for the renewal discount policy."] },
+      children: [sampleChild("sample-run-2", 0, "researcher", "No approved evidence for: renewal discount policy")],
+    }),
+  ];
   const runs: RunDetail[] = [];
   function sampleRun(key: string) {
     const run = runs.find(row => row.turn.id === key);
@@ -161,6 +218,44 @@ export function createDemoClient(): BrainClient {
   }
 
   const client: BrainClient = {
+    listAgentDefinitions: async () => copy(sampleAgents),
+    updateAgentDefinition: async (key, change) => {
+      const agent = sampleAgents.find(row => row.key === key);
+      if (!agent) throw new Error("Agent unavailable.");
+      Object.assign(agent, change);
+      return copy(agent);
+    },
+    listAgentRuns: async (limit = 30) => copy(agentRuns.slice(0, limit)),
+    inspectAgentRun: async key => {
+      const run = agentRuns.find(row => row.id === key);
+      if (!run) throw new Error("Sample agent run unavailable.");
+      return copy(run);
+    },
+    dispatchAgentRun: async ({ job_id, question, agent = "auto", client: label = "web" }) => {
+      const goal = question?.trim() || sampleJob(job_id).job.goal;
+      const requested = agent === "auto" || agent === "pipeline" ? ["researcher", "summarizer", "verifier"] : [...sampleAgents.find(row => row.key === agent)!.requires.flatMap(key => [...sampleAgents.find(row => row.key === key)!.requires, key]), agent];
+      const plan = [...new Set(requested)].filter(key => sampleAgents.find(row => row.key === key)?.enabled);
+      const fallbacks = [...new Set(requested)].filter(key => !plan.includes(key)).map(key => `${key} is disabled in this workspace; its step was skipped.`);
+      const run = sampleAgentRun({
+        id: id("sample-run"), job_id, question: goal, client: label, status: "pending", stop_reason: "", steps_used: 0,
+        started_at: null, finished_at: null, attempt_count: 0,
+        routing: { requested: agent, plan, rule: agent === "auto" ? "default_pipeline" : "explicit_agent", reason: agent === "auto" ? "Research, draft and verify is the default for an open request." : `The caller asked for ${agent}.`, fallbacks },
+      });
+      run.children = plan.map((key, ordinal) => sampleAgentRun({
+        id: `${run.id}-${key}`, question: goal, parent_run_id: run.id, ordinal, agent_key: key, status: "pending", stop_reason: "",
+        started_at: null, finished_at: null, attempt_count: 0, step_budget: 4,
+      }));
+      agentRuns.unshift(run);
+      return copy(run);
+    },
+    cancelAgentRun: async key => {
+      const run = agentRuns.find(row => row.id === key);
+      if (!run) throw new Error("Sample agent run unavailable.");
+      for (const row of [run, ...run.children]) {
+        if (row.status === "pending" || row.status === "running") Object.assign(row, { status: "canceled", stop_reason: "Canceled by Demo workspace", finished_at: date() });
+      }
+      return copy(run);
+    },
     listJobs: async (limit = 30) => copy(sampleJobs.slice(0, limit).map(detail => detail.job)),
     timeline: async ({ job_id, event_type, since, until, clock = "occurred_at", limit = 50 } = {}) => {
       const available = job_id === undefined ? sampleJobs : [sampleJob(job_id)];

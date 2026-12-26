@@ -309,6 +309,14 @@ class Worker:
             db.rollback()
             logger.error("Sync sweep failed: %s", exc, exc_info=True)
         try:
+            from .orchestrator import run_pending
+
+            for run_id, outcome in run_pending(db, self.worker_id):
+                logger.info("Agent run %s: %s", run_id, outcome)
+        except Exception as exc:
+            db.rollback()
+            logger.error("Agent run sweep failed: %s", exc, exc_info=True)
+        try:
             from .dreaming import run_due
 
             dreamed = run_due(db, self.worker_id)

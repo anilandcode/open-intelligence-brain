@@ -134,8 +134,20 @@
 .job-form textarea, .job-brief { resize: vertical; }
 .job-form > button { justify-self: start; }
 .job-conflict { background: var(--danger-soft); color: var(--danger); }
+.orchestrator :is(ol, ul) { margin: 0; }
+.agent-run-status[data-status="completed"] { background: var(--green-soft); color: var(--green); }
+.agent-run-status:is([data-status="running"], [data-status="pending"]) { background: var(--amber-soft); color: var(--amber); }
+.agent-run-status:is([data-status="failed"], [data-status="canceled"]) { background: var(--danger-soft); color: var(--danger); }
+.agent-tree { display: grid; gap: 10px; padding: 0; list-style: none; }
+.agent-tree > li { display: grid; gap: 6px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.agent-attempt { display: grid; gap: 4px; padding-inline-start: 10px; font-size: 13px; }
+.agent-fallbacks { color: var(--amber); }
+.agent-registry { margin-top: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.agent-registry > :is(h3, p) { grid-column: 1 / -1; }
+.agent-card { display: grid; gap: 8px; min-width: 0; }
+.agent-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 @media (max-width: 700px) {
-  .job-layout { grid-template-columns: minmax(0, 1fr); }
+  .job-layout, .agent-registry { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .policy-form { grid-template-columns: minmax(0, 1fr); }

@@ -2015,19 +2015,28 @@ def _search_known_knowledge(
 def search_provenance(db: Session, scope: ReadScope, items: list[Knowledge]) -> dict[str, dict]:
     """Resolve exact source versions and spans for the wording actually returned."""
     versions = {item.id: item.version for item in items}
-    if not versions:
-        return {}
     result = {}
-    rows = db.execute(
-        select(KnowledgeRevision, SourceSpan)
-        .outerjoin(SourceSpan, SourceSpan.id == KnowledgeRevision.source_span_id)
-        .where(
-            KnowledgeRevision.knowledge_id.in_(versions),
-            KnowledgeRevision.source_id.in_(scope.source_ids()),
+    for ids in _chunks(versions, size=400):
+        # SQLite can probe the composite revision index for each OR arm, unlike tuple IN.
+        exact_revisions = or_(
+            *(
+                and_(
+                    KnowledgeRevision.knowledge_id == knowledge_id,
+                    KnowledgeRevision.revision == versions[knowledge_id],
+                )
+                for knowledge_id in ids
+            )
         )
-    )
-    for revision, span in rows:
-        if revision.revision == versions[revision.knowledge_id]:
+        rows = db.execute(
+            scope.apply(
+                select(KnowledgeRevision, SourceSpan)
+                .join(Source, Source.id == KnowledgeRevision.source_id)
+                .outerjoin(SourceSpan, SourceSpan.id == KnowledgeRevision.source_span_id)
+                .where(exact_revisions),
+                Source,
+            )
+        )
+        for revision, span in rows:
             result[revision.knowledge_id] = {
                 "revision_id": revision.id,
                 "source_version_id": revision.source_version_id,

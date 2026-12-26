@@ -24,13 +24,23 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from brain.access import ReadScope, ensure_default_workspace, grant_workspace
+from brain import mcp_server
+from brain.access import ReadScope, WorkspaceAccess, ensure_default_workspace, grant_workspace
 from brain.database import Base
-from brain.models import Knowledge, Proposal, Source, new_id
+from brain.jobs import (
+    ArtifactCreate,
+    CheckpointCreate,
+    JobCreate,
+    ResumeOptions,
+    checkpoint_job,
+    create_job,
+    resume_job,
+)
+from brain.models import EpisodicEvent, Knowledge, Proposal, Source, SourceVersion, new_id
 from brain.retrieval import (
     PG_TSV_INDEX,
     _build_or_tsquery,
@@ -41,7 +51,9 @@ from brain.retrieval import (
     search_fts,
     sync_fts_insert,
 )
-from brain.services import search_knowledge
+from brain.schemas import SourceCreate
+from brain.services import approve_proposal, create_source_with_proposals, search_knowledge
+from brain.usage import UsageEvent
 
 PG_URL = os.environ.get("BRAIN_TEST_POSTGRES_URL", "")
 # CI sets this so a missing/broken Postgres service fails loudly instead of
@@ -204,6 +216,79 @@ def pg_db():
     with admin.connect() as conn:
         conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     admin.dispose()
+
+
+@pytest.mark.parametrize("backend", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_job_resume_context_pack_parity(backend, request, monkeypatch):
+    db = request.getfixturevalue(backend)
+    monkeypatch.setattr(
+        mcp_server, "SessionLocal", sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    )
+    workspace = ensure_default_workspace(db)
+    owner = WorkspaceAccess(workspace, "t", "owner")
+    limited = WorkspaceAccess(
+        workspace,
+        "limited",
+        "admin",
+        scopes=frozenset({"brain:read", "memory:read"}),
+        max_sensitivity="internal",
+    )
+    assert ensure_fts(db)
+    expected = {}
+    for title, sensitivity, statement in (
+        ("Deployment rings", "internal", "The Quartz rollout uses the violet deployment ring."),
+        ("Operator handbook", "public", "The Quartz handbook documents emergency rollback steps."),
+        ("Private plan", "private", "The Quartz wolfram contract requires controller approval."),
+    ):
+        source = create_source_with_proposals(
+            db,
+            SourceCreate(title=title, sensitivity=sensitivity, content=statement),
+            workspace.id,
+            actor=owner,
+            allow_auto_approval=False,
+            index_externally=False,
+        )
+        proposal = db.scalars(select(Proposal).where(Proposal.source_id == source.id)).one()
+        item = approve_proposal(db, proposal, None, None, owner)
+        if sensitivity != "private":
+            expected[item.id] = (title, statement)
+    job = create_job(db, owner, JobCreate(title="Deployment checklist", goal="Quartz"))
+    checkpoint_job(
+        db,
+        owner,
+        job.id,
+        CheckpointCreate(
+            expected_version=1,
+            summary="Deployment ready",
+            artifacts=[ArtifactCreate(kind="note", title="Readiness notes")],
+        ),
+    )
+    empty_job = create_job(db, owner, JobCreate(title="Contract review", goal="wolfram"))
+    pack = resume_job(db, limited, job.id, ResumeOptions())
+    assert pack.latest_checkpoint.summary == "Deployment ready"
+    assert [artifact.title for artifact in pack.artifacts] == ["Readiness notes"]
+    assert {
+        hit["knowledge_id"]: (hit["source_title"], hit["source_excerpt"])
+        for hit in pack.canonical_knowledge
+    } == expected
+    for hit in pack.canonical_knowledge:
+        version = db.get(SourceVersion, hit["source_version_id"])
+        assert hit["revision_id"] and hit["source_span_id"]
+        assert version.source_id == hit["source_id"]
+        assert version.content[hit["span_start"] : hit["span_end"]] == hit["source_excerpt"]
+    profile = pack.owner_profile
+    assert profile and {entry.knowledge_id for entry in profile.static + profile.dynamic} == set(
+        expected
+    )
+    abstained = resume_job(db, limited, empty_job.id, ResumeOptions())
+    assert not abstained.canonical_knowledge
+    assert "Nothing approved matches this task. Do not invent positions." in abstained.brief
+    usage = db.scalars(select(UsageEvent)).all()
+    assert sorted(event.knowledge_id for event in usage) == sorted(expected)
+    assert {(event.context, event.query) for event in usage} == {("context_pack", "Quartz")}
+    assert set(
+        db.scalars(select(EpisodicEvent.job_id).where(EpisodicEvent.event_type == "handoff"))
+    ) == {job.id, empty_job.id}
 
 
 class TestDialectDetection:

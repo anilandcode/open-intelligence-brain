@@ -22,6 +22,7 @@ jobs:
       - run: ruff format --check api sdks/python benchmarks
       - run: pytest api/tests
       - run: python benchmarks/run_provenance_benchmark.py
+      - run: python benchmarks/run_orchestrator_benchmark.py
 
   # Separate job, deliberately: SQLite and PostgreSQL exercise different index
   # backends (FTS5 vs a tsvector GIN index) and different SQL strictness

@@ -38,6 +38,7 @@ from .access import (
     resolve_request_access,
     token_preview,
 )
+from .agents_api import router as agents_router
 from .auth_api import router as auth_router
 from .chat_imports import (
     MAX_UPLOAD_BYTES,
@@ -122,6 +123,7 @@ from .migrate import (
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
     backfill_mcp_oauth_grant_links,
+    ensure_agent_tables,
     ensure_dream_runs_table,
     ensure_job_tables,
     ensure_plugin_oauth_apps_table,
@@ -318,6 +320,7 @@ async def lifespan(app: FastAPI):
 
     Base.metadata.create_all(engine)
     ensure_job_tables()
+    ensure_agent_tables()
     ensure_timeline_schema()
     oauth_app_tables = ensure_plugin_oauth_apps_table()
     if oauth_app_tables:
@@ -563,6 +566,7 @@ app.include_router(tool_policies_router)
 app.include_router(vault_admin_router)
 app.include_router(mem0_router)
 app.include_router(jobs_router)
+app.include_router(agents_router)
 app.include_router(timeline_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must
