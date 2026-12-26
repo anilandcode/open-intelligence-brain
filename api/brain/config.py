@@ -95,6 +95,13 @@ class Settings(BaseSettings):
     # When false, Streamable HTTP MCP + OAuth routes are not mounted. Stdio MCP
     # and the legacy /api/v1/mcp adapter stay available either way.
     mcp_hosted: bool = True
+    # Redirect targets the hosted MCP consent page treats as known MCP clients:
+    # exact hostnames for https, or `scheme:` for an app link such as `cursor:`.
+    # Loopback redirects are always known. Anyone may register a client, so any
+    # other host is shown with a warning and needs an explicit confirmation;
+    # `mcp_oauth_trusted_redirects_only` refuses those clients instead.
+    mcp_oauth_trusted_redirect_hosts: str = "claude.ai,claude.com,chatgpt.com,cursor:,vscode:"
+    mcp_oauth_trusted_redirects_only: bool = False
 
     # Embeddings for hybrid (vector + keyword) retrieval. When `embedding_base_url`
     # is set, neural embeddings give real semantic search; otherwise a built-in
@@ -247,6 +254,14 @@ class Settings(BaseSettings):
             for email in self.bootstrap_allowed_emails.split(",")
             if email.strip()
         }
+
+    @property
+    def mcp_trusted_redirect_hosts(self) -> frozenset[str]:
+        return frozenset(
+            entry.strip().lower()
+            for entry in self.mcp_oauth_trusted_redirect_hosts.split(",")
+            if entry.strip()
+        )
 
     @property
     def allowed_origins(self) -> list[str]:

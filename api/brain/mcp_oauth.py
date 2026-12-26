@@ -24,7 +24,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, urlencode, urlsplit
 
 from mcp.server.auth.handlers.revoke import RevocationHandler
 from mcp.server.auth.handlers.token import TokenHandler
@@ -52,7 +52,7 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from .access import AccessDenied, resolve_workspace, token_preview
-from .credentials import api_credential_is_active
+from .credentials import KNOWN_SCOPES, api_credential_is_active
 from .database import Base, SessionLocal
 from .models import new_id, now_utc
 
@@ -63,6 +63,28 @@ REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 AUTH_CODE_TTL_SECONDS = 60 * 10
 PENDING_TTL_SECONDS = 60 * 15
 SCOPE_DEFAULT = "brain:read"
+
+# Operation scopes an OAuth consent grants by default: reads only, whatever the
+# pasted token holds. Writes are added only when the person ticks them.
+READ_ONLY_OPS: frozenset[str] = frozenset(
+    {
+        "brain:read",
+        "brain:ask",
+        "sources:read",
+        "reviews:read",
+        "memory:read",
+        "graph:read",
+        "skills:read",
+        "connectors:read",
+        "turns:read",
+    }
+)
+CAPTURE_OPS: frozenset[str] = frozenset({"sources:write", "memory:write"})
+PROVIDER_TOOL_OPS: frozenset[str] = frozenset({"tools:run"})
+DEFAULT_TRUSTED_REDIRECT_HOSTS: frozenset[str] = frozenset(
+    {"claude.ai", "claude.com", "chatgpt.com", "cursor:", "vscode:"}
+)
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Client user-agent for the in-flight /mcp request, captured by a thin ASGI
 # wrapper so a connection can be labelled (Antigravity, Cursor, …) instead of
@@ -232,6 +254,40 @@ class BrainPrincipal:
     credential_id: str | None = None
 
 
+def consent_scopes_ops(
+    held: list[str] | None, *, allow_capture: bool = False, allow_tools: bool = False
+) -> list[str]:
+    """Operation scopes for an OAuth token: read-only unless the person opted in.
+
+    Never more than the pasted token holds; an unrestricted or admin token is
+    narrowed to the same explicit list, so `admin` is never handed to a client.
+    """
+    available = KNOWN_SCOPES if held is None or "admin" in held else frozenset(held)
+    wanted = set(READ_ONLY_OPS)
+    if allow_capture:
+        wanted |= CAPTURE_OPS
+    if allow_tools:
+        wanted |= PROVIDER_TOOL_OPS
+    return sorted(wanted & available - {"admin"})
+
+
+def redirect_target(redirect_uri: str, trusted_hosts: frozenset[str]) -> tuple[str, bool]:
+    """Where an authorization code is sent, as a short label, and whether it is known.
+
+    Loopback is always known (the code stays on the person's machine). Plain
+    http to any other host is never known.
+    """
+    parts = urlsplit(redirect_uri)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme in ("http", "https"):
+        if host in _LOOPBACK_HOSTS:
+            return host, True
+        return host or redirect_uri, scheme == "https" and host in trusted_hosts
+    label = f"{scheme}://{host}" if host else f"{scheme}:"
+    return label, f"{scheme}:" in trusted_hosts
+
+
 def resolve_brain_principal(db: Session, brain_token: str) -> BrainPrincipal:
     access = resolve_workspace(db, brain_token, None)
     # token_preview masks ALL lengths (short values become "abcd…"), so a raw
@@ -364,10 +420,22 @@ class BrainTokenVerifier:
 class BrainOAuthProvider(
     OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]
 ):
-    def __init__(self, *, public_base_url: str, resource_url: str) -> None:
+    def __init__(
+        self,
+        *,
+        public_base_url: str,
+        resource_url: str,
+        trusted_redirect_hosts: frozenset[str] = DEFAULT_TRUSTED_REDIRECT_HOSTS,
+        trusted_redirects_only: bool = False,
+    ) -> None:
         self.public_base_url = public_base_url.rstrip("/")
         self.resource_url = resource_url.rstrip("/")
         self.consent_path = "/mcp/consent"
+        self.trusted_redirect_hosts = frozenset(h.lower() for h in trusted_redirect_hosts)
+        self.trusted_redirects_only = trusted_redirects_only
+
+    def redirect_target(self, redirect_uri: str) -> tuple[str, bool]:
+        return redirect_target(redirect_uri, self.trusted_redirect_hosts)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         client, _ = self._get_client(client_id)
@@ -402,6 +470,13 @@ class BrainOAuthProvider(
             raise RegistrationError(
                 error="invalid_redirect_uri", error_description="redirect_uris required"
             )
+        if self.trusted_redirects_only:
+            unknown = [u for u in redirect_uris if not self.redirect_target(u)[1]]
+            if unknown:
+                raise RegistrationError(
+                    error="invalid_redirect_uri",
+                    error_description="redirect_uris must point at a known MCP client host",
+                )
         secret_hash = _hash_secret(client_info.client_secret) if client_info.client_secret else None
         with SessionLocal() as db:
             existing = db.get(McpOAuthClient, client_info.client_id)
@@ -632,8 +707,21 @@ class BrainOAuthProvider(
         )
         return access, refresh, expires
 
-    def complete_consent(self, rid: str, brain_token: str) -> str:
-        """Validate Brain token for a pending authorize and return client redirect URL."""
+    def complete_consent(
+        self,
+        rid: str,
+        brain_token: str,
+        *,
+        confirm_redirect: bool = False,
+        allow_capture: bool = False,
+        allow_tools: bool = False,
+    ) -> str:
+        """Validate Brain token for a pending authorize and return client redirect URL.
+
+        The code is bound to read-only operation scopes unless the person ticked
+        capture or provider tools, and an unknown redirect host needs an
+        explicit confirmation because anyone can register a client.
+        """
         with SessionLocal() as db:
             pending = db.get(McpOAuthPending, rid)
             if pending is None:
@@ -648,7 +736,21 @@ class BrainOAuthProvider(
                 db.commit()
                 raise AccessDenied("Authorization request expired")
             params = json.loads(pending.params_json)
+            redirect_label, redirect_known = self.redirect_target(params["redirect_uri"])
+            if not redirect_known:
+                if self.trusted_redirects_only:
+                    raise AccessDenied(f"{redirect_label} is not a known MCP client host")
+                if not confirm_redirect:
+                    raise AccessDenied(
+                        f"Confirm that you started this connection and recognise "
+                        f"{redirect_label} before allowing access."
+                    )
             principal = resolve_brain_principal(db, brain_token)
+            scopes_ops = consent_scopes_ops(
+                principal.scopes_ops, allow_capture=allow_capture, allow_tools=allow_tools
+            )
+            if not scopes_ops:
+                raise AccessDenied("This token has no access an MCP client could be given")
             pending.credential_id = principal.credential_id
             pending.max_sensitivity = principal.max_sensitivity
             code = secrets.token_urlsafe(32)
@@ -666,9 +768,7 @@ class BrainOAuthProvider(
                     workspace_id=principal.workspace_id,
                     role=principal.role,
                     principal_preview=principal.principal_preview,
-                    scopes_ops_json=json.dumps(principal.scopes_ops)
-                    if principal.scopes_ops is not None
-                    else None,
+                    scopes_ops_json=json.dumps(scopes_ops),
                     credential_id=principal.credential_id,
                     max_sensitivity=principal.max_sensitivity,
                     expires_at=datetime.now(UTC) + timedelta(seconds=AUTH_CODE_TTL_SECONDS),
@@ -695,10 +795,16 @@ class BrainOAuthProvider(
             if exp < datetime.now(UTC):
                 return None
             params = json.loads(pending.params_json)
+            client = db.get(McpOAuthClient, params.get("client_id") or "")
+            redirect_uri = str(params.get("redirect_uri") or "")
+            redirect_label, redirect_known = self.redirect_target(redirect_uri)
             return {
                 "rid": rid,
                 "client_id": params.get("client_id"),
-                "client_name": None,
+                "client_name": client.client_name if client is not None else None,
+                "redirect_uri": redirect_uri,
+                "redirect_host": redirect_label,
+                "redirect_known": redirect_known,
                 "scopes": params.get("scopes") or [SCOPE_DEFAULT],
             }
 

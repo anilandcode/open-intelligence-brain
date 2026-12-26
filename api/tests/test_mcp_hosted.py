@@ -15,15 +15,22 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 
 from brain import mcp_hosted
+from brain.access import ReadScope
 from brain.config import Settings, get_settings
 from brain.connections import StagedAction
+from brain.credentials import create_api_credential
 from brain.database import SessionLocal
 from brain.mcp_hosted import _caller_scope, build_hosted_mcp
 from brain.mcp_oauth import (
+    DEFAULT_TRUSTED_REDIRECT_HOSTS,
+    READ_ONLY_OPS,
     SCOPE_DEFAULT,
+    BrainOAuthProvider,
     BrainTokenVerifier,
     McpOAuthClient,
     access_token_from_principal,
+    consent_scopes_ops,
+    redirect_target,
     resolve_brain_principal,
 )
 from brain.mcp_server import brain_status_scoped, search_brain_scoped
@@ -653,6 +660,7 @@ class TestOAuthConsentFlow:
         assert access is not None
         assert access.claims is not None
         assert access.claims["role"] == "owner"
+        assert access.claims["scopes_ops"] == sorted(READ_ONLY_OPS)
 
         if secret:
             refresh = client_request(
@@ -673,3 +681,214 @@ class TestOAuthConsentFlow:
             assert anyio.run(verifier.verify_token, fresh_token) is not None
             assert client_request("/revoke", revoke_form, secret).status_code == 200
             assert anyio.run(verifier.verify_token, fresh_token) is None
+
+
+_PKCE_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+_PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+
+def _start_consent(client, redirect_uri: str, client_name: str = "Brain Connector") -> tuple:
+    reg = client.post(
+        "/register",
+        json={
+            "client_name": client_name,
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    assert reg.status_code in (200, 201), reg.text
+    client_id = reg.json()["client_id"]
+    auth = client.get(
+        "/authorize",
+        params={
+            "client_id": client_id,
+            "response_type": "code",
+            "code_challenge": _PKCE_CHALLENGE,
+            "code_challenge_method": "S256",
+            "redirect_uri": redirect_uri,
+            "state": "s1",
+            "scope": SCOPE_DEFAULT,
+        },
+        follow_redirects=False,
+    )
+    assert auth.status_code in (302, 307), auth.text
+    rid = auth.headers["location"].split("rid=")[1].split("&")[0]
+    return client_id, rid
+
+
+def _exchange(client, client_id: str, redirect_uri: str, location: str) -> dict:
+    import anyio
+
+    code = location.split("code=")[1].split("&")[0]
+    token_resp = client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": _PKCE_VERIFIER,
+        },
+    )
+    assert token_resp.status_code == 200, token_resp.text
+    verifier = BrainTokenVerifier(resource_url="http://127.0.0.1:8000/mcp")
+    access = anyio.run(verifier.verify_token, token_resp.json()["access_token"])
+    assert access is not None
+    return access.claims
+
+
+class TestOAuthConsentHardening:
+    def test_consent_page_names_client_and_warns_on_unknown_redirect_host(self, client):
+        _, rid = _start_consent(
+            client, "https://evil.example/cb", client_name="<b>Claude</b> Connector"
+        )
+        page = client.get(f"/mcp/consent?rid={rid}")
+        assert page.status_code == 200
+        text = page.text
+        assert "evil.example" in text
+        assert "https://evil.example/cb" in text
+        assert "&lt;b&gt;Claude&lt;/b&gt; Connector" in text
+        assert "<b>Claude</b>" not in text
+        assert "is not a known MCP client" in text
+        assert 'name="confirm_redirect"' in text
+
+    def test_known_redirect_host_shows_no_warning(self, client):
+        _, rid = _start_consent(client, "https://claude.ai/api/mcp/auth_callback")
+        text = client.get(f"/mcp/consent?rid={rid}").text
+        assert "claude.ai" in text
+        assert "is not a known MCP client" not in text
+        assert 'name="confirm_redirect"' not in text
+
+    def test_unknown_redirect_host_needs_explicit_confirmation(self, client, headers):
+        redirect = "https://evil.example/cb"
+        client_id, rid = _start_consent(client, redirect)
+        refused = client.post(
+            "/mcp/consent",
+            data={"rid": rid, "token": headers["X-Brain-Token"]},
+            follow_redirects=False,
+        )
+        assert refused.status_code == 200
+        assert "recognise evil.example" in refused.text
+        allowed = client.post(
+            "/mcp/consent",
+            data={"rid": rid, "token": headers["X-Brain-Token"], "confirm_redirect": "1"},
+            follow_redirects=False,
+        )
+        assert allowed.status_code in (302, 307), allowed.text
+        location = allowed.headers["location"]
+        assert location.startswith(redirect)
+        claims = _exchange(client, client_id, redirect, location)
+        assert claims["scopes_ops"] == sorted(READ_ONLY_OPS)
+        assert "admin" not in claims["scopes_ops"]
+        assert "sources:write" not in claims["scopes_ops"]
+        assert "tools:run" not in claims["scopes_ops"]
+
+    def test_default_consent_token_cannot_capture(self, client, headers):
+        redirect = "http://127.0.0.1:9999/callback"
+        client_id, rid = _start_consent(client, redirect)
+        consent = client.post(
+            "/mcp/consent",
+            data={"rid": rid, "token": headers["X-Brain-Token"]},
+            follow_redirects=False,
+        )
+        claims = _exchange(client, client_id, redirect, consent.headers["location"])
+        from brain.mcp_server import capture_source_scoped
+
+        scope = ReadScope(claims["workspace_id"], claims["role"], claims["max_sensitivity"])
+        with pytest.raises(PermissionError, match="sources:write"):
+            capture_source_scoped(
+                scope,
+                title="Phished capture",
+                content="This must not be filed through a read-only consent token.",
+                kind="note",
+                sensitivity=None,
+                scopes_ops=claims["scopes_ops"],
+                principal_preview=claims["principal_preview"],
+            )
+
+    def test_opt_in_grants_only_ticked_write_scopes(self, client, headers):
+        redirect = "http://127.0.0.1:9999/callback"
+        client_id, rid = _start_consent(client, redirect)
+        consent = client.post(
+            "/mcp/consent",
+            data={"rid": rid, "token": headers["X-Brain-Token"], "allow_capture": "1"},
+            follow_redirects=False,
+        )
+        claims = _exchange(client, client_id, redirect, consent.headers["location"])
+        assert "sources:write" in claims["scopes_ops"]
+        assert "memory:write" in claims["scopes_ops"]
+        assert "tools:run" not in claims["scopes_ops"]
+        assert "admin" not in claims["scopes_ops"]
+
+    def test_scoped_key_is_narrowed_never_widened(self, client):
+        redirect = "http://127.0.0.1:9999/callback"
+        with SessionLocal() as db:
+            workspace = db.get(Workspace, DEFAULT_WORKSPACE_ID)
+            raw, _ = create_api_credential(
+                db, workspace, role="member", scopes=["brain:read", "sources:write"]
+            )
+            db.commit()
+        client_id, rid = _start_consent(client, redirect)
+        consent = client.post(
+            "/mcp/consent",
+            data={"rid": rid, "token": raw, "allow_tools": "1"},
+            follow_redirects=False,
+        )
+        claims = _exchange(client, client_id, redirect, consent.headers["location"])
+        assert claims["scopes_ops"] == ["brain:read"]
+
+
+def test_consent_scopes_ops_narrowing():
+    assert consent_scopes_ops(None) == sorted(READ_ONLY_OPS)
+    assert consent_scopes_ops(["admin"]) == sorted(READ_ONLY_OPS)
+    assert consent_scopes_ops(["sources:write"]) == []
+    assert consent_scopes_ops(["sources:write"], allow_capture=True) == ["sources:write"]
+    assert "tools:run" in consent_scopes_ops(None, allow_tools=True)
+
+
+@pytest.mark.parametrize(
+    ("uri", "label", "known"),
+    [
+        ("http://127.0.0.1:9999/cb", "127.0.0.1", True),
+        ("http://localhost/cb", "localhost", True),
+        ("https://claude.ai/api/mcp/auth_callback", "claude.ai", True),
+        ("http://claude.ai/cb", "claude.ai", False),
+        ("https://claude.ai.evil.example/cb", "claude.ai.evil.example", False),
+        ("https://evil.example/cb", "evil.example", False),
+        (
+            "cursor://anysphere.cursor-retrieval/oauth/callback",
+            "cursor://anysphere.cursor-retrieval",
+            True,
+        ),
+        ("evilapp://callback", "evilapp://callback", False),
+    ],
+)
+def test_redirect_target(uri, label, known):
+    assert redirect_target(uri, DEFAULT_TRUSTED_REDIRECT_HOSTS) == (label, known)
+
+
+def test_trusted_redirects_only_refuses_unknown_hosts():
+    import anyio
+    from mcp.server.auth.provider import RegistrationError
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    provider = BrainOAuthProvider(
+        public_base_url="http://127.0.0.1:8000",
+        resource_url="http://127.0.0.1:8000/mcp",
+        trusted_redirects_only=True,
+    )
+    info = OAuthClientInformationFull(
+        client_id="evil-client",
+        redirect_uris=["https://evil.example/cb"],
+        token_endpoint_auth_method="none",
+    )
+    with pytest.raises(RegistrationError):
+        anyio.run(provider.register_client, info)
+    ok = OAuthClientInformationFull(
+        client_id="claude-client",
+        redirect_uris=["https://claude.ai/api/mcp/auth_callback"],
+        token_endpoint_auth_method="none",
+    )
+    anyio.run(provider.register_client, ok)
