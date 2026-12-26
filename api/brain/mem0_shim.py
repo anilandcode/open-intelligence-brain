@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from .access import (
     ReadScope,
     WorkspaceAccess,
+    require_any_scope,
     require_in_workspace,
     require_scope,
     resolve_request_access,
@@ -198,6 +199,7 @@ def search_memories(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> list[dict[str, Any]]:
     """Search memories with hybrid BM25 and vector retrieval."""
+    require_any_scope(actor, "brain:read")
     scope = ReadScope.of(actor)
     items = search_knowledge(db, scope, payload.query, limit=payload.limit)
     return [
@@ -214,6 +216,7 @@ def list_memories(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> list[dict[str, Any]]:
     """List memories for a user or agent."""
+    require_any_scope(actor, "brain:read")
     scope = ReadScope.of(actor)
     items = search_knowledge(db, scope, "", limit=limit)
     return [_format_memory(item, user_id=user_id) for item in items]
@@ -226,6 +229,7 @@ def get_memory(
     actor: WorkspaceAccess = Depends(get_access),
 ) -> dict[str, Any]:
     """Retrieve a single memory by ID."""
+    require_any_scope(actor, "brain:read")
     try:
         item = require_in_workspace(db, actor, Knowledge, memory_id)
     except HTTPException:
@@ -243,6 +247,7 @@ def delete_memory(
 ) -> dict[str, Any]:
     """Soft delete / supersede a memory."""
     require_scope(actor, "memory:write")
+    require_scope(actor, "reviews:write")
     try:
         item = require_in_workspace(db, actor, Knowledge, memory_id)
     except HTTPException:
