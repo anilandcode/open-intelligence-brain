@@ -20,6 +20,8 @@ os.environ["BRAIN_OWNER_TOKEN"] = "test-token"
 os.environ["BRAIN_SEED_DEMO"] = "false"
 os.environ["BRAIN_RATE_LIMIT_ENABLED"] = "false"
 os.environ["BRAIN_VAULT_KEY_FILE"] = ""
+# TestClient sends `Host: testserver`.
+os.environ["BRAIN_ALLOWED_HOSTS"] = "testserver"
 
 from brain.database import Base, engine
 from brain.main import app
