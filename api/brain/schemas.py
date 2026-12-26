@@ -334,6 +334,11 @@ class KnowledgeRead(BaseModel):
     statement: str
     rationale: str
     source_excerpt: str
+    revision_id: str | None = None
+    source_version_id: str | None = None
+    source_span_id: str | None = None
+    span_start: int | None = None
+    span_end: int | None = None
     status: str
     inferred: bool = False
     version: int

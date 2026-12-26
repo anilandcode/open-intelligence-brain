@@ -291,10 +291,13 @@ def rebuild_fts(db: Session) -> int:
     rows = db.execute(
         text(f"""
             INSERT INTO {FTS_TABLE}(knowledge_id, statement, rationale, type, source_excerpt)
-            SELECT id, statement, rationale, type, source_excerpt
+            SELECT knowledge.id, statement, rationale, type, source_excerpt
             FROM knowledge
-            WHERE status = 'canonical'
-        """)
+            JOIN sources ON sources.id = knowledge.source_id
+            WHERE knowledge.status = 'canonical' AND sources.redacted_at IS NULL
+              AND (sources.expires_at IS NULL OR sources.expires_at > :now)
+        """),
+        {"now": datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ")},
     )
     db.commit()
     _write_index_version(db, SEARCH_INDEX_VERSION)
@@ -385,9 +388,14 @@ def _scope_clause(scope, knowledge_alias: str) -> tuple[str, dict]:
         AND {knowledge_alias}.source_id IN (
             SELECT id FROM sources
             WHERE workspace_id = :scope_ws AND sensitivity IN :scope_sens
+              AND redacted_at IS NULL AND (expires_at IS NULL OR expires_at > :source_now)
         )
     """
-    return clause, {"scope_ws": scope.workspace_id, "scope_sens": list(scope.permitted)}
+    return clause, {
+        "scope_ws": scope.workspace_id,
+        "scope_sens": list(scope.permitted),
+        "source_now": datetime.now(UTC),
+    }
 
 
 def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[str]:
@@ -497,6 +505,7 @@ def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list
             "limit": limit,
             "now": datetime.now(UTC).replace(tzinfo=None),
             **scope_params,
+            "source_now": datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" "),
         }
     try:
         rows = db.execute(statement, params).fetchall()

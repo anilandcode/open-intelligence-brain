@@ -55,6 +55,7 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
             "scratch_write",
             "search_brain",
             "search_sources",
+            "timeline_query",
         }
         by_name = {tool.name: tool for tool in listed.tools}
         # Query tools are read-only.
@@ -75,6 +76,7 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
             "scratch_read",
             "search_brain",
             "search_sources",
+            "timeline_query",
         ):
             assert by_name[read_only_name].annotations.read_only_hint is True
         # Capture and suggestions are intake (write proposal rows) but cannot approve.

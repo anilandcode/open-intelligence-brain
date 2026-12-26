@@ -48,6 +48,11 @@ export interface Knowledge {
   statement: string;
   rationale: string;
   source_excerpt: string;
+  revision_id?: string | null;
+  source_version_id?: string | null;
+  source_span_id?: string | null;
+  span_start?: number | null;
+  span_end?: number | null;
   status: string;
   version: number;
   valid_from: string;
@@ -111,6 +116,7 @@ export interface Job {
   goal: string;
   status: JobStatus;
   sensitivity: JobSensitivity;
+  capture_transcripts: boolean;
   version: number;
   created_by_client: string;
   created_by_actor: string;
@@ -125,6 +131,7 @@ export interface JobCreate {
   goal: string;
   client?: string;
   sensitivity?: JobSensitivity;
+  capture_transcripts?: boolean;
 }
 
 export interface JobCheckpointState {
@@ -179,6 +186,36 @@ export interface JobDetail {
 export interface JobResumeOptions {
   limit?: number;
   max_chars?: number;
+  client?: string;
+}
+
+export type TimelineEventType = "job_created" | "checkpoint" | "handoff" | "source" | "transcript" | "approval" | "turn" | "tool_call";
+export interface TimelineOptions {
+  job_id?: string;
+  clock?: "occurred_at" | "recorded_at";
+  event_type?: TimelineEventType;
+  since?: string | Date;
+  until?: string | Date;
+  limit?: number;
+}
+export interface TimelineEvent {
+  id: string;
+  job_id: string | null;
+  event_type: TimelineEventType;
+  occurred_at: string;
+  recorded_at: string;
+  sensitivity: JobSensitivity;
+  actor: string;
+  client: string | null;
+  summary: string;
+  source_id: string | null;
+  source_version_id: string | null;
+  source_span_id: string | null;
+  source_excerpt: string | null;
+  span_start: number | null;
+  span_end: number | null;
+  knowledge_id: string | null;
+  revision_id: string | null;
 }
 
 export interface JobCanonicalKnowledge {
@@ -577,12 +614,13 @@ export class BrainClient {
   }
 
   /** Search canonical knowledge with optional bi-temporal time-travel filter. */
-  async search(options: { query?: string; limit?: number; as_of?: string | Date; include_superseded?: boolean } = {}): Promise<Knowledge[]> {
+  async search(options: { query?: string; limit?: number; as_of?: string | Date; known_at?: string | Date; include_superseded?: boolean } = {}): Promise<Knowledge[]> {
     const asOfStr = options.as_of instanceof Date ? options.as_of.toISOString() : options.as_of;
     return this.request<Knowledge[]>("GET", "/api/v1/knowledge", undefined, {
       q: options.query ?? "",
       limit: options.limit ?? 20,
       as_of: asOfStr,
+      known_at: options.known_at instanceof Date ? options.known_at.toISOString() : options.known_at,
       include_superseded: options.include_superseded,
     });
   }
@@ -648,6 +686,15 @@ export class BrainClient {
     return this.request<Job[]>("GET", "/api/v1/jobs", undefined, { limit });
   }
 
+  async timeline({ job_id, since, until, ...filters }: TimelineOptions = {}): Promise<TimelineEvent[]> {
+    const path = job_id === undefined ? "/api/v1/timeline" : `/api/v1/jobs/${encodeURIComponent(job_id)}/timeline`;
+    return this.request<TimelineEvent[]>("GET", path, undefined, {
+      ...filters,
+      since: since instanceof Date ? since.toISOString() : since,
+      until: until instanceof Date ? until.toISOString() : until,
+    });
+  }
+
   /** Create a job for cross-client handoff. */
   async createJob(payload: JobCreate): Promise<Job> {
     return this.request<Job>("POST", "/api/v1/jobs", payload);
@@ -663,6 +710,7 @@ export class BrainClient {
     return this.request<JobResume>("GET", `/api/v1/jobs/${encodeURIComponent(jobId)}/resume`, undefined, {
       limit: options.limit,
       max_chars: options.max_chars,
+      client: options.client,
     });
   }
 

@@ -118,6 +118,7 @@ from .migrate import (
     ensure_dream_runs_table,
     ensure_job_tables,
     ensure_plugin_oauth_apps_table,
+    ensure_timeline_schema,
     ensure_workspace_policies_table,
     retire_identifier_grants,
 )
@@ -276,6 +277,7 @@ from .services import (
     restore_preview,
     restore_workspace,
     search_knowledge,
+    search_provenance,
     seed_demo,
     set_timeframe,
     stale_knowledge_ids,
@@ -286,6 +288,7 @@ from .services import (
     update_workspace_policy,
 )
 from .studio_api import router as studio_router
+from .timeline_api import router as timeline_router
 from .tool_policies_api import router as tool_policies_router
 from .transcripts import normalize_transcript
 from .triggers_api import router as triggers_router
@@ -308,6 +311,7 @@ async def lifespan(app: FastAPI):
 
     Base.metadata.create_all(engine)
     ensure_job_tables()
+    ensure_timeline_schema()
     oauth_app_tables = ensure_plugin_oauth_apps_table()
     if oauth_app_tables:
         logging.getLogger(__name__).info(
@@ -544,6 +548,7 @@ app.include_router(tool_policies_router)
 app.include_router(vault_admin_router)
 app.include_router(mem0_router)
 app.include_router(jobs_router)
+app.include_router(timeline_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must
 # install before the SPA catch-all so /.well-known and /mcp are not HTML.
@@ -808,6 +813,7 @@ def knowledge_views(db: Session, scope: ReadScope, items: list[Knowledge]) -> li
     linked = entities_for_items(db, scope, [item.id for item in items])
     revisions = knowledge_revision_counts(db, [item.id for item in items])
     stale = stale_knowledge_ids(db, items)
+    evidence = search_provenance(db, scope, items)
     return [
         knowledge_view(
             item,
@@ -816,7 +822,7 @@ def knowledge_views(db: Session, scope: ReadScope, items: list[Knowledge]) -> li
             stale=item.id in stale,
             conflicts=conflicts,
             entities=linked.get(item.id),
-        )
+        ).model_copy(update=evidence.get(item.id, {}))
         for item in items
         if item.source_id in titles
     ]
@@ -1924,7 +1930,15 @@ def create_source_version(
     require_scope(access, "sources:write")
     source = require_in_workspace(db, access, Source, source_id)
     try:
-        version = add_source_version(db, source, payload.content, payload.change_note, actor=access)
+        version = add_source_version(
+            db,
+            source,
+            payload.content,
+            payload.change_note,
+            actor=access,
+            allow_auto_approval=source.expires_at is None,
+            use_model=source.expires_at is None,
+        )
         db.commit()
         db.refresh(version)
     except ValueError as exc:
@@ -1956,7 +1970,7 @@ def preview_source_deletion(
     db: Session = Depends(get_db),
 ):
     require_any_scope(access, "sources:read")
-    require_in_workspace(db, access, Source, source_id)
+    require_in_workspace(db, access, Source, source_id, include_unavailable=access.can_administer)
     versions = (
         db.scalar(select(func.count(SourceVersion.id)).where(SourceVersion.source_id == source_id))
         or 0
@@ -1973,7 +1987,12 @@ def preview_source_deletion(
         db.scalar(select(func.count(Proposal.id)).where(Proposal.source_id == source_id)) or 0
     )
     canonical = (
-        db.scalar(select(func.count(Knowledge.id)).where(Knowledge.source_id == source_id)) or 0
+        db.scalar(
+            select(func.count(func.distinct(KnowledgeRevision.knowledge_id))).where(
+                KnowledgeRevision.source_id == source_id
+            )
+        )
+        or 0
     )
     events = (
         db.scalar(
@@ -2013,7 +2032,7 @@ def delete_source(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an owner or admin can delete sources",
         )
-    source = require_in_workspace(db, access, Source, source_id)
+    source = require_in_workspace(db, access, Source, source_id, include_unavailable=True)
     try:
         result = execute_source_deletion(db, source, actor=access)
     except ValueError as exc:
@@ -2291,10 +2310,12 @@ def dismiss_source_proposals(
 
 @app.get("/api/v1/knowledge", response_model=list[KnowledgeRead])
 @app.get("/api/v1/search", response_model=list[KnowledgeRead])
+@app.get("/api/v1/knowledge/search", response_model=list[KnowledgeRead])
 def list_knowledge(
     q: str = "",
     limit: int = Query(default=50, ge=1, le=500),
     as_of: datetime | None = None,
+    known_at: datetime | None = None,
     include_superseded: bool = False,
     knowledge_type: str | None = Query(default=None, alias="type", max_length=40),
     tag: str | None = Query(default=None, max_length=40),
@@ -2312,6 +2333,7 @@ def list_knowledge(
         q,
         limit=limit,
         as_of=as_of,
+        known_at=known_at,
         include_superseded=include_superseded,
         knowledge_type=knowledge_type,
         tag=tag,

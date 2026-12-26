@@ -31,6 +31,7 @@ class JobCreate(BaseModel):
     goal: Goal
     client: ClientLabel = "api"
     sensitivity: Sensitivity = "internal"
+    capture_transcripts: bool = False
 
 
 class ArtifactCreate(BaseModel):
@@ -77,6 +78,7 @@ class JobRead(BaseModel):
     goal: str
     status: JobStatus
     sensitivity: Sensitivity
+    capture_transcripts: bool
     version: int
     created_by_client: str
     created_by_actor: str
@@ -121,6 +123,7 @@ class JobDetail(BaseModel):
 class ResumeOptions(BaseModel):
     limit: int = Field(default=8, ge=1, le=20)
     max_chars: int = Field(default=6_000, ge=500, le=12_000)
+    client: ClientLabel = "api"
 
 
 class JobResume(JobDetail):
@@ -224,6 +227,7 @@ def create_job(db: Session, access: WorkspaceAccess, payload: JobCreate) -> JobR
         title=payload.title,
         goal=payload.goal,
         sensitivity=payload.sensitivity,
+        capture_transcripts=payload.capture_transcripts,
         created_by_client=payload.client,
         created_by_actor=actor,
         last_client=payload.client,
@@ -372,6 +376,7 @@ def resume_job(
     db: Session, access: WorkspaceAccess, job_id: str, options: ResumeOptions
 ) -> JobResume:
     from .mcp_server import context_pack_scoped
+    from .timeline import capture_event
 
     scope = _scope(db, access)
     job = _read_job(db, scope, job_id)
@@ -392,6 +397,10 @@ def resume_job(
         )
         profile = get_owner_profile(db, scope, limit=min(options.limit, 4))
     checkpoint = detail.latest_checkpoint
+    capture_event(
+        db, job, access, event_type="handoff", client=options.client, summary="Resumed job"
+    )
+    db.commit()
     return JobResume(
         **dict(detail),
         canonical_knowledge=[item.model_dump(mode="json") for item in context.items]

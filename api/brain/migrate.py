@@ -458,6 +458,21 @@ def ensure_job_tables() -> None:
     )
 
 
+def ensure_timeline_schema() -> None:
+    from .models import EpisodicEvent
+
+    EpisodicEvent.__table__.create(engine, checkfirst=True)
+    columns = _existing_columns(engine)
+    with engine.begin() as connection:
+        for table, column, sql_type in (
+            ("jobs", "capture_transcripts", "BOOLEAN NOT NULL DEFAULT false"),
+            ("sources", "redacted_at", "TIMESTAMP WITH TIME ZONE"),
+            ("sources", "expires_at", "TIMESTAMP WITH TIME ZONE"),
+        ):
+            if table in columns and column not in columns[table]:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
+
+
 def ensure_dream_runs_table() -> list[str]:
     """Create the workspace-scoped dreaming queue and its pending-work index."""
     from .models import DreamRun
