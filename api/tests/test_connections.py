@@ -362,3 +362,67 @@ def test_listing_connections_requires_connectors_manage(client, headers, monkeyp
     )
     assert response.status_code == 403
     assert fake.calls == []
+
+
+def _mint(client, headers, role: str, scopes: list[str] | None = None) -> dict[str, str]:  # type: ignore[no-untyped-def]
+    body: dict[str, Any] = {"role": role}
+    if scopes is not None:
+        body["scopes"] = scopes
+    minted = client.post("/api/v1/workspaces/default/tokens", headers=headers, json=body)
+    assert minted.status_code == 201, minted.text
+    return {"X-Brain-Token": minted.json()["principal"]}
+
+
+def test_sources_write_key_cannot_list_staged_actions_or_connections(
+    client, headers, key_headers, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    fake = _use_fake(monkeypatch)
+    _enable_posting(client, headers)
+    staged = client.post(
+        "/api/v1/staged-actions",
+        headers=key_headers,
+        json={
+            "tool_name": "X_CREATE_POST",
+            "account_alias": "personal-x",
+            "payload": {"text": "private deal details"},
+        },
+    )
+    assert staged.status_code == 201, staged.text
+    ingest = _mint(client, headers, "member", ["sources:write"])
+    for path in ("/api/v1/staged-actions", "/api/v1/connections"):
+        response = client.get(path, headers=ingest)
+        assert response.status_code == 403, path
+        assert "private deal details" not in response.text
+    assert [call for call in fake.calls if call[0] == "list"] == []
+
+
+def test_members_list_only_their_own_staged_actions(client, headers, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _use_fake(monkeypatch)
+    _enable_posting(client, headers)
+    alice = _mint(client, headers, "member", ["reviews:write"])
+    mallory = _mint(client, headers, "member", ["reviews:write"])
+
+    def stage(who: dict[str, str], text: str) -> str:
+        response = client.post(
+            "/api/v1/staged-actions",
+            headers=who,
+            json={
+                "tool_name": "X_CREATE_POST",
+                "account_alias": "personal-x",
+                "payload": {"text": text},
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    alice_id = stage(alice, "alice draft")
+    mallory_id = stage(mallory, "mallory draft")
+
+    seen = client.get("/api/v1/staged-actions", headers=mallory)
+    assert seen.status_code == 200
+    assert [row["id"] for row in seen.json()] == [mallory_id]
+    assert "alice draft" not in seen.text
+
+    everything = client.get("/api/v1/staged-actions", headers=headers)
+    assert everything.status_code == 200
+    assert {row["id"] for row in everything.json()} == {alice_id, mallory_id}
