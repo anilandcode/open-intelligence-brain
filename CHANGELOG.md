@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Behaviour change**: Mem0 `POST /v1/memories` now follows the workspace review policy. Under `always_review` (the default) memories stay pending, including for owners; in other modes a memory is approved only when the policy gates pass, the key has `reviews:write` and `auto_approve` is not `false`.
+
 ## 2.16.0 — Governed capture, scoped reads, expiring facts and dreaming (2026-12-25)
 
 - Add governed capture approval modes, trusted-key administration, and truthful MCP capture status and knowledge ids.

@@ -218,6 +218,8 @@ await brain.batchApprove(proposals.map((p) => p.id));
 
 Migrating from Mem0? Point your application's `base_url` to Open Brain:
 
+Added memories follow the workspace review policy. Under the default `always_review` they are returned as `PROPOSED` and are not searchable until approved.
+
 ```python
 import httpx
 
