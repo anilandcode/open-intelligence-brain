@@ -2806,16 +2806,18 @@ def export_workspace(
 ):
     require_any_scope(access, "admin")
     _reject_url_passphrase(passphrase)
-    return _workspace_export(x_brain_encryption_passphrase, scope, db)
+    return _workspace_export(x_brain_encryption_passphrase, access, scope, db)
 
 
 @app.post("/api/v1/export")
 def export_workspace_post(
     payload: ExportRequest,
     passphrase: str | None = Query(default=None, include_in_schema=False),
+    access: WorkspaceAccess = Depends(resolve_access),
     scope: ReadScope = Depends(read_scope),
     db: Session = Depends(get_db),
 ):
+    require_any_scope(access, "admin")
     _reject_url_passphrase(passphrase)
     if payload.passphrase is not None and not 1 <= len(payload.passphrase) <= 1024:
         # Validated here rather than with Field limits: a 422 from Pydantic
@@ -2823,7 +2825,7 @@ def export_workspace_post(
         raise HTTPException(
             status_code=422, detail="The backup passphrase must be 1 to 1024 characters."
         )
-    return _workspace_export(payload.passphrase, scope, db)
+    return _workspace_export(payload.passphrase, access, scope, db)
 
 
 def _reject_url_passphrase(passphrase: str | None) -> None:
@@ -2836,9 +2838,11 @@ def _reject_url_passphrase(passphrase: str | None) -> None:
 
 def _workspace_export(
     passphrase: str | None,
+    access: WorkspaceAccess,
     scope: ReadScope,
     db: Session,
 ):
+    require_any_scope(access, "admin")
     # Scoped read: a member's export excludes private material exactly like
     # every list endpoint does. Passing a bare workspace_id here is what let
     # a member export sources above their ceiling.
