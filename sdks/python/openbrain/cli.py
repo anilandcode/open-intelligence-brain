@@ -860,7 +860,9 @@ def _run_worker(run: dict[str, Any]) -> str:
         progress = f": {run['progress']}" if run.get("progress") else ""
         return f" [outside worker {run['leased_by']}{progress}]"
     if run.get("status") == "pending":
-        reserved = f" for {run['assigned_client']}" if run.get("assigned_client") else ""
+        reserved = (
+            f" for {run['assigned_client']}" if run.get("assigned_client") else ""
+        )
         return f" [offered to outside workers{reserved}]"
     return " [outside worker]"
 

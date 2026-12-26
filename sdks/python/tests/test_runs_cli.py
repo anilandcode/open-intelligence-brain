@@ -243,9 +243,7 @@ def test_python_agent_work_requests_match_rest_contract(monkeypatch):
     ]
 
 
-def test_runs_cli_offers_steps_and_works_them_as_an_outside_worker(
-    monkeypatch, capsys
-):
+def test_runs_cli_offers_steps_and_works_them_as_an_outside_worker(monkeypatch, capsys):
     offered = {
         **RUN,
         "status": "running",
@@ -306,7 +304,9 @@ def test_runs_cli_offers_steps_and_works_them_as_an_outside_worker(
     capsys.readouterr()
     assert _run_cli("runs", "work", "list") == 0
     out = capsys.readouterr().out
-    assert "run_9 researcher claimed by ext:codex-1 for codex attempt 1/3: Reading" in out
+    assert (
+        "run_9 researcher claimed by ext:codex-1 for codex attempt 1/3: Reading" in out
+    )
     assert _run_cli("runs", "work", "claim", "codex-1", "--agent", "researcher") == 0
     assert calls[-1][2] == {
         "worker_id": "codex-1",
@@ -325,7 +325,9 @@ def test_runs_cli_offers_steps_and_works_them_as_an_outside_worker(
         == 0
     )
     assert "run_9 running; lease expires" in capsys.readouterr().out
-    output = '{"findings": [{"question": "Who signs off?", "knowledge_ids": ["know_1"]}]}'
+    output = (
+        '{"findings": [{"question": "Who signs off?", "knowledge_ids": ["know_1"]}]}'
+    )
     assert _run_cli("runs", "work", "result", "run_9", token, "--output", output) == 0
     assert calls[-1][2] == {
         "lease_token": token,
