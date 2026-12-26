@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     from .database import SessionLocal
     from .main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         with SessionLocal() as db:
             workspace_id = ensure_default_workspace(db).id
             db.commit()

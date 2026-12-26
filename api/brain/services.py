@@ -2288,6 +2288,43 @@ def _answer_terms(question: str) -> list[str]:
     )
 
 
+_ANSWER_EQUIVALENTS = {
+    _stem(word): stems
+    for group in (
+        ("annual", "yearly"),
+        ("begin", "start", "commence"),
+        ("buy", "purchase"),
+        ("delete", "remove"),
+        ("end", "finish"),
+        ("maximum", "max"),
+        ("minimum", "min"),
+        ("permit", "allow"),
+        ("require", "mandate"),
+    )
+    for stems in [frozenset(map(_stem, group))]
+    for word in group
+}
+_API_TERMS = frozenset(map(_stem, ("call", "request")))
+_NO_EQUIVALENTS: frozenset[str] = frozenset()
+_ANSWER_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER_WORD = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety|hundred|thousand)"
+)
+_NUMBER_WORD_RE = re.compile(rf"\b{_NUMBER_WORD}\b")
+_DURATION_WINDOW = re.compile(
+    rf"\b(?:within|for|up to)\s+(?:\d+(?:[.,]\d+)*|{_NUMBER_WORD}(?:[ -]{_NUMBER_WORD})*)"
+    r"\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b",
+    re.IGNORECASE,
+)
+_LOCATION_PREDICATES = frozenset(map(_stem, ("base", "host", "locate", "store")))
+_LOCATION_COMPLEMENT = re.compile(
+    r"\b(?i:based|hosted|located|stored)\s+(?i:in|at|inside|outside|near)\s+"
+    r"(?:(?i:the)\s+)?[A-Z][\w-]*\b"
+)
+
+
 def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, float]:
     """How much each term says about the topic: rarer among readable facts is more.
 
@@ -2314,19 +2351,82 @@ def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, 
     }
 
 
-def coverage(weights: dict[str, float], item: Knowledge) -> float:
-    """Weighted share of the question's topic terms that appear in an approved item."""
-    total = sum(weights.values())
-    if not total:
-        return 0.0
+def _answer_evidence(item: Knowledge) -> tuple[set[str], set[str]]:
     # A templated rationale ("Candidate extracted from an immutable source
     # span…") is on almost every item. Counting it let any question containing
     # "evidence", "source" or "review" match every fact in the brain.
     rationale = "" if item.rationale.startswith(_TEMPLATED_RATIONALES) else item.rationale
-    words = {
-        _stem(word) for word in re.findall(r"[a-z0-9]+", f"{item.statement} {rationale}".lower())
-    }
-    return sum(weight for term, weight in weights.items() if term in words) / total
+    statement = {_stem(word) for word in re.findall(r"[a-z0-9]+", item.statement.lower())}
+    rationale_terms = {_stem(word) for word in re.findall(r"[a-z0-9]+", rationale.lower())}
+    return statement, statement | rationale_terms
+
+
+def _coverage(weights: dict[str, float], words: set[str]) -> float:
+    total = sum(weights.values())
+    return (
+        sum(weight for term, weight in weights.items() if term in words) / total if total else 0.0
+    )
+
+
+def _paraphrase_coverage(weights: dict[str, float], statement: set[str]) -> float:
+    exact = weights.keys() & statement
+    if not exact:
+        return 0.0
+    matched: set[str] = set()
+    used = set(exact)
+    for term in weights:
+        if term in exact:
+            continue
+        equivalents = _ANSWER_EQUIVALENTS.get(term, _NO_EQUIVALENTS)
+        if "api" in exact and term in _API_TERMS:
+            equivalents = _API_TERMS
+        available = equivalents & statement - used
+        if available:
+            matched.add(term)
+            used.update(available)
+    return _coverage(weights, exact | matched) if matched else 0.0
+
+
+def _typed_answer(
+    question: str, candidates: list[Knowledge], weights: dict[str, float]
+) -> list[Knowledge]:
+    """Require a unique fact with both a topic anchor and the requested kind of value."""
+    terms = set(weights)
+    if not terms or _ANSWER_NUMBER.search(question):
+        return []
+    lower = question.lower().strip()
+    if _NUMBER_WORD_RE.search(lower):
+        return []
+    if lower.startswith("how long "):
+        if len(terms) < 2:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            matched = terms & words
+            return (
+                len(matched) >= 2
+                and len(matched) * 2 >= len(terms)
+                and bool(_DURATION_WINDOW.search(item.statement))
+            )
+    elif lower.rstrip("?").endswith(" window"):
+        topic = terms - {"window"}
+        if not topic:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            return topic <= words and bool(_DURATION_WINDOW.search(item.statement))
+    elif lower.startswith("where ") and terms & _LOCATION_PREDICATES:
+        topic = terms - _LOCATION_PREDICATES - {"geographical"}
+        if len(topic) < 2:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            return topic <= words and bool(_LOCATION_COMPLEMENT.search(item.statement))
+    else:
+        return []
+
+    supported = [item for item in candidates if supports(item, set(_answer_terms(item.statement)))]
+    return supported if len(supported) == 1 else []
 
 
 def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
@@ -2367,14 +2467,27 @@ def grounded_candidates(
     candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
-    scores = {item.id: coverage(weights, item) for item in candidates}
+    evidence = {item.id: _answer_evidence(item) for item in candidates}
+    scores = {item.id: _coverage(weights, evidence[item.id][1]) for item in candidates}
     answering = [
         item
         for item in candidates
         if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
+    if not answering:
+        numbers = set(_ANSWER_NUMBER.findall(question))
+        scores = {
+            item.id: _paraphrase_coverage(weights, evidence[item.id][0])
+            for item in candidates
+            if numbers <= set(_ANSWER_NUMBER.findall(item.statement))
+        }
+        answering = [
+            item for item in candidates if scores.get(item.id, 0) >= ANSWER_COVERAGE - 1e-9
+        ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
+    if not answering:
+        answering = _typed_answer(question, candidates, weights)
     answering = _stated_first(answering)
     return candidates, answering
 
@@ -2389,7 +2502,10 @@ def answer_question(
     abstention is this product's safety signal, and a confident, cited
     non-answer is the failure it exists to prevent. An item therefore has to
     cover most of the question's topic terms (or, with embeddings configured,
-    be semantically close) before it is cited as an answer. Matches that fall
+    be semantically close) before it is cited as an answer. If neither check
+    admits an item, conservative equivalents can supplement exact statement
+    matches at the same coverage floor, or a unique fact may supply the
+    requested kind of value with a matching topic. Matches that fall
     short are returned as `near_matches`, never as citations.
 
     With a chat model configured (and `write`), the answer is written in the
