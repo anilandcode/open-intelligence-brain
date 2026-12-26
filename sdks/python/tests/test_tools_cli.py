@@ -90,6 +90,14 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
     )
     client.delete_tool_policy("tpl_1")
     client.vault_status()
+    client.model_providers()
+    client.add_model_provider("main", "https://models.example/v1", "m1", ["sk-1"])
+    client.update_model_provider("mprov_1", enabled=False)
+    client.order_model_providers(["mprov_1"])
+    client.add_model_provider_key("mprov_1", "sk-2", "backup")
+    client.delete_model_provider_key("mprov_1", "mkey_1")
+    client.test_model_provider("mprov_1")
+    client.delete_model_provider("mprov_1")
 
     assert calls == [
         ("GET", "/api/v1/plugins", None, None),
@@ -249,6 +257,29 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
         ),
         ("DELETE", "/api/v1/tool-policies/tpl_1", None, None),
         ("GET", "/api/v1/admin/vault/status", None, None),
+        ("GET", "/api/v1/model-providers", None, None),
+        (
+            "POST",
+            "/api/v1/model-providers",
+            {
+                "name": "main",
+                "base_url": "https://models.example/v1",
+                "model": "m1",
+                "api_keys": ["sk-1"],
+            },
+            None,
+        ),
+        ("PATCH", "/api/v1/model-providers/mprov_1", {"enabled": False}, None),
+        ("PUT", "/api/v1/model-providers/order", {"provider_ids": ["mprov_1"]}, None),
+        (
+            "POST",
+            "/api/v1/model-providers/mprov_1/keys",
+            {"api_key": "sk-2", "label": "backup"},
+            None,
+        ),
+        ("DELETE", "/api/v1/model-providers/mprov_1/keys/mkey_1", None, None),
+        ("POST", "/api/v1/model-providers/mprov_1/test", None, None),
+        ("DELETE", "/api/v1/model-providers/mprov_1", None, None),
     ]
 
 

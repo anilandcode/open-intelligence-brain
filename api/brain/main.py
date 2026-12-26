@@ -132,6 +132,7 @@ from .migrate import (
     ensure_workspace_policies_table,
     retire_identifier_grants,
 )
+from .model_providers_api import router as model_providers_router
 from .models import (
     ApiCredential,
     AuditEvent,
@@ -561,6 +562,7 @@ app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(plugins_router)
 app.include_router(plugin_oauth_apps_router)
+app.include_router(model_providers_router)
 app.include_router(mcp_plugins_router)
 app.include_router(mcp_catalog_router)
 app.include_router(triggers_router)

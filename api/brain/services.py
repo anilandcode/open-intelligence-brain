@@ -36,6 +36,7 @@ from .engine import (
     container_tag_for,
     engine_status,
     get_engine,
+    workspace_engine,
 )
 from .entities import (
     EntityIndex,
@@ -436,8 +437,10 @@ def add_source_version(
 
     candidates: list[_Candidate] = []
     skipped_unchanged = 0
-    claims = extract_claims(content) if create_proposals and use_model else None
-    model = get_chat_model() if claims is not None else None
+    model = get_chat_model(db, source.workspace_id) if create_proposals and use_model else None
+    claims = extract_claims(content, model) if model is not None else None
+    if claims is None:
+        model = None
     if claims is not None:
         # Model path: self-contained claims, each pinned to a verbatim quote.
         by_offsets = {(span.start_offset, span.end_offset): span for span in sentence_spans}
@@ -782,7 +785,7 @@ def offer_to_engine(source: Source) -> str:
     make our indexing tidier. The capture is the system of record; the engine
     copy is a convenience.
     """
-    engine = get_engine()
+    engine = workspace_engine(get_engine(), Session.object_session(source), source.workspace_id)
     if engine.name == "deterministic":
         return ""
     try:
@@ -825,11 +828,11 @@ def sync_derived_proposals(db: Session, scope: ReadScope, source_id: str, limit:
     Returns how many new proposals were created. An unreachable engine returns
     0 and changes nothing.
     """
-    engine = get_engine()
-    if engine.name == "deterministic":
-        return 0
     source = db.scalar(scope.apply(select(Source).where(Source.id == source_id), Source))
     if source is None:
+        return 0
+    engine = workspace_engine(get_engine(), db, source.workspace_id)
+    if engine.name == "deterministic":
         return 0
     if not source.engine_document_id:
         return 0
@@ -1056,7 +1059,7 @@ def record_review_with_engine(proposal: Proposal, action: str, memory_id: str | 
     """
     if not memory_id:
         return False
-    engine = get_engine()
+    engine = workspace_engine(get_engine(), Session.object_session(proposal), proposal.workspace_id)
     if engine.name == "deterministic":
         return False
     return engine.review(container_tag_for(proposal.workspace_id), memory_id, action)
@@ -2643,7 +2646,7 @@ def overview(db: Session, scope: ReadScope) -> dict:
     events = list(
         db.scalars(_audit_events_query(scope).order_by(AuditEvent.created_at.desc()).limit(6)).all()
     )
-    status = engine_status(scope.workspace_id)
+    status = engine_status(scope.workspace_id, db)
     return {
         **workspace_counts(db, scope),
         "recent_activity": [

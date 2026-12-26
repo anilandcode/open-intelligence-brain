@@ -131,6 +131,8 @@ A dash means the ORM declares no foreign key. Multiple columns in a primary-key 
 | `tool_grants` | `ToolGrant` | `id` | `workspace_id` → `workspaces.id` | Per-credential grants for a specific tool on a specific provider connection. |
 | `tool_policies` | `ToolPolicy` | `id` | `workspace_id` → `workspaces.id` | Workspace rules for connected-tool access and staging, including recipient-domain and caller constraints. |
 | `staged_actions` | `StagedAction` | `id` | — | Pending and resolved external actions subject to review. |
+| `model_providers` | `ModelProvider` | `id` | — | Workspace model endpoints in fallback order. |
+| `model_provider_keys` | `ModelProviderKey` | `id` | `provider_id` → `model_providers.id` | Vault-sealed API keys for a model endpoint. |
 | `mcp_servers` | `McpServer` | `id` | `workspace_id` → `workspaces.id` | Workspace registrations for remote MCP servers. |
 | `mcp_server_tools` | `McpServerTool` | `id` | `server_id` → `mcp_servers.id`, `workspace_id` → `workspaces.id` | Discovered tools and workspace reviews for each remote server. |
 
@@ -162,6 +164,6 @@ A dash means the ORM declares no foreign key. Multiple columns in a primary-key 
 
 ## PostgreSQL row-level security
 
-`BRAIN_DB_RLS=true` opts PostgreSQL into the `brain_ws` policy on a selected set of workspace tables: `knowledge_edges`, `dream_runs`, `connections`, `vault_entries`, `tool_calls`, `tool_grants`, `staged_actions`, `sync_jobs`, `watch_channels`, `webhook_triggers`, `mcp_servers`, `mcp_server_tools`, `tool_policies`, and `plugin_oauth_apps`.
+`BRAIN_DB_RLS=true` opts PostgreSQL into the `brain_ws` policy on a selected set of workspace tables: `knowledge_edges`, `dream_runs`, `connections`, `vault_entries`, `tool_calls`, `tool_grants`, `staged_actions`, `sync_jobs`, `watch_channels`, `webhook_triggers`, `mcp_servers`, `mcp_server_tools`, `tool_policies`, `plugin_oauth_apps`, `model_providers`, and `model_provider_keys`.
 
 The policy compares `workspace_id` to the connection's `brain.workspace_id` setting when it is populated; unset or empty context is deliberately allowed for internal/unscoped work. The session restores workspace context when a transaction begins and clears it on pool check-in. RLS does not cover all tables, is not enabled on SQLite, and is defense in depth—not a substitute for application workspace checks. Follow the [RLS runbook](security-hardening-ops.md) for role restrictions and verification.

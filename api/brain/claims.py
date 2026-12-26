@@ -26,7 +26,7 @@ from .access import ReadScope
 from .config import get_settings
 from .entities import EntityRef, clean_refs
 from .extraction import is_near_duplicate, looks_time_sensitive, statement_terms
-from .llm import get_chat_model
+from .llm import ChatModel
 from .models import Knowledge
 
 log = logging.getLogger(__name__)
@@ -136,14 +136,13 @@ def _confidence(value: object) -> float | None:
     return max(0.0, min(1.0, number))
 
 
-def extract_claims(content: str) -> list[Claim] | None:
+def extract_claims(content: str, model: ChatModel | None) -> list[Claim] | None:
     """Claims from the chat model, or None when no model answered.
 
     None (not an empty list) tells the caller to use the deterministic path,
     so a model outage never empties the review queue. An empty list means the
     model read the source and found nothing worth keeping.
     """
-    model = get_chat_model()
     if model is None:
         return None
     settings = get_settings()

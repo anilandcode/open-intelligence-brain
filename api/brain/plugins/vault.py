@@ -21,7 +21,13 @@ from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from .models import PluginConnection, PluginOAuthApp, VaultEntry, WebhookTrigger
+from .models import (
+    ModelProviderKey,
+    PluginConnection,
+    PluginOAuthApp,
+    VaultEntry,
+    WebhookTrigger,
+)
 
 REFRESH_MARGIN = timedelta(seconds=60)
 
@@ -397,6 +403,7 @@ def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[
         "vault_entries": 0,
         "webhook_secrets": 0,
         "plugin_oauth_secrets": 0,
+        "model_provider_keys": 0,
         "rotated": 0,
         "conflicts": 0,
         "unreadable": 0,
@@ -593,6 +600,65 @@ def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[
                 counts["conflicts"] = int(counts["conflicts"]) + 1
         db.commit()
         db.expire_all()
+
+    pending_model_keys = or_(
+        ModelProviderKey.secret_format != 2,
+        ModelProviderKey.secret_kek_id != active.kid,
+    )
+    last_id = ""
+    while True:
+        rows = db.scalars(
+            select(ModelProviderKey)
+            .where(ModelProviderKey.id > last_id, pending_model_keys)
+            .order_by(ModelProviderKey.id)
+            .limit(batch)
+        ).all()
+        if not rows:
+            break
+        last_id = rows[-1].id
+        counts["model_provider_keys"] = int(counts["model_provider_keys"]) + len(rows)
+        for row in rows:
+            if dry_run:
+                continue
+            try:
+                secret = open_secret(
+                    row.secret_ciphertext,
+                    row.secret_nonce,
+                    record_id=row.id,
+                    workspace_id=row.workspace_id,
+                    wrapped_dek=row.secret_wrapped_dek,
+                    kek_id=row.secret_kek_id,
+                    format=row.secret_format,
+                )
+                ciphertext, nonce, wrapped_dek, key_id, secret_format = seal_secret(
+                    secret,
+                    record_id=row.id,
+                    workspace_id=row.workspace_id,
+                )
+            except (CredentialUnavailable, VaultUnavailable):
+                counts["unreadable"] = int(counts["unreadable"]) + 1
+                continue
+            result = db.execute(
+                update(ModelProviderKey)
+                .where(
+                    ModelProviderKey.id == row.id,
+                    ModelProviderKey.secret_ciphertext == row.secret_ciphertext,
+                )
+                .values(
+                    secret_ciphertext=ciphertext,
+                    secret_nonce=nonce,
+                    secret_wrapped_dek=wrapped_dek,
+                    secret_kek_id=key_id,
+                    secret_format=secret_format,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                counts["rotated"] = int(counts["rotated"]) + 1
+            else:
+                counts["conflicts"] = int(counts["conflicts"]) + 1
+        db.commit()
+        db.expire_all()
     return counts
 
 
@@ -652,6 +718,16 @@ def key_status(db: Session) -> dict:
             legacy_entries += count
         label = kek_id if secret_format == 2 else (kek_id or "legacy")
         entries_by_kid[label] = entries_by_kid.get(label, 0) + count
+    for secret_format, kek_id, count in db.execute(
+        select(
+            ModelProviderKey.secret_format,
+            ModelProviderKey.secret_kek_id,
+            func.count(),
+        ).group_by(ModelProviderKey.secret_format, ModelProviderKey.secret_kek_id)
+    ):
+        if secret_format != 2:
+            legacy_entries += count
+        entries_by_kid[kek_id] = entries_by_kid.get(kek_id, 0) + count
     result = {
         "active_kid": active_kid,
         "keys": key_ids,

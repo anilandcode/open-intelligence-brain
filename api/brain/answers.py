@@ -20,6 +20,8 @@ import logging
 import re
 from dataclasses import dataclass
 
+from sqlalchemy.orm import object_session
+
 from .config import get_settings
 from .llm import get_chat_model
 from .models import Knowledge
@@ -101,8 +103,8 @@ def _clean_text(value: object) -> str:
 def write_answer(question: str, items: list[Knowledge]) -> WrittenAnswer | None:
     """A checked, cited answer from `items`, or None to fall back to quoting."""
     settings = get_settings()
-    model = get_chat_model()
-    if model is None or not items or not settings.llm_write_answers:
+    model = get_chat_model(object_session(items[0]), items[0].workspace_id) if items else None
+    if model is None or not settings.llm_write_answers:
         return None
     by_id = {item.id: item for item in items}
     listing = "\n".join(

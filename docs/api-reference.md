@@ -339,6 +339,21 @@ These operations require both `work:execute` and `memory:read`. See [external wo
 | `GET` | `/api/v1/admin/vault/status` | 200 | Vault status |
 | `POST` | `/api/v1/admin/vault/rotate` | 200 | Rewrap stored secrets with the active vault key; requires owner access |
 
+### Model providers
+
+Owner or admin only. API keys are accepted and never returned.
+
+| Method | Path | Success | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/model-providers` | 200 | List providers in fallback order |
+| `POST` | `/api/v1/model-providers` | 201 | Add a provider and its keys |
+| `PUT` | `/api/v1/model-providers/order` | 200 | Set the fallback order |
+| `PATCH` | `/api/v1/model-providers/{provider_id}` | 200 | Update, enable or disable a provider |
+| `DELETE` | `/api/v1/model-providers/{provider_id}` | 204 | Delete a provider and its keys |
+| `POST` | `/api/v1/model-providers/{provider_id}/keys` | 201 | Add a key to the pool |
+| `DELETE` | `/api/v1/model-providers/{provider_id}/keys/{key_id}` | 204 | Delete a key |
+| `POST` | `/api/v1/model-providers/{provider_id}/test` | 200 | Try each key with a fixed prompt |
+
 ### Legacy MCP HTTP adapter
 
 | Method | Path | Success | Description |

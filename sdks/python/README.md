@@ -110,6 +110,22 @@ with BrainClient(base_url="http://localhost:8000", api_key="your-token") as brai
 The existing `Brain` name remains an alias; provide either `api_key` or
 `session`, never both.
 
+## Model providers
+
+Add any number of OpenAI-compatible endpoints. Enabled ones are tried in order;
+a rate-limited or rejected key hands over to the provider's next key, and any
+other failure to the next provider. Keys are read from stdin, sealed in the
+server vault and never returned. Owner or admin only.
+
+```bash
+printf '%s' "$KEY_A" | openbrain models add primary --base-url https://api.openai.com/v1 --model gpt-4o-mini --key-stdin
+openbrain models add local --base-url http://127.0.0.1:11434/v1 --model llama3.2
+printf '%s' "$KEY_B" | openbrain models key-add <provider-id> --key-stdin --label backup
+openbrain models test <provider-id>
+openbrain models order <provider-id> <provider-id>
+openbrain models list
+```
+
 ## Connected tools
 
 The SDK and CLI use the existing plugin, connection, tool, and approval APIs.
