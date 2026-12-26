@@ -333,10 +333,13 @@ export interface AgentDefinition {
   max_sensitivity: JobSensitivity;
   step_budget: number;
   requires: string[];
+  /** Whether outside workers may run this agent's step. Never true for the Verifier. */
+  external_allowed: boolean;
 }
 
 export interface AgentDefinitionUpdate {
   enabled?: boolean;
+  external_allowed?: boolean;
   max_sensitivity?: JobSensitivity;
 }
 
@@ -353,6 +356,122 @@ export interface AgentRunCreate {
   spend_budget?: number;
   fanout_budget?: number;
   max_attempts?: number;
+  /** Offer these agents' steps to outside workers instead of running them built in. */
+  external_agents?: ExternalAgentKey[];
+  /** Reserve the offered steps for workers that claim with this client label. */
+  external_client?: string;
+  /** Fall back to the built-in agent when nobody claims a step in this time. */
+  external_claim_timeout_seconds?: number;
+  /** How many independent sub-runs may execute at once (default 4). */
+  parallelism?: number;
+}
+
+export type ExternalAgentKey = "researcher" | "summarizer";
+
+export interface AgentWorkClaim {
+  /** A stable name for this worker; shown on the run as `ext:<worker_id>`. */
+  worker_id: string;
+  client?: string;
+  agents?: ExternalAgentKey[];
+  job_id?: string;
+  run_id?: string;
+  lease_seconds?: number;
+}
+
+export interface AgentWorkCandidate {
+  question: string;
+  knowledge_id: string;
+  statement: string;
+  source_id: string;
+  source_title: string;
+  excerpt: string;
+}
+
+export interface AgentWorkItem {
+  work_id: string;
+  run_id: string;
+  job_id: string;
+  job_title: string;
+  agent: ExternalAgentKey;
+  agent_version: number;
+  question: string;
+  attempt: number;
+  max_attempts: number;
+  /** Shown once. Send it with every heartbeat and with the result. */
+  lease_token: string;
+  lease_expires_at: string;
+  heartbeat_seconds: number;
+  deadline: string;
+  step_budget: number;
+  spend_budget: number;
+  max_sensitivity: JobSensitivity;
+  instructions: string;
+  result_shape: Record<string, unknown>;
+  inputs: Record<string, unknown>;
+  candidates: AgentWorkCandidate[];
+}
+
+export interface AgentWorkClaimResponse {
+  work: AgentWorkItem | null;
+  offered: number;
+}
+
+export interface AgentWorkOffer {
+  work_id: string;
+  run_id: string;
+  job_id: string;
+  agent: string;
+  question: string;
+  state: "offered" | "claimed";
+  assigned_client: string | null;
+  worker: string | null;
+  attempt_count: number;
+  max_attempts: number;
+  offered_at: string | null;
+  lease_expires_at: string | null;
+  heartbeat_at: string | null;
+  progress: string;
+}
+
+export interface AgentWorkHeartbeat {
+  lease_token: string;
+  progress?: string;
+  lease_seconds?: number;
+}
+
+export interface AgentWorkLease {
+  work_id: string;
+  status: string;
+  lease_expires_at: string | null;
+  /** When the run's time budget ends. */
+  deadline: string | null;
+}
+
+export interface AgentWorkOutput {
+  /** Researcher: which candidate knowledge answers each sub-question. */
+  findings?: { question: string; knowledge_ids: string[] }[];
+  /** Summarizer: claims, each citing evidence the Researcher found. */
+  claims?: { text: string; knowledge_ids: string[] }[];
+  open_questions?: string[];
+}
+
+export interface AgentWorkResult {
+  lease_token: string;
+  status?: "completed" | "failed";
+  output?: AgentWorkOutput;
+  error?: string;
+  steps?: { tool: string; summary: string; cost?: number }[];
+}
+
+export interface AgentWorkResultResponse {
+  work_id: string;
+  run_id: string;
+  status: string;
+  reason: string;
+  /** True when this result was already recorded; nothing changed. */
+  duplicate: boolean;
+  /** Citations and claims the run's scope did not allow. */
+  dropped: string[];
 }
 
 export interface AgentRunStep {
@@ -408,6 +527,17 @@ export interface AgentRun {
   output: Record<string, unknown>;
   attempts: AgentRunAttempt[];
   children: AgentRun[];
+  /** 1 for an agent step, 2 for a sub-run that step fanned out to. */
+  depth?: number;
+  /** "external" when the step is offered to or was done by an outside worker. */
+  executor?: "builtin" | "external";
+  assigned_client?: string | null;
+  leased_by?: string | null;
+  heartbeat_at?: string | null;
+  /** Set once the run reached this step and outside workers can claim it. */
+  offered_at?: string | null;
+  progress?: string;
+  parallelism?: number;
 }
 
 export interface AgentRunDelivery {
@@ -852,6 +982,31 @@ export class BrainClient {
   /** Cancel a run and its unfinished child runs. */
   async cancelAgentRun(runId: string): Promise<AgentRun> {
     return this.request<AgentRun>("POST", `/api/v1/agent-runs/${encodeURIComponent(runId)}/cancel`);
+  }
+
+  /** List steps offered to outside workers or claimed by one. */
+  async listAgentWork(options: { limit?: number } = {}): Promise<AgentWorkOffer[]> {
+    return this.request<AgentWorkOffer[]>("GET", "/api/v1/agent-work", undefined, { limit: options.limit });
+  }
+
+  /** Take one offered step. `work` is null when nothing is on offer. */
+  async claimAgentWork(payload: AgentWorkClaim): Promise<AgentWorkClaimResponse> {
+    return this.request<AgentWorkClaimResponse>("POST", "/api/v1/agent-work/claim", payload);
+  }
+
+  /** Keep a claim alive. A 409 means stop: the lease moved or the run ended. */
+  async heartbeatAgentWork(workId: string, payload: AgentWorkHeartbeat): Promise<AgentWorkLease> {
+    return this.request<AgentWorkLease>("POST", `/api/v1/agent-work/${encodeURIComponent(workId)}/heartbeat`, payload);
+  }
+
+  /** Report a step's result. It is stored once, as an unreviewed draft. */
+  async submitAgentWorkResult(workId: string, payload: AgentWorkResult): Promise<AgentWorkResultResponse> {
+    return this.request<AgentWorkResultResponse>("POST", `/api/v1/agent-work/${encodeURIComponent(workId)}/result`, payload);
+  }
+
+  /** Hand a claimed step back so another worker can take it. */
+  async releaseAgentWork(workId: string, payload: { lease_token: string; reason?: string }): Promise<AgentWorkResultResponse> {
+    return this.request<AgentWorkResultResponse>("POST", `/api/v1/agent-work/${encodeURIComponent(workId)}/release`, payload);
   }
 
   /** Stage a run's verified draft as an external write. It runs only after a person approves it. */

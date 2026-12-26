@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from threading import Lock
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +34,9 @@ ORCHESTRATOR = "orchestrator"
 # and an external write exists only as a staged action a person approves.
 ALLOWED_TOOL_CLASSES = frozenset({"knowledge_read", "job_draft", "staged_external_write"})
 FORBIDDEN_TOOL_CLASSES = frozenset({"approval", "canonical_write", "external_write"})
+# Steps an outside worker may take. Verification always stays built in, so a
+# worker's draft is checked by code the workspace runs itself.
+EXTERNAL_AGENTS = ("researcher", "summarizer")
 EVIDENCE_PER_QUESTION = 3
 MAX_SUB_QUESTIONS = 4
 
@@ -43,13 +47,40 @@ class BudgetExhausted(Exception):
         self.budget = budget
 
 
+class BudgetLedger:
+    """What is left of a run's step and spend budgets, shared by sub-runs that
+    execute at the same time so together they cannot overspend it."""
+
+    def __init__(self, steps: int, spend: int):
+        self._lock = Lock()
+        self.steps = steps
+        self.spend = spend
+
+    def charge(self, cost: int) -> None:
+        with self._lock:
+            if self.steps <= 0:
+                raise BudgetExhausted("step")
+            if cost > self.spend:
+                raise BudgetExhausted("spend")
+            self.steps -= 1
+            self.spend -= cost
+
+
 class RunContext:
     """Charges every step against the run's step, time and spend budgets."""
 
-    def __init__(self, *, step_budget: int, spend_budget: int, deadline_passed: Callable[[], bool]):
+    def __init__(
+        self,
+        *,
+        step_budget: int,
+        spend_budget: int,
+        deadline_passed: Callable[[], bool],
+        ledger: BudgetLedger | None = None,
+    ):
         self.step_budget = step_budget
         self.spend_budget = spend_budget
         self.deadline_passed = deadline_passed
+        self.ledger = ledger
         self.steps: list[dict] = []
         self.spend = 0
 
@@ -60,6 +91,8 @@ class RunContext:
             raise BudgetExhausted("step")
         if self.spend + cost > self.spend_budget:
             raise BudgetExhausted("spend")
+        if self.ledger is not None:
+            self.ledger.charge(cost)
         self.spend += cost
         self.steps.append({"tool": tool, "summary": summary[:400], "cost": cost})
 
@@ -143,6 +176,22 @@ def run_researcher(
             cost=len(part) + sum(len(evidence[i]["statement"]) for i in cited),
         )
         findings.append({"question": part, "knowledge_ids": cited, "abstained": not cited})
+    return {
+        "question": question,
+        "sub_questions": findings,
+        "evidence": list(evidence.values()),
+        "abstained": not evidence,
+    }
+
+
+def merge_research(question: str, parts: list[dict]) -> dict:
+    """Join the results of sub-runs that each researched one sub-question."""
+    evidence: dict[str, dict] = {}
+    findings = []
+    for part in parts:
+        findings.extend(part.get("sub_questions") or [])
+        for row in part.get("evidence") or []:
+            evidence.setdefault(row["knowledge_id"], row)
     return {
         "question": question,
         "sub_questions": findings,
@@ -342,6 +391,10 @@ def ensure_builtin_agents(db: Session, workspace_id: str) -> dict[str, AgentDefi
                             step_budget=agent.step_budget,
                             # A new version inherits the admin's switch and ceiling.
                             enabled=previous.enabled if previous else True,
+                            external_allowed=(
+                                agent.key in EXTERNAL_AGENTS
+                                and (previous.external_allowed if previous else True)
+                            ),
                             max_sensitivity=previous.max_sensitivity if previous else "private",
                             created_at=now_utc(),
                             updated_at=now_utc(),

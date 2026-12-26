@@ -466,6 +466,27 @@ def ensure_agent_tables() -> None:
         engine,
         tables=[AgentDefinition.__table__, AgentRun.__table__, RunAttempt.__table__],
     )
+    # External worker protocol and parallel sub-runs. Additive and idempotent.
+    columns = _existing_columns(engine)
+    with engine.begin() as connection:
+        for table, column, sql_type in (
+            ("agent_definitions", "external_allowed", "BOOLEAN NOT NULL DEFAULT true"),
+            ("agent_runs", "executor", "VARCHAR(16) NOT NULL DEFAULT 'builtin'"),
+            ("agent_runs", "assigned_client", "VARCHAR(80)"),
+            ("agent_runs", "offered_at", "TIMESTAMP WITH TIME ZONE"),
+            ("agent_runs", "lease_token_hash", "VARCHAR(64)"),
+            ("agent_runs", "heartbeat_at", "TIMESTAMP WITH TIME ZONE"),
+            ("agent_runs", "progress", "VARCHAR(400) NOT NULL DEFAULT ''"),
+            ("agent_runs", "parallelism", "INTEGER NOT NULL DEFAULT 4"),
+        ):
+            if table in columns and column not in columns[table]:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_agent_runs_work "
+                "ON agent_runs (workspace_id, executor, status)"
+            )
+        )
 
 
 def ensure_timeline_schema() -> None:

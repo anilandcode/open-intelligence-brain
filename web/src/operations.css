@@ -142,6 +142,15 @@
 .agent-tree > li { display: grid; gap: 6px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
 .agent-attempt { display: grid; gap: 4px; padding-inline-start: 10px; font-size: 13px; }
 .agent-fallbacks { color: var(--amber); }
+.agent-subruns { margin-inline-start: 4px; }
+.agent-subruns > li { border-inline-start-style: dashed; }
+.agent-subruns strong { overflow-wrap: anywhere; }
+.agent-parallel { margin: 0; }
+.agent-outside { background: var(--amber-soft); color: var(--amber); }
+.agent-external { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.agent-external legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.agent-external .section-sub { margin: 0; }
+.job-form .agent-toggle input { flex: none; width: auto; }
 .agent-registry { margin-top: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
 .agent-registry > :is(h3, p) { grid-column: 1 / -1; }
 .agent-card { display: grid; gap: 8px; min-width: 0; }

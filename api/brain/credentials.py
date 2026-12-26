@@ -43,6 +43,7 @@ KNOWN_SCOPES: frozenset[str] = frozenset(
         "tools:run",
         "turns:read",
         "turns:execute",
+        "work:execute",
         "admin",
     }
 )

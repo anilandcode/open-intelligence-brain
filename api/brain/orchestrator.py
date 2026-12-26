@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -24,19 +25,31 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess, read_actor, require_scope
+from .access import (
+    SENSITIVITY_RANK,
+    ReadScope,
+    WorkspaceAccess,
+    read_actor,
+    require_scope,
+    set_workspace_context,
+)
 from .agents_registry import (
     BUILTIN_AGENTS,
+    EXTERNAL_AGENTS,
     FORBIDDEN_TOOL_CLASSES,
     ORCHESTRATOR,
     BudgetExhausted,
+    BudgetLedger,
     RouteRefused,
     RunContext,
+    decompose,
     ensure_builtin_agents,
     lowest_sensitivity,
+    merge_research,
     route,
 )
 from .credentials import api_credential_is_active
+from .database import SessionLocal
 from .jobs import _read_job, _scope
 from .models import (
     AgentDefinition,
@@ -55,6 +68,10 @@ OPEN = ("pending", "running")
 TERMINAL = ("completed", "failed", "cancelled", "skipped")
 LEASE_SECONDS = 120
 MAX_FANOUT = 8
+# A root parked on an outside worker carries this in `leased_by`. It is
+# re-checked this often so an expired lease or a passed deadline is noticed.
+WAITING = "waiting:external"
+WAIT_POLL_SECONDS = 15
 
 ClientLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
@@ -72,6 +89,15 @@ class RunCreate(BaseModel):
     spend_budget: int = Field(default=20_000, ge=1, le=200_000)
     fanout_budget: int = Field(default=3, ge=1, le=MAX_FANOUT)
     max_attempts: int = Field(default=3, ge=1, le=10)
+    # Steps to hand to an outside worker instead of the built-in agent.
+    external_agents: list[Literal["researcher", "summarizer"]] = Field(
+        default_factory=list, max_length=2
+    )
+    # Only a worker identifying as this client may take them. None means any.
+    external_client: ClientLabel | None = None
+    # Run the step built in if no outside worker takes it within this long.
+    external_claim_timeout_seconds: int | None = Field(default=None, ge=1, le=3_600)
+    parallelism: int = Field(default=4, ge=1, le=MAX_FANOUT)
 
 
 class AttemptRead(BaseModel):
@@ -89,8 +115,17 @@ class RunRead(BaseModel):
     job_id: str
     parent_run_id: str | None
     ordinal: int
+    depth: int
     agent_key: str
     agent_version: int
+    executor: str
+    assigned_client: str | None
+    leased_by: str | None
+    lease_expires_at: datetime | None
+    offered_at: datetime | None
+    heartbeat_at: datetime | None
+    progress: str
+    parallelism: int
     status: str
     stop_reason: str
     question: str
@@ -130,12 +165,14 @@ class AgentRead(BaseModel):
     max_sensitivity: str
     step_budget: int
     requires: list[str]
+    external_allowed: bool
 
 
 class AgentUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = None
+    external_allowed: bool | None = None
     max_sensitivity: Literal["public", "internal", "private"] | None = None
 
 
@@ -172,7 +209,18 @@ def _read(run: AgentRun) -> RunRead:
     return RunRead.model_validate(run, from_attributes=True)
 
 
-def _detail(db: Session, run: AgentRun, children: list[AgentRun]) -> RunDetail:
+def _detail(
+    db: Session, run: AgentRun, tree: dict[str | None, list[AgentRun]] | None = None
+) -> RunDetail:
+    if tree is None:
+        tree = {}
+        for row in db.scalars(
+            select(AgentRun)
+            .where(AgentRun.root_run_id == (run.root_run_id or run.id), AgentRun.id != run.id)
+            .order_by(AgentRun.ordinal)
+            .execution_options(populate_existing=True)
+        ):
+            tree.setdefault(row.parent_run_id, []).append(row)
     attempts = db.scalars(
         select(RunAttempt).where(RunAttempt.run_id == run.id).order_by(RunAttempt.number)
     )
@@ -192,7 +240,7 @@ def _detail(db: Session, run: AgentRun, children: list[AgentRun]) -> RunDetail:
             )
             for a in attempts
         ],
-        children=[_detail(db, child, []) for child in children],
+        children=[_detail(db, child, tree) for child in tree.get(run.id, [])],
     )
 
 
@@ -222,6 +270,7 @@ def _agent_read(row: AgentDefinition) -> AgentRead:
         max_sensitivity=row.max_sensitivity,
         step_budget=row.step_budget,
         requires=list(builtin.requires) if builtin else [],
+        external_allowed=bool(row.external_allowed) and row.key in EXTERNAL_AGENTS,
     )
 
 
@@ -246,6 +295,12 @@ def update_agent(db: Session, access: WorkspaceAccess, key: str, payload: AgentU
         row.enabled = payload.enabled
     if payload.max_sensitivity is not None:
         row.max_sensitivity = payload.max_sensitivity
+    if payload.external_allowed is not None:
+        if payload.external_allowed and key not in EXTERNAL_AGENTS:
+            raise HTTPException(
+                status_code=422, detail=f"{row.name} always runs built in; it cannot be handed out"
+            )
+        row.external_allowed = payload.external_allowed
     row.updated_at = now_utc()
     audit(
         db,
@@ -299,6 +354,36 @@ def dispatch_run(db: Session, access: WorkspaceAccess, payload: RunCreate) -> Ru
         routing["fallbacks"].append(
             f"fanout_budget: {', '.join(dropped)} not dispatched (limit {payload.fanout_budget})"
         )
+    # A step leaves the built-in worker only when the caller asked and an admin
+    # allows it; every refusal is recorded rather than silently ignored.
+    external = []
+    for key in dict.fromkeys(payload.external_agents):
+        if key not in plan:
+            routing["fallbacks"].append(f"{key}_external: not in the plan; nothing was handed out")
+        elif not definitions[key].external_allowed:
+            routing["fallbacks"].append(
+                f"{key}_external_disabled: an admin keeps this agent built in"
+            )
+        else:
+            external.append(key)
+    if external:
+        routing["external"] = {
+            "agents": external,
+            "client": payload.external_client,
+            "claim_timeout_seconds": payload.external_claim_timeout_seconds,
+        }
+    # Each sub-question is an independent read, so it gets its own sub-run.
+    parts = decompose(question) if "researcher" in plan else []
+    if len(parts) > payload.fanout_budget:
+        routing["fallbacks"].append(
+            f"fanout_budget: {len(parts)} sub-questions researched in one run "
+            f"(limit {payload.fanout_budget})"
+        )
+        parts = []
+    if len(parts) > 1:
+        routing["parallel"] = {"sub_runs": len(parts), "parallelism": payload.parallelism}
+    else:
+        parts = []
     # Authority is what the caller, the job and each agent all allow. None of
     # it comes from the request body or from anything a model wrote.
     ceiling = lowest_sensitivity(_caller_ceiling(scope), job.sensitivity)
@@ -316,6 +401,7 @@ def dispatch_run(db: Session, access: WorkspaceAccess, payload: RunCreate) -> Ru
         "spend_budget": payload.spend_budget,
         "fanout_budget": payload.fanout_budget,
         "max_attempts": payload.max_attempts,
+        "parallelism": payload.parallelism,
         "created_at": now,
         "updated_at": now,
     }
@@ -347,20 +433,44 @@ def dispatch_run(db: Session, access: WorkspaceAccess, payload: RunCreate) -> Ru
         return _duplicate(db, scope, existing, payload.job_id, question)
     for ordinal, key in enumerate(plan):
         definition = definitions[key]
-        db.add(
-            AgentRun(
-                id=new_id("run"),
-                parent_run_id=root.id,
-                root_run_id=root.id,
-                ordinal=ordinal,
-                depth=1,
-                agent_key=key,
-                agent_version=definition.version,
-                max_sensitivity=lowest_sensitivity(ceiling, definition.max_sensitivity),
-                step_budget=definition.step_budget,
-                **shared,
-            )
+        fanned = key == "researcher" and bool(parts)
+        outside = {
+            "executor": "external" if key in external else "builtin",
+            "assigned_client": payload.external_client if key in external else None,
+        }
+        step = {
+            "agent_key": key,
+            "agent_version": definition.version,
+            "max_sensitivity": lowest_sensitivity(ceiling, definition.max_sensitivity),
+            "step_budget": definition.step_budget,
+        }
+        child = AgentRun(
+            id=new_id("run"),
+            parent_run_id=root.id,
+            root_run_id=root.id,
+            ordinal=ordinal,
+            depth=1,
+            **step,
+            # A fanned-out step only merges its sub-runs; they carry the work.
+            **({} if fanned else outside),
+            **shared,
         )
+        db.add(child)
+        if fanned:
+            db.flush()
+            for index, part in enumerate(parts):
+                db.add(
+                    AgentRun(
+                        id=new_id("run"),
+                        parent_run_id=child.id,
+                        root_run_id=root.id,
+                        ordinal=index,
+                        depth=2,
+                        **step,
+                        **outside,
+                        **{**shared, "question": part},
+                    )
+                )
     audit(
         db,
         scope.workspace_id,
@@ -371,7 +481,7 @@ def dispatch_run(db: Session, access: WorkspaceAccess, payload: RunCreate) -> Ru
         actor=access,
     )
     db.commit()
-    return _detail(db, root, _children(db, root.id))
+    return _detail(db, root)
 
 
 def _duplicate(
@@ -383,7 +493,7 @@ def _duplicate(
         )
     if existing.max_sensitivity not in scope.permitted:
         raise _not_found()
-    return _detail(db, existing, _children(db, existing.id))
+    return _detail(db, existing)
 
 
 def _read_root(db: Session, scope: ReadScope, run_id: str) -> AgentRun:
@@ -406,7 +516,7 @@ def inspect_run(db: Session, access: WorkspaceAccess, run_id: str) -> RunDetail:
     scope = _scope(db, access)
     root = _read_root(db, scope, run_id)
     require_scope(access, "turns:read")
-    return _detail(db, root, _children(db, root.id))
+    return _detail(db, root)
 
 
 def list_runs(
@@ -418,7 +528,7 @@ def list_runs(
     if job_id:
         statement = statement.where(AgentRun.job_id == job_id)
     roots = db.scalars(statement.order_by(AgentRun.created_at.desc(), AgentRun.id).limit(limit))
-    return [_detail(db, root, _children(db, root.id)) for root in roots]
+    return [_detail(db, root) for root in roots]
 
 
 def cancel_run(db: Session, access: WorkspaceAccess, run_id: str) -> RunDetail:
@@ -435,6 +545,7 @@ def cancel_run(db: Session, access: WorkspaceAccess, run_id: str) -> RunDetail:
             stop_reason="cancelled_by_user",
             leased_by=None,
             lease_expires_at=None,
+            progress="",
             finished_at=now,
             updated_at=now,
         )
@@ -454,7 +565,7 @@ def cancel_run(db: Session, access: WorkspaceAccess, run_id: str) -> RunDetail:
     db.commit()
     db.expire_all()
     root = _read_root(db, scope, root.id)
-    return _detail(db, root, _children(db, root.id))
+    return _detail(db, root)
 
 
 def stage_delivery(
@@ -600,6 +711,78 @@ def _authority(db: Session, run: AgentRun) -> ReadScope | None:
     return ReadScope(run.workspace_id, role, ceiling)
 
 
+def settle_run(
+    db: Session,
+    root_id: str,
+    run: AgentRun,
+    attempt_id: str | None,
+    status: str,
+    reason: str,
+    *,
+    steps: list[dict] | None = None,
+    charged_steps: int = 0,
+    spend: int = 0,
+    output: dict | None = None,
+    detail: str = "",
+    started_at: datetime | None = None,
+    finished_at: datetime | None = None,
+) -> None:
+    """Write one run's outcome and charge its budgets up the tree.
+
+    The caller owns the fence (the root lease, or an outside worker's token)
+    and the commit.
+    """
+    now = now_utc()
+    values: dict[str, Any] = {
+        "status": status,
+        "stop_reason": reason,
+        "steps_used": AgentRun.steps_used + charged_steps,
+        "spend_used": AgentRun.spend_used + spend,
+        "updated_at": now,
+    }
+    if status in TERMINAL:
+        values["finished_at"] = finished_at or now
+    if output is not None:
+        values["output_json"] = json.dumps(output, ensure_ascii=False)
+    if run.executor == "external":
+        values.update(leased_by=None, lease_expires_at=None, progress="")
+    db.execute(
+        update(AgentRun)
+        .where(AgentRun.id == run.id, AgentRun.status.in_(OPEN))
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    charged = [root_id] + ([run.parent_run_id] if run.depth > 1 else [])
+    db.execute(
+        update(AgentRun)
+        .where(AgentRun.id.in_(charged))
+        .values(
+            steps_used=AgentRun.steps_used + charged_steps, spend_used=AgentRun.spend_used + spend
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if attempt_id is not None:
+        closed: dict[str, Any] = {
+            "status": "completed" if status == "completed" else "failed",
+            "detail": detail or reason,
+            "steps_json": json.dumps(steps or []),
+            "finished_at": finished_at or now,
+        }
+        if started_at is not None:
+            closed["started_at"] = started_at
+        db.execute(update(RunAttempt).where(RunAttempt.id == attempt_id).values(**closed))
+
+
+def wake_root(db: Session, root_id: str) -> None:
+    """Let the built-in worker pick a parked run up on its next sweep."""
+    db.execute(
+        update(AgentRun)
+        .where(AgentRun.id == root_id, AgentRun.status == "running", AgentRun.leased_by == WAITING)
+        .values(leased_by=None, lease_expires_at=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
 def _finish_child(
     db: Session,
     root: AgentRun,
@@ -611,45 +794,27 @@ def _finish_child(
     ctx: RunContext | None = None,
     output: dict | None = None,
     detail: str = "",
+    *,
+    steps: list[dict] | None = None,
+    started_at: datetime | None = None,
+    finished_at: datetime | None = None,
 ) -> None:
     _hold(db, root.id, worker_id)
-    now = now_utc()
-    steps = len(ctx.steps) if ctx else 0
-    spend = ctx.spend if ctx else 0
-    values: dict[str, Any] = {
-        "status": status,
-        "stop_reason": reason,
-        "steps_used": AgentRun.steps_used + steps,
-        "spend_used": AgentRun.spend_used + spend,
-        "updated_at": now,
-    }
-    if status in TERMINAL:
-        values["finished_at"] = now
-    if output is not None:
-        values["output_json"] = json.dumps(output, ensure_ascii=False)
-    db.execute(
-        update(AgentRun)
-        .where(AgentRun.id == child.id, AgentRun.status.in_(OPEN))
-        .values(**values)
-        .execution_options(synchronize_session=False)
+    settle_run(
+        db,
+        root.id,
+        child,
+        attempt.id if attempt else None,
+        status,
+        reason,
+        steps=steps if steps is not None else (ctx.steps if ctx else []),
+        charged_steps=len(ctx.steps) if ctx else 0,
+        spend=ctx.spend if ctx else 0,
+        output=output,
+        detail=detail,
+        started_at=started_at,
+        finished_at=finished_at,
     )
-    db.execute(
-        update(AgentRun)
-        .where(AgentRun.id == root.id)
-        .values(steps_used=AgentRun.steps_used + steps, spend_used=AgentRun.spend_used + spend)
-        .execution_options(synchronize_session=False)
-    )
-    if attempt is not None:
-        db.execute(
-            update(RunAttempt)
-            .where(RunAttempt.id == attempt.id)
-            .values(
-                status="completed" if status == "completed" else "failed",
-                detail=detail or reason,
-                steps_json=json.dumps(ctx.steps if ctx else []),
-                finished_at=now,
-            )
-        )
     db.commit()
 
 
@@ -786,8 +951,16 @@ def _finish_root(db: Session, root: AgentRun, worker_id: str, status: str, reaso
     now = now_utc()
     db.execute(
         update(AgentRun)
-        .where(AgentRun.parent_run_id == root.id, AgentRun.status.in_(OPEN))
-        .values(status="skipped", stop_reason=reason, finished_at=now, updated_at=now)
+        .where(AgentRun.root_run_id == root.id, AgentRun.id != root.id, AgentRun.status.in_(OPEN))
+        .values(
+            status="skipped",
+            stop_reason=reason,
+            leased_by=None,
+            lease_expires_at=None,
+            progress="",
+            finished_at=now,
+            updated_at=now,
+        )
         .execution_options(synchronize_session=False)
     )
     children = _children(db, root.id)
@@ -829,6 +1002,280 @@ def execute_run(db: Session, root_id: str, worker_id: str) -> str:
         return "lost"
 
 
+def _subruns(db: Session, root_id: str) -> dict[str, list[AgentRun]]:
+    """Sub-runs of each step of a run, by the step they belong to."""
+    tree: dict[str, list[AgentRun]] = {}
+    for row in db.scalars(
+        select(AgentRun)
+        .where(AgentRun.root_run_id == root_id, AgentRun.depth == 2)
+        .order_by(AgentRun.ordinal)
+        .execution_options(populate_existing=True)
+    ):
+        tree.setdefault(row.parent_run_id, []).append(row)
+    return tree
+
+
+def _offer(
+    db: Session, root: AgentRun, unit: AgentRun, worker_id: str, claim_timeout: int | None
+) -> str:
+    """Keep one step on offer to outside workers.
+
+    Returns "waiting" while a worker has it or may still take it, "builtin"
+    once nobody took it in time, or "failed" when it is out of attempts.
+    """
+    _hold(db, root.id, worker_id)
+    now = now_utc()
+    if unit.status == "running":
+        if (aware_utc(unit.lease_expires_at) or now) > now:
+            db.commit()
+            return "waiting"
+        # The worker stopped renewing: take the step back and offer it again.
+        taken = db.execute(
+            update(AgentRun)
+            .where(
+                AgentRun.id == unit.id,
+                AgentRun.status == "running",
+                AgentRun.lease_token_hash == unit.lease_token_hash,
+                AgentRun.lease_expires_at <= now,
+            )
+            .values(
+                status="pending",
+                leased_by=None,
+                lease_expires_at=None,
+                lease_token_hash=None,
+                progress="",
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if not taken.rowcount:
+            db.commit()
+            return "waiting"
+        db.execute(
+            update(RunAttempt)
+            .where(RunAttempt.run_id == unit.id, RunAttempt.status == "running")
+            .values(
+                status="abandoned",
+                detail="The outside worker stopped renewing its lease; the step was offered again.",
+                finished_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        db.refresh(unit)
+    if unit.attempt_count >= unit.max_attempts:
+        db.commit()
+        return "failed"
+    offered = aware_utc(unit.offered_at)
+    if offered is None:
+        db.execute(
+            update(AgentRun)
+            .where(AgentRun.id == unit.id, AgentRun.offered_at.is_(None))
+            .values(offered_at=now, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        offered = now
+    if claim_timeout is not None and offered + timedelta(seconds=claim_timeout) <= now:
+        back = db.execute(
+            update(AgentRun)
+            .where(
+                AgentRun.id == unit.id, AgentRun.status == "pending", AgentRun.leased_by.is_(None)
+            )
+            .values(executor="builtin", updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if back.rowcount:
+            _add_fallback(
+                db,
+                root,
+                f"{unit.agent_key}_external_unclaimed: no outside worker took it within "
+                f"{claim_timeout}s; ran built in",
+            )
+            db.commit()
+            db.refresh(unit)
+            return "builtin"
+    db.commit()
+    return "waiting"
+
+
+def _park(db: Session, root: AgentRun, worker_id: str, deadline: datetime) -> None:
+    """Give the run back while an outside worker holds a step.
+
+    It is picked up again when the worker reports, or after a short wait so an
+    expired lease, an unclaimed offer or a passed deadline is noticed.
+    """
+    again = min(now_utc() + timedelta(seconds=WAIT_POLL_SECONDS), deadline)
+    db.execute(
+        update(AgentRun)
+        .where(
+            AgentRun.id == root.id, AgentRun.status == "running", AgentRun.leased_by == worker_id
+        )
+        .values(leased_by=WAITING, lease_expires_at=again)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+
+def _run_unit(
+    db: Session | None, agent, scope: ReadScope, unit: AgentRun, outputs: dict, ctx: RunContext
+) -> dict:
+    """Run one built-in step and report what happened instead of raising."""
+    started = now_utc()
+    result: dict[str, Any] = {"ctx": ctx, "started_at": started, "output": None, "error": None}
+    try:
+        if db is not None:
+            result["output"] = agent.run(db, scope, unit.question, dict(outputs), ctx)
+        else:
+            # A sub-run executing beside others reads on its own connection.
+            with SessionLocal() as session:
+                set_workspace_context(session, unit.workspace_id)
+                result["output"] = agent.run(session, scope, unit.question, dict(outputs), ctx)
+    except (BudgetExhausted, _Lost) as exc:
+        result["error"] = exc
+    except Exception as exc:  # noqa: BLE001 - one agent failing must not kill the worker
+        result["error"] = exc
+    result["finished_at"] = now_utc()
+    return result
+
+
+def _merge_attempt(
+    db: Session, child: AgentRun, parts: list[AgentRun], worker_id: str
+) -> RunAttempt:
+    """The record of a fanned-out step: it spans its sub-runs and only merges them."""
+    attempt = RunAttempt(
+        id=new_id("att"),
+        run_id=child.id,
+        number=child.attempt_count + 1,
+        worker_id=worker_id,
+        started_at=min((p.started_at for p in parts if p.started_at), default=now_utc()),
+    )
+    db.add(attempt)
+    db.execute(
+        update(AgentRun)
+        .where(AgentRun.id == child.id)
+        .values(attempt_count=attempt.number, started_at=attempt.started_at)
+        .execution_options(synchronize_session=False)
+    )
+    db.flush()
+    return attempt
+
+
+def _run_local(
+    db: Session,
+    root: AgentRun,
+    units: list[AgentRun],
+    agent,
+    scope: ReadScope,
+    outputs: dict,
+    worker_id: str,
+    deadline_passed,
+) -> tuple[str, str]:
+    """Run built-in steps, side by side when there is more than one.
+
+    Steps given here are independent reads: none needs another's result.
+    Returns the outcome and, when a step failed for good, why.
+    """
+    attempts: dict[str, RunAttempt] = {}
+    for unit in units:
+        attempt = _begin_attempt(db, root, unit, worker_id)
+        if attempt is None:
+            _finish_child(db, root, unit, None, worker_id, "failed", "attempts_exhausted")
+            return "failed", "attempts_exhausted"
+        attempts[unit.id] = attempt
+    db.expire_all()
+    root = db.get(AgentRun, root.id)
+    steps_left = root.step_budget - root.steps_used
+    spend_left = root.spend_budget - root.spend_used
+    side_by_side = len(units) > 1 and root.parallelism > 1
+    ledger = BudgetLedger(steps_left, spend_left) if len(units) > 1 else None
+    contexts = [
+        RunContext(
+            step_budget=min(unit.step_budget, steps_left),
+            spend_budget=spend_left,
+            deadline_passed=deadline_passed,
+            ledger=ledger,
+        )
+        for unit in units
+    ]
+    if side_by_side:
+        with ThreadPoolExecutor(
+            max_workers=min(root.parallelism, len(units)), thread_name_prefix="subrun"
+        ) as pool:
+            futures = [
+                pool.submit(_run_unit, None, agent, scope, unit, outputs, ctx)
+                for unit, ctx in zip(units, contexts, strict=True)
+            ]
+            waiting = set(futures)
+            while waiting:
+                _, waiting = wait(waiting, timeout=LEASE_SECONDS / 4)
+                if waiting:
+                    _hold(db, root.id, worker_id)
+                    db.commit()
+        results = [future.result() for future in futures]
+    else:
+        results = [
+            _run_unit(db, agent, scope, unit, outputs, ctx)
+            for unit, ctx in zip(units, contexts, strict=True)
+        ]
+    if any(isinstance(result["error"], _Lost) for result in results):
+        raise _Lost()
+    if any(result["error"] is not None for result in results):
+        db.rollback()
+    # Land every finished step first, so a failure beside it never redoes it.
+    for unit, result in zip(units, results, strict=True):
+        if result["error"] is None:
+            _finish_child(
+                db,
+                root,
+                unit,
+                attempts[unit.id],
+                worker_id,
+                "completed",
+                "done",
+                result["ctx"],
+                result["output"],
+                started_at=result["started_at"] if side_by_side else None,
+                finished_at=result["finished_at"] if side_by_side else None,
+            )
+    outcome = "done"
+    for unit, result in zip(units, results, strict=True):
+        error = result["error"]
+        if error is None:
+            continue
+        attempt = attempts[unit.id]
+        if isinstance(error, BudgetExhausted):
+            reason = f"{error.budget}_budget_exhausted"
+            _finish_child(db, root, unit, attempt, worker_id, "failed", reason, result["ctx"])
+            return "failed", reason
+        detail = f"{type(error).__name__}: {error}"[:400]
+        if attempt.number >= unit.max_attempts:
+            _finish_child(
+                db,
+                root,
+                unit,
+                attempt,
+                worker_id,
+                "failed",
+                "attempts_exhausted",
+                result["ctx"],
+                detail=detail,
+            )
+            return "failed", "attempts_exhausted"
+        # Leave the step queued; the run is given back for redelivery below.
+        _finish_child(
+            db, root, unit, attempt, worker_id, "pending", "", result["ctx"], detail=detail
+        )
+        outcome = "retry"
+    if outcome == "retry":
+        db.execute(
+            update(AgentRun)
+            .where(AgentRun.id == root.id, AgentRun.leased_by == worker_id)
+            .values(leased_by=None, lease_expires_at=None)
+        )
+        db.commit()
+    return outcome, ""
+
+
 def _execute(db: Session, root_id: str, worker_id: str) -> str:
     db.expire_all()
     root = db.get(AgentRun, root_id)
@@ -836,16 +1283,25 @@ def _execute(db: Session, root_id: str, worker_id: str) -> str:
         return "lost"
     started = aware_utc(root.started_at) or now_utc()
     deadline = started + timedelta(seconds=root.time_budget_seconds)
+    claim_timeout = (_load(root.routing_json).get("external") or {}).get("claim_timeout_seconds")
 
     def deadline_passed() -> bool:
         return now_utc() >= deadline
 
+    def fail(reason: str) -> str:
+        _finish_root(db, root, worker_id, "failed", reason)
+        return "failed"
+
+    subruns = _subruns(db, root.id)
     outputs: dict[str, dict] = {}
     for child in _children(db, root.id):
         if child.status == "completed":
             # Finished before a restart: reuse the stored result, never redo it.
             outputs[child.agent_key] = _load(child.output_json)
             continue
+        if child.status == "failed":
+            # An outside worker's step ended between sweeps.
+            return fail(child.stop_reason or "agent_failed")
         if child.status in TERMINAL:
             continue
         agent = BUILTIN_AGENTS.get(child.agent_key)
@@ -860,8 +1316,7 @@ def _execute(db: Session, root_id: str, worker_id: str) -> str:
             _add_fallback(db, root, f"{child.agent_key}_disabled: disabled after dispatch; skipped")
             _finish_child(db, root, child, None, worker_id, "skipped", "agent_disabled")
             if child.agent_key == "researcher":
-                _finish_root(db, root, worker_id, "failed", "agent_disabled")
-                return "failed"
+                return fail("agent_disabled")
             continue
         if any(need not in outputs for need in agent.requires):
             _add_fallback(db, root, f"{child.agent_key}_skipped: an agent it needs did not run")
@@ -870,60 +1325,79 @@ def _execute(db: Session, root_id: str, worker_id: str) -> str:
         scope = _authority(db, child)
         if scope is None or not scope.permitted:
             _finish_child(db, root, child, None, worker_id, "failed", "access_revoked")
-            _finish_root(db, root, worker_id, "failed", "access_revoked")
-            return "failed"
+            return fail("access_revoked")
         if deadline_passed():
             _finish_child(db, root, child, None, worker_id, "failed", "time_budget_exhausted")
-            _finish_root(db, root, worker_id, "failed", "time_budget_exhausted")
-            return "failed"
-        attempt = _begin_attempt(db, root, child, worker_id)
-        if attempt is None:
-            _finish_child(db, root, child, None, worker_id, "failed", "attempts_exhausted")
-            _finish_root(db, root, worker_id, "failed", "attempts_exhausted")
-            return "failed"
-        root = db.get(AgentRun, root_id)
-        ctx = RunContext(
-            step_budget=min(child.step_budget, root.step_budget - root.steps_used),
-            spend_budget=root.spend_budget - root.spend_used,
-            deadline_passed=deadline_passed,
-        )
-        try:
-            output = agent.run(db, scope, child.question, dict(outputs), ctx)
-        except BudgetExhausted as exc:
-            db.rollback()
-            reason = f"{exc.budget}_budget_exhausted"
-            _finish_child(db, root, child, attempt, worker_id, "failed", reason, ctx)
-            _finish_root(db, root, worker_id, "failed", reason)
-            return "failed"
-        except _Lost:
-            raise
-        except Exception as exc:  # noqa: BLE001 - one agent failing must not kill the worker
-            db.rollback()
-            detail = f"{type(exc).__name__}: {exc}"[:400]
-            if attempt.number >= child.max_attempts:
-                _finish_child(
-                    db,
-                    root,
-                    child,
-                    attempt,
-                    worker_id,
-                    "failed",
-                    "attempts_exhausted",
-                    ctx,
-                    detail=detail,
+            return fail("time_budget_exhausted")
+        parts = subruns.get(child.id)
+        units = parts or [child]
+        failed = next((unit for unit in units if unit.status in TERMINAL[1:]), None)
+        if failed is not None:
+            reason = failed.stop_reason or "agent_failed"
+            _finish_child(db, root, child, None, worker_id, "failed", reason)
+            return fail(reason)
+        local, outside = [], False
+        for unit in units:
+            if unit.status not in OPEN:
+                continue
+            if unit.executor == "external" and not definition.external_allowed:
+                unit.executor = "builtin"
+                _add_fallback(
+                    db, root, f"{unit.agent_key}_external_disabled: an admin keeps it built in"
                 )
-                _finish_root(db, root, worker_id, "failed", "attempts_exhausted")
-                return "failed"
-            # Leave the child queued and give the run back for redelivery.
-            _finish_child(db, root, child, attempt, worker_id, "pending", "", ctx, detail=detail)
-            db.execute(
-                update(AgentRun)
-                .where(AgentRun.id == root.id, AgentRun.leased_by == worker_id)
-                .values(leased_by=None, lease_expires_at=None)
+                db.commit()
+            if unit.executor != "external":
+                local.append(unit)
+                continue
+            state = _offer(db, root, unit, worker_id, claim_timeout)
+            if state == "failed":
+                _finish_child(db, root, unit, None, worker_id, "failed", "attempts_exhausted")
+                if parts:
+                    _finish_child(db, root, child, None, worker_id, "failed", "attempts_exhausted")
+                return fail("attempts_exhausted")
+            if state == "builtin":
+                local.append(unit)
+            else:
+                outside = True
+        if local:
+            outcome, reason = _run_local(
+                db, root, local, agent, scope, outputs, worker_id, deadline_passed
             )
-            db.commit()
-            return "retry"
-        _finish_child(db, root, child, attempt, worker_id, "completed", "done", ctx, output)
+            if outcome == "failed":
+                if parts:
+                    _finish_child(db, root, child, None, worker_id, "failed", reason)
+                return fail(reason)
+            if outcome != "done":
+                return outcome
+        if outside:
+            _park(db, root, worker_id, deadline)
+            return "waiting"
+        db.expire_all()
+        root = db.get(AgentRun, root_id)
+        if parts:
+            finished = _subruns(db, root.id)[child.id]
+            output = merge_research(child.question, [_load(u.output_json) for u in finished])
+            merged = {
+                "tool": "merge_sub_runs",
+                "summary": f"Merged {len(finished)} sub-runs: "
+                f"{len(output['evidence'])} evidence item(s).",
+                "cost": 0,
+            }
+            attempt = _merge_attempt(db, child, finished, worker_id)
+            _finish_child(
+                db,
+                root,
+                child,
+                attempt,
+                worker_id,
+                "completed",
+                "done",
+                output=output,
+                steps=[merged],
+            )
+        else:
+            db.refresh(child)
+            output = _load(child.output_json)
         outputs[child.agent_key] = output
         db.expire_all()
         root = db.get(AgentRun, root_id)

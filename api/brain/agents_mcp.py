@@ -22,6 +22,23 @@ from .orchestrator import (
     list_agents,
     list_runs,
 )
+from .work import (
+    ClaimResponse,
+    LeaseState,
+    ResultResponse,
+    WorkClaim,
+    WorkHeartbeat,
+    WorkOutput,
+    WorkRead,
+    WorkRelease,
+    WorkResult,
+    WorkStep,
+    claim_work,
+    heartbeat_work,
+    list_work,
+    release_work,
+    submit_result,
+)
 
 
 def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], WorkspaceAccess]):
@@ -37,7 +54,10 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
             except (PermissionError, AccessDenied) as exc:
                 raise ToolError("Agent run not found") from exc
             except HTTPException as exc:
-                raise ToolError(str(exc.detail)) from exc
+                detail = exc.detail
+                if isinstance(detail, dict):
+                    detail = f"{detail.get('code')}: {detail.get('message')}"
+                raise ToolError(str(detail)) from exc
 
     @server.tool(title="List built-in agents", annotations=read_only)
     def agent_list() -> list[AgentRead]:
@@ -51,11 +71,17 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
         agent: str = "auto",
         idempotency_key: Annotated[str | None, Field(max_length=80)] = None,
         client: str = "mcp",
+        external_agents: Annotated[list[str] | None, Field(max_length=2)] = None,
+        external_client: Annotated[str | None, Field(max_length=80)] = None,
+        external_claim_timeout_seconds: Annotated[int | None, Field(ge=1, le=3_600)] = None,
+        time_budget_seconds: Annotated[int, Field(ge=1, le=3_600)] = 120,
     ) -> RunDetail:
         """Queue Researcher, Summarizer and Verifier on a job you can read.
 
         The result is an unreviewed draft on the job, never approved knowledge.
         Repeating a call with the same idempotency_key returns the same run.
+        List "researcher" or "summarizer" in external_agents to offer that step
+        to an outside worker (agent_work_claim); the Verifier always runs built in.
         """
         return run(
             dispatch_run,
@@ -65,6 +91,10 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
                 agent=agent,
                 idempotency_key=idempotency_key,
                 client=client,
+                external_agents=external_agents or [],
+                external_client=external_client,
+                external_claim_timeout_seconds=external_claim_timeout_seconds,
+                time_budget_seconds=time_budget_seconds,
             ),
         )
 
@@ -84,3 +114,84 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
     def agent_run_cancel(run_id: str) -> RunDetail:
         """Stop a run and every agent in it that has not finished."""
         return run(cancel_run, run_id)
+
+    @server.tool(title="List work on offer", annotations=read_only)
+    def agent_work_list(limit: Annotated[int, Field(ge=1, le=100)] = 20) -> list[WorkRead]:
+        """List run steps offered to, or held by, outside workers that you may take."""
+        return run(list_work, limit)
+
+    @server.tool(title="Claim a step of an agent run", annotations=write)
+    def agent_work_claim(
+        worker_id: Annotated[str, Field(min_length=1, max_length=48)],
+        client: str = "mcp",
+        agents: Annotated[list[str] | None, Field(max_length=2)] = None,
+        job_id: str | None = None,
+        run_id: str | None = None,
+        lease_seconds: Annotated[int, Field(ge=15, le=900)] = 120,
+    ) -> ClaimResponse:
+        """Take the oldest step on offer. Returns work=null when there is none.
+
+        The work carries a lease_token: send it with every heartbeat and with
+        the result. Heartbeat before lease_expires_at or the step is offered
+        to another worker and your result is refused.
+        """
+        return run(
+            claim_work,
+            WorkClaim(
+                worker_id=worker_id,
+                client=client,
+                agents=agents,
+                job_id=job_id,
+                run_id=run_id,
+                lease_seconds=lease_seconds,
+            ),
+        )
+
+    @server.tool(title="Renew a claimed step", annotations=write)
+    def agent_work_heartbeat(
+        work_id: str,
+        lease_token: str,
+        progress: Annotated[str | None, Field(max_length=400)] = None,
+        lease_seconds: Annotated[int, Field(ge=15, le=900)] = 120,
+    ) -> LeaseState:
+        """Renew your lease and report progress. An error means stop: the run was
+        cancelled or stopped, or the lease is no longer yours."""
+        return run(
+            heartbeat_work,
+            work_id,
+            WorkHeartbeat(lease_token=lease_token, progress=progress, lease_seconds=lease_seconds),
+        )
+
+    @server.tool(title="Report a claimed step's result", annotations=write)
+    def agent_work_result(
+        work_id: str,
+        lease_token: str,
+        status: str = "completed",
+        output: WorkOutput | None = None,
+        error: Annotated[str, Field(max_length=400)] = "",
+        steps: Annotated[list[WorkStep] | None, Field(max_length=64)] = None,
+    ) -> ResultResponse:
+        """Report findings (researcher) or cited claims (summarizer) for a step.
+
+        Citations the run may not read are dropped, the Verifier checks every
+        claim, and the outcome is an unreviewed draft. Repeating the call with
+        the same lease_token returns the first outcome.
+        """
+        return run(
+            submit_result,
+            work_id,
+            WorkResult(
+                lease_token=lease_token,
+                status=status,
+                output=output or WorkOutput(),
+                error=error,
+                steps=steps or [],
+            ),
+        )
+
+    @server.tool(title="Give a claimed step back", annotations=write)
+    def agent_work_release(
+        work_id: str, lease_token: str, reason: Annotated[str, Field(max_length=400)] = ""
+    ) -> ResultResponse:
+        """Give a step back without a result so another worker can take it."""
+        return run(release_work, work_id, WorkRelease(lease_token=lease_token, reason=reason))

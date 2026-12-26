@@ -250,6 +250,10 @@ curl -X POST -H 'Content-Type: application/json' -H 'X-Brain-Token: <token>' \
 | `entity_profile` | Everything approved about one entity (by name or alias), plus the entities most often mentioned with it |
 | `propose_update` | **Intake:** suggests a correction to an approved item with a reason and evidence. Files the evidence as a source and one update/contradiction proposal; the item only changes when a person approves it. Gated by `sources:write`. |
 
+A client that can run a step itself can also take work from the orchestrator
+(`agent_work_claim`, `agent_work_heartbeat`, `agent_work_result`); see
+[External workers](external-workers.md).
+
 Search results also include revision counts and a stale flag. Agents should
 surface those warnings rather than silently relying on an outdated item.
 
