@@ -119,6 +119,65 @@ class TestMem0CompatibilityShim:
         assert del_res.status_code == 200
         assert del_res.json()["message"] == "Memory deleted successfully"
 
+    def _approved_memory_and_key(self, client, headers, scopes):
+        ingest = client.post(
+            "/v1/memories",
+            json={
+                "text": "The quarterly audit report is stored in the finance vault.",
+                "auto_approve": True,
+            },
+            headers=headers,
+        )
+        assert ingest.status_code == 201, ingest.text
+        memory = next(r for r in ingest.json()["results"] if r["event"] == "ADD")
+        token = client.post(
+            "/api/v1/workspaces/default/tokens",
+            headers=headers,
+            json={"role": "admin", "max_sensitivity": "private", "scopes": scopes},
+        )
+        assert token.status_code == 201, token.text
+        return memory["id"], {"X-Brain-Token": token.json()["principal"]}
+
+    def test_reads_require_brain_read_scope(self, client, headers):
+        mem_id, scoped_headers = self._approved_memory_and_key(client, headers, ["sources:write"])
+
+        responses = [
+            client.get("/v1/memories", headers=scoped_headers),
+            client.get("/v1/memories/", headers=scoped_headers),
+            client.post("/v1/memories/search", json={"query": "audit"}, headers=scoped_headers),
+            client.get(f"/v1/memories/{mem_id}", headers=scoped_headers),
+        ]
+        for response in responses:
+            assert response.status_code == 403, response.text
+            assert response.json()["detail"] == "This credential lacks scope brain:read"
+            assert "finance vault" not in response.text
+
+    def test_brain_read_key_can_read_memories(self, client, headers):
+        mem_id, scoped_headers = self._approved_memory_and_key(client, headers, ["brain:read"])
+
+        assert client.get(f"/v1/memories/{mem_id}", headers=scoped_headers).status_code == 200
+        listed = client.get("/v1/memories", headers=scoped_headers)
+        assert listed.status_code == 200
+        assert any(item["id"] == mem_id for item in listed.json())
+
+    def test_delete_requires_reviews_write_scope(self, client, headers):
+        mem_id, scoped_headers = self._approved_memory_and_key(client, headers, ["memory:write"])
+        revisions_before = client.get(
+            f"/api/v1/knowledge/{mem_id}/revisions", headers=headers
+        ).json()
+
+        response = client.delete(f"/v1/memories/{mem_id}", headers=scoped_headers)
+
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == "This credential lacks scope reviews:write"
+        knowledge = client.get(f"/api/v1/knowledge/{mem_id}", headers=headers)
+        assert knowledge.status_code == 200
+        assert knowledge.json()["status"] == "canonical"
+        revisions_after = client.get(
+            f"/api/v1/knowledge/{mem_id}/revisions", headers=headers
+        ).json()
+        assert revisions_after == revisions_before
+
 
 class TestOpenBrainPythonSDK:
     def test_sdk_methods_against_testclient(self, client: TestClient, headers: dict[str, str]):
