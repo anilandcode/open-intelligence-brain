@@ -9,7 +9,17 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
@@ -94,6 +104,44 @@ class PluginOAuthApp(Base):
     updated_by_kind: Mapped[str] = mapped_column(String(16), default="system")
     updated_by_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class ModelProvider(Base):
+    """A named model endpoint; enabled ones form the workspace's fallback chain."""
+
+    __tablename__ = "model_providers"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_model_provider_name"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(32), default="openai_chat")
+    base_url: Mapped[str] = mapped_column(String(500))
+    model: Mapped[str] = mapped_column(String(200))
+    timeout: Mapped[float] = mapped_column(Float, default=30.0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Order in the chain, lowest first.
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class ModelProviderKey(Base):
+    """One API key in a provider's pool, sealed by the vault and never returned."""
+
+    __tablename__ = "model_provider_keys"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    provider_id: Mapped[str] = mapped_column(ForeignKey("model_providers.id"), index=True)
+    label: Mapped[str] = mapped_column(String(80), default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    secret_ciphertext: Mapped[str] = mapped_column(Text)
+    secret_nonce: Mapped[str] = mapped_column(Text)
+    secret_wrapped_dek: Mapped[str] = mapped_column(Text)
+    secret_kek_id: Mapped[str] = mapped_column(String(16))
+    secret_format: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
 class VaultEntry(Base):

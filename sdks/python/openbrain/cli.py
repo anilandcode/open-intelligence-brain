@@ -1886,6 +1886,94 @@ def cmd_vault_status(args: argparse.Namespace) -> int:
     return _connected_request(args, lambda client: client.vault_status())
 
 
+def _render_model_providers(rows: list[dict[str, Any]]) -> None:
+    _print_table(
+        ["#", "ID", "Name", "Format", "Model", "Base URL", "Keys", "Enabled"],
+        [
+            [
+                index,
+                row.get("id", ""),
+                row.get("name", ""),
+                row.get("kind", ""),
+                row.get("model", ""),
+                row.get("base_url", ""),
+                ",".join(key["id"] for key in row.get("keys", [])) or "-",
+                "yes" if row.get("enabled") else "no",
+            ]
+            for index, row in enumerate(rows, start=1)
+        ],
+    )
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    action = args.models_action
+    api_key = ""
+    if action in {"add", "key-add"} and args.key_stdin:
+        api_key = sys.stdin.read().strip()
+        if not api_key:
+            print("No API key was read from stdin.", file=sys.stderr)
+            return 1
+
+    def one(row: dict[str, Any]) -> None:
+        _render_model_providers([row])
+
+    if action == "list":
+        return _connected_request(
+            args, lambda client: client.model_providers(), _render_model_providers
+        )
+    if action == "add":
+        return _connected_request(
+            args,
+            lambda client: client.add_model_provider(
+                args.name,
+                args.base_url,
+                args.model,
+                [api_key] if api_key else [],
+                args.kind,
+            ),
+            one,
+        )
+    if action == "order":
+        return _connected_request(
+            args,
+            lambda client: client.order_model_providers(args.provider_ids),
+            _render_model_providers,
+        )
+    if action in {"enable", "disable"}:
+        return _connected_request(
+            args,
+            lambda client: client.update_model_provider(
+                args.provider_id, enabled=action == "enable"
+            ),
+            one,
+        )
+    if action == "remove":
+        return _connected_request(
+            args,
+            lambda client: client.delete_model_provider(args.provider_id),
+            lambda _: print(f"Removed {args.provider_id}"),
+        )
+    if action == "key-add":
+        return _connected_request(
+            args,
+            lambda client: client.add_model_provider_key(
+                args.provider_id, api_key, args.label
+            ),
+            one,
+        )
+    if action == "key-remove":
+        return _connected_request(
+            args,
+            lambda client: client.delete_model_provider_key(
+                args.provider_id, args.key_id
+            ),
+            lambda _: print(f"Removed {args.key_id}"),
+        )
+    return _connected_request(
+        args, lambda client: client.test_model_provider(args.provider_id)
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -2667,6 +2755,46 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rules_remove.add_argument("policy_id")
     p_rules_remove.set_defaults(func=cmd_rules_remove)
+
+    p_models = sub.add_parser(
+        "models", parents=[common], help="Manage model providers and fallback order"
+    )
+    models_sub = p_models.add_subparsers(dest="models_action", required=True)
+    for action, summary, arguments in (
+        ("list", "Show providers in fallback order", ()),
+        ("add", "Add a model endpoint", ("name",)),
+        ("order", "Set the fallback order", ()),
+        ("enable", "Put a provider back in the chain", ("provider_id",)),
+        ("disable", "Take a provider out of the chain", ("provider_id",)),
+        ("remove", "Delete a provider and its keys", ("provider_id",)),
+        ("key-add", "Add a key to a provider's pool", ("provider_id",)),
+        ("key-remove", "Delete one key", ("provider_id", "key_id")),
+        ("test", "Check each of a provider's keys", ("provider_id",)),
+    ):
+        parser_action = models_sub.add_parser(action, parents=[common], help=summary)
+        for argument in arguments:
+            parser_action.add_argument(argument)
+        if action == "add":
+            parser_action.add_argument("--base-url", required=True)
+            parser_action.add_argument("--model", required=True)
+            parser_action.add_argument(
+                "--kind",
+                choices=("openai_chat", "openai_responses", "anthropic_messages"),
+                default="openai_chat",
+                help="Wire format the endpoint speaks",
+            )
+        if action == "order":
+            parser_action.add_argument("provider_ids", nargs="+")
+        if action in {"add", "key-add"}:
+            parser_action.add_argument(
+                "--key-stdin",
+                action="store_true",
+                required=action == "key-add",
+                help="Read the API key from stdin",
+            )
+        if action == "key-add":
+            parser_action.add_argument("--label", default="")
+        parser_action.set_defaults(func=cmd_models)
 
     p_vault = sub.add_parser("vault", parents=[common], help="Inspect vault key status")
     vault_sub = p_vault.add_subparsers(dest="vault_action", required=True)

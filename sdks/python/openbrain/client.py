@@ -1236,6 +1236,68 @@ class Brain:
             params["user_id"] = user_id
         return self._request("POST", "/api/v1/profile/rebuild", params=params)
 
+    def model_providers(self) -> list[dict[str, Any]]:
+        """List the workspace's model providers in fallback order."""
+        return self._request("GET", "/api/v1/model-providers")
+
+    def add_model_provider(
+        self,
+        name: str,
+        base_url: str,
+        model: str,
+        api_keys: list[str] | None = None,
+        kind: str = "openai_chat",
+    ) -> dict[str, Any]:
+        """Append a model endpoint to the fallback chain; keys go to the vault."""
+        return self._request(
+            "POST",
+            "/api/v1/model-providers",
+            data={
+                "name": name,
+                "kind": kind,
+                "base_url": base_url,
+                "model": model,
+                "api_keys": api_keys or [],
+            },
+        )
+
+    def update_model_provider(self, provider_id: str, **changes: Any) -> dict[str, Any]:
+        provider = urllib.parse.quote(provider_id, safe="")
+        return self._request(
+            "PATCH", f"/api/v1/model-providers/{provider}", data=changes
+        )
+
+    def delete_model_provider(self, provider_id: str) -> None:
+        provider = urllib.parse.quote(provider_id, safe="")
+        self._request("DELETE", f"/api/v1/model-providers/{provider}")
+
+    def order_model_providers(self, provider_ids: list[str]) -> list[dict[str, Any]]:
+        """Set the fallback order; every provider id must be listed once."""
+        return self._request(
+            "PUT",
+            "/api/v1/model-providers/order",
+            data={"provider_ids": provider_ids},
+        )
+
+    def add_model_provider_key(
+        self, provider_id: str, api_key: str, label: str = ""
+    ) -> dict[str, Any]:
+        provider = urllib.parse.quote(provider_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/model-providers/{provider}/keys",
+            data={"api_key": api_key, "label": label},
+        )
+
+    def delete_model_provider_key(self, provider_id: str, key_id: str) -> None:
+        provider = urllib.parse.quote(provider_id, safe="")
+        key = urllib.parse.quote(key_id, safe="")
+        self._request("DELETE", f"/api/v1/model-providers/{provider}/keys/{key}")
+
+    def test_model_provider(self, provider_id: str) -> dict[str, Any]:
+        provider = urllib.parse.quote(provider_id, safe="")
+        return self._request("POST", f"/api/v1/model-providers/{provider}/test")
+
     def vault_status(self) -> dict[str, Any]:
         """Return key identifiers and encrypted-entry counts, never key material."""
         return self._request("GET", "/api/v1/admin/vault/status")
