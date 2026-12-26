@@ -5,6 +5,7 @@ promise: the queue only holds statements worth a decision, and an answer only
 cites approved knowledge that actually addresses the question.
 """
 
+import pytest
 from sqlalchemy.orm import Session
 
 from brain.access import grant_workspace
@@ -318,6 +319,43 @@ def test_statement_equivalence_does_not_supply_missing_details(client, headers):
     assert answer["grounded"] is False
     assert answer["citations"] == []
     assert len(answer["near_matches"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("statement", "question", "grounded"),
+    [
+        (
+            "The gallery can operate for twenty-five weeks on its emergency reserves.",
+            "How long can the gallery survive on the reserves it currently has?",
+            True,
+        ),
+        (
+            "The gallery can operate for twenty-five weeks on its emergency reserves.",
+            "How long will the conservation workshop operate?",
+            False,
+        ),
+        (
+            "Historical weather readings are stored in Reykjavík.",
+            "Where are the weather readings hosted geographically?",
+            True,
+        ),
+        (
+            "Historical weather readings were digitized in Reykjavík.",
+            "Where are the weather readings hosted geographically?",
+            False,
+        ),
+    ],
+)
+def test_typed_fallback_requires_the_requested_value_and_topic(
+    client, headers, statement, question, grounded
+):
+    source = _capture(client, headers, statement)
+    _approve_all(client, headers)
+    answer = client.post("/api/v1/chat", headers=headers, json={"question": question}).json()
+    assert answer["grounded"] is grounded
+    assert [citation["source_id"] for citation in answer["citations"]] == (
+        [source["id"]] if grounded else []
+    )
 
 
 def test_templated_rationale_does_not_make_a_match(client, headers):

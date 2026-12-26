@@ -2307,6 +2307,22 @@ _ANSWER_EQUIVALENTS = {
 _API_TERMS = frozenset(map(_stem, ("call", "request")))
 _NO_EQUIVALENTS: frozenset[str] = frozenset()
 _ANSWER_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER_WORD = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety|hundred|thousand)"
+)
+_NUMBER_WORD_RE = re.compile(rf"\b{_NUMBER_WORD}\b")
+_DURATION_WINDOW = re.compile(
+    rf"\b(?:within|for|up to)\s+(?:\d+(?:[.,]\d+)*|{_NUMBER_WORD}(?:[ -]{_NUMBER_WORD})*)"
+    r"\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b",
+    re.IGNORECASE,
+)
+_LOCATION_PREDICATES = frozenset(map(_stem, ("base", "host", "locate", "store")))
+_LOCATION_COMPLEMENT = re.compile(
+    r"\b(?i:based|hosted|located|stored)\s+(?i:in|at|inside|outside|near)\s+"
+    r"(?:(?i:the)\s+)?[A-Z][\w-]*\b"
+)
 
 
 def _term_weights(db: Session, scope: ReadScope, terms: list[str]) -> dict[str, float]:
@@ -2371,6 +2387,48 @@ def _paraphrase_coverage(weights: dict[str, float], statement: set[str]) -> floa
     return _coverage(weights, exact | matched) if matched else 0.0
 
 
+def _typed_answer(
+    question: str, candidates: list[Knowledge], weights: dict[str, float]
+) -> list[Knowledge]:
+    """Require a unique fact with both a topic anchor and the requested kind of value."""
+    terms = set(weights)
+    if not terms or _ANSWER_NUMBER.search(question):
+        return []
+    lower = question.lower().strip()
+    if _NUMBER_WORD_RE.search(lower):
+        return []
+    if lower.startswith("how long "):
+        if len(terms) < 2:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            matched = terms & words
+            return (
+                len(matched) >= 2
+                and len(matched) * 2 >= len(terms)
+                and bool(_DURATION_WINDOW.search(item.statement))
+            )
+    elif lower.rstrip("?").endswith(" window"):
+        topic = terms - {"window"}
+        if not topic:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            return topic <= words and bool(_DURATION_WINDOW.search(item.statement))
+    elif lower.startswith("where ") and terms & _LOCATION_PREDICATES:
+        topic = terms - _LOCATION_PREDICATES - {"geographical"}
+        if len(topic) < 2:
+            return []
+
+        def supports(item: Knowledge, words: set[str]) -> bool:
+            return topic <= words and bool(_LOCATION_COMPLEMENT.search(item.statement))
+    else:
+        return []
+
+    supported = [item for item in candidates if supports(item, set(_answer_terms(item.statement)))]
+    return supported if len(supported) == 1 else []
+
+
 def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
     """Ids whose stored embedding is close to the question, when embeddings exist.
 
@@ -2428,6 +2486,8 @@ def grounded_candidates(
         ]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
+    if not answering:
+        answering = _typed_answer(question, candidates, weights)
     answering = _stated_first(answering)
     return candidates, answering
 
@@ -2444,7 +2504,8 @@ def answer_question(
     cover most of the question's topic terms (or, with embeddings configured,
     be semantically close) before it is cited as an answer. If neither check
     admits an item, conservative equivalents can supplement exact statement
-    matches at the same coverage floor. Matches that fall
+    matches at the same coverage floor, or a unique fact may supply the
+    requested kind of value with a matching topic. Matches that fall
     short are returned as `near_matches`, never as citations.
 
     With a chat model configured (and `write`), the answer is written in the
