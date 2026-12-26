@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from time import monotonic
 from typing import Annotated
@@ -443,6 +443,8 @@ def search_brain_scoped(
     actor: str = "local-mcp",
     activity_context: str | None = "search",
     known_at: datetime | None = None,
+    *,
+    db: Session | None = None,
 ) -> BrainSearchResult:
     scope.require_any_scope("brain:read")
     limit = _bounded_limit(limit, SEARCH_LIMIT_MAX)
@@ -453,7 +455,7 @@ def search_brain_scoped(
         except (ValueError, TypeError):
             as_of_dt = None
 
-    with SessionLocal() as db:
+    with SessionLocal() if db is None else nullcontext(db) as db:
         entity_id = None
         if about:
             entity = find_readable(db, scope, about)
@@ -737,10 +739,10 @@ def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
 
 
 def get_knowledge_scoped(
-    knowledge_id: str, scope: ReadScope, actor: str = "local-mcp"
+    knowledge_id: str, scope: ReadScope, actor: str = "local-mcp", *, db: Session | None = None
 ) -> KnowledgeDetail:
     scope.require_any_scope("brain:read")
-    with SessionLocal() as db:
+    with SessionLocal() if db is None else nullcontext(db) as db:
         item = _readable_knowledge(db, scope, knowledge_id)
         track_batch(
             db,
@@ -1061,11 +1063,11 @@ def scratch_promote_scoped(
 
 
 def search_sources_scoped(
-    query: str, limit: int, scope: ReadScope, actor: str = "local-mcp"
+    query: str, limit: int, scope: ReadScope, actor: str = "local-mcp", *, db: Session | None = None
 ) -> SourceSearchResult:
     scope.require_any_scope("sources:read")
     limit = _bounded_limit(limit, SOURCE_SEARCH_LIMIT_MAX)
-    with SessionLocal() as db:
+    with SessionLocal() if db is None else nullcontext(db) as db:
         hits = _search_sources(db, scope, query, limit=limit)
         approved_ids = list(dict.fromkeys(hit.knowledge_id for hit in hits if hit.knowledge_id))
         if approved_ids:

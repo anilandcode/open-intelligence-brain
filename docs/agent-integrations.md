@@ -86,6 +86,7 @@ Feature flags / env:
 | Env | Default | Purpose |
 | --- | --- | --- |
 | `BRAIN_MCP_HOSTED` | `true` | Mount Streamable HTTP MCP + OAuth |
+| `BRAIN_CODE_MODE_ENABLED` | `false` | Expose sandboxed `execute_code` on hosted MCP |
 | `BRAIN_PUBLIC_BASE_URL` | `http://127.0.0.1:8000` | Issuer + resource base (must be the public HTTPS origin in production) |
 
 This is **not** a memory-write SaaS MCP. Tools never call approve or mutate
@@ -98,6 +99,31 @@ owner appear. Read results are untrusted provider content. Non-read tools only
 create a staged action, and only the provider connection's owner can approve it.
 `connect_link` opens the Connectors page for the human owner; MCP never starts
 provider OAuth.
+
+### Code Mode
+
+Enable `BRAIN_CODE_MODE_ENABLED=true` and restart. The ordinary `/mcp` endpoint
+keeps all its existing tools. For clients that want a smaller tool list, use
+`/mcp?codemode=only` for both discovery and calls; it exposes only `find_tools`,
+`get_tool_schema`, `execute_code`, and `action_status`, with the same auth.
+
+Pass an async JavaScript function as the `code` argument to `execute_code`:
+
+```js
+async () => {
+  const tools = await brain.tools.find({ query: "gmail", plugin: "google" });
+  return tools.map(({ name }) => name);
+}
+```
+
+Use `brain.tools.schema(name)` for parameters and
+`brain.tools.call(name, connection_id, arguments)` to read or stage. Use
+`brain.knowledge.search(query, limit)`, `brain.knowledge.get(id)`, or
+`brain.sources.search(query, limit)` for scoped Brain reads. Await calls and
+return just the JSON you need; intermediate results stay out of the model's
+context. Provider reads make the final result untrusted. Writes remain pending
+for human approval, even if a later step fails; check staged IDs with
+`action_status`. Oversized results may return a marked preview.
 
 ## Curated app catalog and custom MCP servers
 

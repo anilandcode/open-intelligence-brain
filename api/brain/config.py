@@ -186,6 +186,15 @@ class Settings(BaseSettings):
     fs_max_ls_entries: int = Field(default=500, gt=0)
     fs_max_concurrent_per_credential: int = Field(default=2, gt=0)
 
+    code_mode_enabled: bool = False
+    code_mode_max_code_bytes: int = Field(default=16_384, gt=0)
+    code_mode_timeout_seconds: float = Field(default=15.0, gt=0, allow_inf_nan=False)
+    code_mode_memory_mb: int = Field(default=64, gt=0)
+    code_mode_max_reads: int = Field(default=20, gt=0)
+    code_mode_max_staged_writes: int = Field(default=5, gt=0)
+    code_mode_max_output_bytes: int = Field(default=24_576, gt=0)
+    code_mode_max_concurrent_per_credential: int = Field(default=2, gt=0)
+
     model_config = SettingsConfigDict(env_file=".env", env_prefix="BRAIN_", extra="ignore")
 
     @model_validator(mode="after")
