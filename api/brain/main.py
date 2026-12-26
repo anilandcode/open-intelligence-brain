@@ -117,6 +117,7 @@ from .migrate import (
     ensure_dream_runs_table,
     ensure_plugin_oauth_apps_table,
     ensure_workspace_policies_table,
+    retire_identifier_grants,
 )
 from .models import (
     ApiCredential,
@@ -232,6 +233,7 @@ from .schemas import (
     TurnStepRead,
     UnansweredRead,
     WorkspaceCreate,
+    WorkspaceCreated,
     WorkspacePolicyRead,
     WorkspacePolicyUpdate,
     WorkspaceRead,
@@ -338,6 +340,11 @@ async def lifespan(app: FastAPI):
     if approval_modes:
         logging.getLogger(__name__).info(
             "Added capture approval schema: %s", ", ".join(approval_modes)
+        )
+    retired_grants = retire_identifier_grants()
+    if retired_grants:
+        logging.getLogger(__name__).warning(
+            "Removed %d workspace grant(s) keyed on a key prefix or user id", retired_grants
         )
     oauth_links = backfill_mcp_oauth_credential_links()
     if oauth_links:
@@ -875,16 +882,20 @@ def list_workspaces(
     return [access.workspace]
 
 
-@app.post("/api/v1/workspaces", response_model=WorkspaceRead, status_code=201)
+@app.post("/api/v1/workspaces", response_model=WorkspaceCreated, status_code=201)
 def create_workspace(
     payload: WorkspaceCreate,
     access: WorkspaceAccess = Depends(resolve_access),
     db: Session = Depends(get_db),
 ):
-    """Give the caller's token a second company's Brain.
+    """Give the caller a second company's Brain.
 
-    Creating a workspace is an owner action and always grants the creator the
-    owner role, so the new workspace is reachable without a second setup step.
+    Creating a workspace is an owner action and always makes the creator an
+    owner, so the new workspace is reachable without a second setup step. A
+    person becomes an owner member; an API key gets a new hashed owner key for
+    the new workspace (returned once in `owner_token`); the legacy bootstrap
+    token gets a grant for its own secret. A public identifier (key prefix or
+    user id) is never stored as a grant.
     """
     require_scope(access, "admin")
     if not access.can_administer:
@@ -892,16 +903,53 @@ def create_workspace(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an owner or admin can create a workspace",
         )
+    if access.actor_kind not in ("user", "token"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This caller cannot create a workspace",
+        )
     if db.scalar(select(Workspace.id).where(Workspace.slug == payload.slug)) is not None:
         raise HTTPException(status_code=409, detail="That workspace slug is already in use")
     workspace = Workspace(id=new_id("ws"), slug=payload.slug, name=payload.name)
     db.add(workspace)
     db.flush()
-    grant_workspace(db, workspace, access.principal, role="owner")
+    owner_token: str | None = None
+    if access.actor_kind == "user":
+        from .identity import add_member
+        from .models import User
+
+        user = db.get(User, access.actor_id)
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user")
+        add_member(db, workspace, user, role="owner")
+    elif access.credential_id is not None:
+        from .credentials import create_api_credential
+
+        creator = db.get(ApiCredential, access.credential_id)
+        owner_token, _ = create_api_credential(
+            db,
+            workspace,
+            name=f"Owner key for {workspace.slug}",
+            role="owner",
+            scopes=sorted(access.scopes) if access.scopes else None,
+            max_sensitivity=access.max_sensitivity,
+            owner_user_id=creator.owner_user_id if creator is not None else None,
+        )
+    else:
+        # Legacy plaintext grant: here the principal is the caller's raw secret.
+        try:
+            grant_workspace(db, workspace, access.principal, role="owner")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This caller cannot create a workspace",
+            ) from exc
     audit_access(db, access, "workspace.created", f"Created {workspace.name} ({workspace.slug})")
     db.commit()
     db.refresh(workspace)
-    return workspace
+    return WorkspaceCreated.model_validate(workspace).model_copy(
+        update={"owner_token": owner_token}
+    )
 
 
 @app.post("/api/v1/workspaces/{workspace_slug}/tokens", response_model=TokenRead, status_code=201)
