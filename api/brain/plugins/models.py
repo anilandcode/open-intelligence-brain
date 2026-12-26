@@ -303,6 +303,8 @@ class OAuthState(Base):
     alias: Mapped[str] = mapped_column(String(63))
     code_verifier: Mapped[str] = mapped_column(String(128))
     scopes: Mapped[str] = mapped_column(Text, default="[]")
+    # SHA-256 of the nonce cookie set on the starting browser; the callback must match it.
+    browser_binding_hash: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

@@ -27,7 +27,7 @@ import json
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -554,16 +554,20 @@ def revoke_plugin_connection(
 def start_plugin_oauth(
     plugin_id: str,
     body: OAuthStart,
+    response: Response,
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> OAuthStarted:
+    """Begin consent. The browser that receives this response is the only one whose
+    callback can complete it: the binding nonce rides in an HttpOnly cookie."""
     require_scope(access, "connectors:manage")
     manifest = _manifest_or_404(db, access.workspace_id, plugin_id)
     try:
-        url = oauth.start(db, access, manifest, body.alias)
+        url, state, binding = oauth.start(db, access, manifest, body.alias)
     except oauth.OAuthError as exc:
         status = 503 if exc.code.endswith("not_configured") else 409
         raise HTTPException(status, exc.code) from exc
+    oauth.bind_browser(response, plugin_id, state, binding)
     return OAuthStarted(authorize_url=url)
 
 
@@ -575,13 +579,24 @@ def _console(result: str) -> RedirectResponse:
 @router.get("/plugins/{plugin_id}/oauth/callback", include_in_schema=False)
 def plugin_oauth_callback(
     plugin_id: str,
+    request: Request,
     state: str = Query("", max_length=200),
     code: str = Query("", max_length=4000),
     error: str = Query("", max_length=200),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
-    """The provider's redirect. Carries no Brain credential; only the state row decides
-    whose connection this is, and the response never echoes a code or token."""
+    """The provider's redirect. Carries no Brain credential; the state row decides
+    whose connection this is, and only the browser holding the state's binding
+    cookie may complete it. The response never echoes a code or token."""
+    binding = request.cookies.get(oauth.binding_cookie_name(state), "")
+    response = _finish_oauth_callback(db, plugin_id, state, code, error, binding)
+    oauth.unbind_browser(response, plugin_id, state)
+    return response
+
+
+def _finish_oauth_callback(
+    db: Session, plugin_id: str, state: str, code: str, error: str, binding: str
+) -> RedirectResponse:
     pending = oauth.pending_identity(db, plugin_id, state)
     workspace_id = pending[0] if pending is not None else None
     state_user_id = pending[1] if pending is not None else ""
@@ -590,12 +605,12 @@ def plugin_oauth_callback(
     if error:
         # Consume the state so a denied consent cannot be completed later.
         try:
-            oauth.complete(db, plugin_id, state, "")
+            oauth.complete(db, plugin_id, state, "", binding)
         except oauth.OAuthError:
             pass
         return _console("denied")
     try:
-        connection = oauth.complete(db, plugin_id, state, code)
+        connection = oauth.complete(db, plugin_id, state, code, binding)
     except oauth.OAuthError as exc:
         return _console(exc.code)
     if plugin_id.startswith("mcp-"):

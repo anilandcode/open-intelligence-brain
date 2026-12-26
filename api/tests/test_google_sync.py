@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from brain.access import grant_workspace
 from brain.config import get_settings
 from brain.database import SessionLocal, engine
-from brain.migrate import add_sync_job_columns
+from brain.migrate import add_oauth_state_binding_column, add_sync_job_columns
 from brain.models import (
     DEFAULT_WORKSPACE_ID,
     AuditEvent,
@@ -264,6 +264,70 @@ class TestOAuth:
         assert location.endswith("oauth=token_exchange_rejected")
         with SessionLocal() as db:
             assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_start_binds_the_flow_to_the_browser_with_an_httponly_cookie(
+        self, client, google_ready
+    ):
+        _enable(client, ["gmail"])
+        response = client.post(
+            "/api/v1/plugins/google/oauth/start", headers=OWNER, json={"alias": "default"}
+        )
+        state = parse_qs(urlparse(response.json()["authorize_url"]).query)["state"][0]
+        cookie = response.headers["set-cookie"]
+        name = oauth.binding_cookie_name(state)
+        assert cookie.startswith(f"{name}=")
+        for attribute in ("HttpOnly", "SameSite=lax", "Secure", "Max-Age=600"):
+            assert attribute in cookie
+        assert "Path=/api/v1/plugins/google/oauth/callback" in cookie
+        nonce = client.cookies.get(name)
+        assert nonce and nonce not in response.text and nonce != state
+        with SessionLocal() as db:
+            row = db.scalars(select(OAuthState)).one()
+            assert row.browser_binding_hash == hashlib.sha256(nonce.encode()).hexdigest()
+
+    def test_consent_link_finished_in_another_browser_creates_no_connection(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        state = _start(client, headers=MEMBER)["state"][0]
+        initiator_cookies = dict(client.cookies)
+        client.cookies.clear()
+        location = _callback(client, state).headers["location"]
+        assert location.endswith("oauth=browser_mismatch")
+        client.cookies.update(initiator_cookies)
+        assert _callback(client, state).headers["location"].endswith("oauth=invalid_state")
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+            assert db.scalar(select(func.count()).select_from(OAuthState)) == 0
+
+    def test_nonce_from_another_flow_does_not_complete_this_one(
+        self, client, google_ready, monkeypatch
+    ):
+        _enable(client, ["gmail"])
+        endpoint = TokenEndpoint()
+        monkeypatch.setattr(oauth.httpx, "post", endpoint)
+        victim_state = _start(client, headers=MEMBER)["state"][0]
+        own_state = _start(client, headers=OWNER, alias="mine")["state"][0]
+        own_nonce = client.cookies.get(oauth.binding_cookie_name(own_state))
+        client.cookies.clear()
+        client.cookies.set(oauth.binding_cookie_name(victim_state), own_nonce)
+        location = _callback(client, victim_state).headers["location"]
+        assert location.endswith("oauth=browser_mismatch")
+        assert endpoint.calls == []
+        with SessionLocal() as db:
+            assert db.scalar(select(func.count()).select_from(PluginConnection)) == 0
+
+    def test_callback_clears_the_binding_cookie(self, client, google_ready, monkeypatch):
+        _enable(client, ["gmail"])
+        monkeypatch.setattr(oauth.httpx, "post", TokenEndpoint())
+        state = _start(client)["state"][0]
+        response = _callback(client, state)
+        assert response.headers["location"].endswith("oauth=connected")
+        assert oauth.binding_cookie_name(state) in response.headers["set-cookie"]
+        assert client.cookies.get(oauth.binding_cookie_name(state)) is None
 
     def test_reconnecting_keeps_the_refresh_token_google_does_not_resend(
         self, client, google_ready, monkeypatch
@@ -672,6 +736,12 @@ class TestSyncRunner:
             connection.execute(text("ALTER TABLE sync_jobs DROP COLUMN pause_reason"))
         assert add_sync_job_columns() == ["sync_jobs.pause_reason"]
         assert add_sync_job_columns() == []
+
+    def test_oauth_state_binding_migration_is_idempotent(self, client):
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE oauth_states DROP COLUMN browser_binding_hash"))
+        assert add_oauth_state_binding_column() == ["oauth_states.browser_binding_hash"]
+        assert add_oauth_state_binding_column() == []
 
 
 def _b64(text: str) -> str:

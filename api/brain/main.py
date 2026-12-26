@@ -102,6 +102,7 @@ from .migrate import (
     add_legacy_read_access_column,
     add_memory_relation_schema,
     add_nullable_evidence_span,
+    add_oauth_state_binding_column,
     add_proposal_expiry_fields,
     add_proposal_relation,
     add_proposal_summary_tags,
@@ -415,6 +416,9 @@ async def lifespan(app: FastAPI):
     sync_columns = add_sync_job_columns()
     if sync_columns:
         logging.getLogger(__name__).info("Added sync job columns: %s", ", ".join(sync_columns))
+    oauth_binding = add_oauth_state_binding_column()
+    if oauth_binding:
+        logging.getLogger(__name__).info("Added OAuth state columns: %s", ", ".join(oauth_binding))
     # Records how each proposal relates to approved knowledge (new/update/contradiction).
     related = add_proposal_relation()
     if related:

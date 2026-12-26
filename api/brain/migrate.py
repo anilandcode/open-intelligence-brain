@@ -946,3 +946,21 @@ def add_staged_action_request_columns() -> list[str]:
             connection.execute(text(f"ALTER TABLE staged_actions ADD COLUMN {column} {definition}"))
             added.append(f"staged_actions.{column}")
     return added
+
+
+def add_oauth_state_binding_column() -> list[str]:
+    """Bind pending plugin OAuth states to the starting browser. Additive and idempotent.
+
+    Rows from before the column have an empty binding, which the callback refuses.
+    """
+    columns = _existing_columns(engine)
+    if "oauth_states" not in columns or "browser_binding_hash" in columns["oauth_states"]:
+        return []
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE oauth_states ADD COLUMN browser_binding_hash "
+                "VARCHAR(64) NOT NULL DEFAULT ''"
+            )
+        )
+    return ["oauth_states.browser_binding_hash"]

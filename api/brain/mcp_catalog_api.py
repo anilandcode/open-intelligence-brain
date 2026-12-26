@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -99,6 +99,7 @@ def list_mcp_catalog(
 def connect_catalog_mcp_app(
     slug: str,
     body: McpCatalogConnectRequest,
+    response: Response,
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> McpCatalogConnectRead:
@@ -142,10 +143,11 @@ def connect_catalog_mcp_app(
     if manifest is None:
         raise HTTPException(404, "mcp_server_not_found")
     try:
-        authorization_url = oauth.start(db, access, manifest, body.alias)
+        authorization_url, state, binding = oauth.start(db, access, manifest, body.alias)
     except oauth.OAuthError as exc:
         status = 503 if exc.code.endswith("not_configured") else 409
         raise HTTPException(status, exc.code) from exc
+    oauth.bind_browser(response, manifest.id, state, binding)
     return McpCatalogConnectRead(
         authorization_url=authorization_url,
         server_id=server.id,
