@@ -14,8 +14,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from .client import Brain, BrainError
+from .oauth import OAuthCallbackServer
 
 # ANSI styling
 USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
@@ -1057,17 +1059,83 @@ def cmd_connections(args: argparse.Namespace) -> int:
     )
 
 
+_OAUTH_CALLBACK_TIMEOUT = 600
+_OAUTH_CALLBACK_ERRORS = {
+    "denied": "Provider consent was denied.",
+    "missing_code": "The provider did not return an authorization code.",
+    "state_expired": "The authorization request expired.",
+    "invalid_state": "The authorization request is no longer valid.",
+}
+_OAUTH_CONFIRM_ERRORS = {
+    (403, "not_initiator"): "Use the same Brain credential that started OAuth.",
+    (409, "consent_pending"): "Provider consent is still pending.",
+    (409, "invalid_confirmation"): "The browser confirmation was rejected.",
+}
+
+
+def _connect_oauth(client: Brain, args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        with OAuthCallbackServer() as server:
+            result = client.start_oauth(
+                args.plugin_id, args.alias, cli_redirect_port=server.server_port
+            )
+            url = result.get("authorize_url") if isinstance(result, dict) else None
+            states = []
+            try:
+                if isinstance(url, str):
+                    states = parse_qs(urlsplit(url).query, keep_blank_values=True).get(
+                        "state", []
+                    )
+            except ValueError:
+                pass
+            if len(states) != 1 or not 1 <= len(states[0]) <= 200:
+                raise BrainError("The OAuth authorization URL has no valid state.")
+            print(
+                f"Open this authorization URL:\n{url}\n"
+                "Complete the provider sign-in in a browser on this machine.",
+                file=sys.stderr if args.json else sys.stdout,
+                flush=True,
+            )
+            callback = server.wait_for_callback(_OAUTH_CALLBACK_TIMEOUT)
+    except OSError as exc:
+        raise BrainError(f"OAuth loopback listener failed: {exc}") from exc
+    if callback is None:
+        raise BrainError("Timed out waiting for OAuth browser confirmation.")
+    confirmation, error = callback
+    if error:
+        message = _OAUTH_CALLBACK_ERRORS.get(
+            error, "The provider returned an OAuth error."
+        )
+        raise BrainError(f"OAuth failed: {message}")
+    if not confirmation:
+        raise BrainError("The OAuth callback did not include a valid confirmation.")
+    try:
+        return client.confirm_oauth(args.plugin_id, states[0], confirmation)
+    except BrainError as exc:
+        detail = (
+            exc.detail.get("detail") if isinstance(exc.detail, dict) else exc.detail
+        )
+        if isinstance(detail, str):
+            message = _OAUTH_CONFIRM_ERRORS.get((exc.status_code, detail))
+            if message:
+                raise BrainError(
+                    message,
+                    status_code=exc.status_code,
+                    detail=f"{detail}: {message} Run connect --oauth again.",
+                ) from exc
+        raise
+
+
 def cmd_connect(args: argparse.Namespace) -> int:
+    def render(connection: dict[str, Any]) -> None:
+        print(
+            f"Connected {args.plugin_id} as {connection.get('alias', args.alias)} "
+            f"({connection.get('id', '')})"
+        )
+
     if args.oauth:
         return _connected_request(
-            args,
-            lambda client: client.start_oauth(args.plugin_id, args.alias),
-            lambda result: (
-                print(
-                    f"Open this authorization URL:\n{result.get('authorize_url', '')}"
-                ),
-                print("Complete the provider sign-in in your browser."),
-            ),
+            args, lambda client: _connect_oauth(client, args), render
         )
     token = sys.stdin.read().strip()
     if not token:
@@ -1076,10 +1144,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return _connected_request(
         args,
         lambda client: client.connect_token(args.plugin_id, args.alias, token),
-        lambda connection: print(
-            f"Connected {args.plugin_id} as {connection.get('alias', args.alias)} "
-            f"({connection.get('id', '')})"
-        ),
+        render,
     )
 
 
@@ -1928,7 +1993,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--token-stdin", action="store_true", help="Read the provider token from stdin"
     )
     connect_mode.add_argument(
-        "--oauth", action="store_true", help="Print the provider authorization URL"
+        "--oauth", action="store_true", help="Connect via browser authorization"
     )
     p_connect.set_defaults(func=cmd_connect)
 

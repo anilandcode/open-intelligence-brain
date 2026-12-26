@@ -119,7 +119,7 @@ remain staged until the connection owner approves them.
 # 1. Enable Gmail tools for Google.
 openbrain plugins enable google --service gmail
 
-# 2. Start OAuth and open the printed authorization URL in a browser.
+# 2. Open the printed URL in a browser on the same machine and keep the CLI running.
 openbrain connect google --alias work --oauth
 
 # 3. After creating a Gmail sync job in the console or SDK, enable its push watch.

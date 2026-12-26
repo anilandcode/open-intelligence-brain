@@ -630,13 +630,29 @@ class Brain:
             data={"alias": alias, "access_token": token},
         )
 
-    def start_oauth(self, plugin_id: str, alias: str) -> dict[str, Any]:
+    def start_oauth(
+        self, plugin_id: str, alias: str, cli_redirect_port: int | None = None
+    ) -> dict[str, Any]:
         """Start a provider OAuth flow and return its authorization URL."""
         plugin = urllib.parse.quote(plugin_id, safe="")
+        payload: dict[str, Any] = {"alias": alias}
+        if cli_redirect_port is not None:
+            payload["cli_redirect_port"] = cli_redirect_port
         return self._request(
             "POST",
             f"/api/v1/plugins/{plugin}/oauth/start",
-            data={"alias": alias},
+            data=payload,
+        )
+
+    def confirm_oauth(
+        self, plugin_id: str, state: str, confirmation: str
+    ) -> dict[str, Any]:
+        """Finish loopback OAuth using the credential that started the flow."""
+        plugin = urllib.parse.quote(plugin_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/plugins/{plugin}/oauth/confirm",
+            data={"state": state, "confirmation": confirmation},
         )
 
     def revoke_connection(self, plugin_id: str, connection_id: str) -> None:
