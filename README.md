@@ -141,9 +141,9 @@ Start with the [technical documentation index](docs/README.md), or go directly t
 
 ### Python SDK (`openbrain`)
 
-Install the zero-dependency Python client:
+Install the zero-dependency Python client from a repository checkout (it is not published to PyPI; the PyPI package named `openbrain` is unrelated):
 ```bash
-pip install openbrain
+python -m pip install -e ./sdks/python
 ```
 
 ```python
@@ -181,9 +181,11 @@ For ChatGPT and Claude export imports, see
 
 ### TypeScript SDK (`@openbrain/sdk`)
 
-Install the TypeScript client:
+Build the TypeScript client from a repository checkout (it is not published to npm), then install it into your project by path:
 ```bash
-npm install @openbrain/sdk
+npm --prefix sdks/typescript ci
+npm --prefix sdks/typescript run build
+npm --prefix /path/to/your-project install "$PWD/sdks/typescript"
 ```
 
 ```typescript

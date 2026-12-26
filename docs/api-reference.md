@@ -13,15 +13,31 @@ On a running instance, `/docs` (Swagger UI), `/redoc`, and `/openapi.json` provi
 | Hosted MCP client | Send `Authorization: Bearer <token>` to `/mcp`: the verifier accepts a Brain machine credential or an access token issued by the hosted MCP OAuth server. Bearer is not the general REST credential. |
 | Local personal install | `open-brain serve` can issue a one-time local claim code. Exchange it with `POST /api/v1/local/claim` using JSON `{"code":"<claim-code>"}`; the route returns `{"token":"…"}` or 404 for a wrong, used or expired code. This is separate from human first-owner bootstrap. |
 
-The web console holds the human session in browser `sessionStorage` (or in memory if storage is unavailable), **not** in a REST session cookie. The native provider OAuth flow uses a short-lived HTTP-only browser-binding cookie for its callback. That cookie is not an API credential.
+The web console holds its credential (the human session, or the machine token when signed in with one) in browser `sessionStorage` (or in memory if storage is unavailable), **not** in a REST session cookie. The native provider OAuth flow uses a short-lived HTTP-only browser-binding cookie for its callback. That cookie is not an API credential.
 
-Where supported, send `X-Brain-Workspace: <slug>` to select a workspace. Credential scopes, roles, membership and source sensitivity still apply. A workspace the caller is not granted can return 403; a foreign or unreadable record may be returned as 404 without disclosing its existence.
+Where supported, send `X-Brain-Workspace: <slug>` to select a workspace. Credential scopes, roles, membership and source sensitivity still apply. Selecting a workspace the caller is not granted returns 401, as does omitting the header when a machine token reaches several workspaces (the job, timeline and agent-run routes [return 404 instead](#request-ids-limits-and-errors)). A missing scope or insufficient role returns 403. On `/api/v1/workspaces/{workspace_slug}/...` routes, a slug other than the selected workspace returns 404 once the role check passes. A foreign or unreadable record may be returned as 404 without disclosing its existence.
+
+### Operations that require a human session
+
+These reject machine credentials with 403, even ones with the `admin` scope; send `X-Brain-Session`. Role requirements still apply.
+
+| Operation | Routes |
+| --- | --- |
+| Change API key trust or restrict legacy read access | `PATCH /api/v1/workspaces/{workspace_slug}/tokens/{token_id}/trust`, `PATCH .../tokens/{token_id}/read-access` |
+| Change capture approval mode or auto-approval | `PUT /api/v1/workspaces/{workspace_slug}/policy` when the body sets `capture_approval_mode` or `auto_approve_enabled` |
+| Run dreaming | `POST /api/v1/dreaming/run` |
+| Manage tool policies (including listing them) | all of `/api/v1/tool-policies` |
+| Grant or revoke tool access | `POST /api/v1/tool-grants`, `DELETE /api/v1/tool-grants/{grant_id}` |
+| Manage plugin OAuth apps (including reading them) | `GET`, `PUT` and `DELETE /api/v1/plugins/{plugin_id}/oauth-app` |
+| Manage remote MCP servers (including listing them) | all of `/api/v1/mcp-servers` |
+| Connect a catalog MCP app | `POST /api/v1/mcp-catalog/{slug}/connect` |
 
 ## Request IDs, limits and errors
 
 - Send `X-Request-ID` to correlate logs and responses. The request-ID middleware echoes values up to 128 characters or generates a `req_…` value. Outer middleware (for example, Host validation) can reject a request before it reaches this layer.
 - Defaults are **30 auth**, **150 write** and **600 read** requests per caller per 60-second sliding window, per process. Auth routes have their own bucket; POST, PUT, PATCH and DELETE use the write bucket elsewhere. Health/static requests and OPTIONS bypass the limiter. For requests presenting credentials, the shared address ceiling is four times the caller limit. Qualified tool reads and staged tool actions also have separate limits.
-- HTTP exceptions usually return JSON `{"detail": ...}`. Treat the detail as structured data: validation errors (422) typically return a list, and some domain conflicts (409) return objects. Typical statuses include 400 for invalid requests, 401 for missing/invalid credentials, 403 for denied operations, 404 for a missing or hidden resource, 409 for state conflicts, 422 for schema validation, and 503 for unavailable integrations or readiness failures. 429 from the HTTP limiter includes `Retry-After` in seconds. Some middleware and callback endpoints return plain text or HTML; do not assume every error has a JSON body.
+- HTTP exceptions usually return JSON `{"detail": ...}`. Treat the detail as structured data: validation errors (422) typically return a list, and some domain conflicts (409) return objects. Typical statuses include 400 for invalid requests, 401 for missing/invalid credentials (except as noted below), 403 for denied operations, 404 for a missing or hidden resource, 409 for state conflicts, 422 for schema validation, and 503 for unavailable integrations or readiness failures. 429 from the HTTP limiter includes `Retry-After` in seconds. Some middleware and callback endpoints return plain text or HTML; do not assume every error has a JSON body.
+- Authentication failures that would be 401 elsewhere return **404** on `/api/v1/jobs` (including its sub-routes), `/api/v1/timeline` and `/api/v1/sources/{source_id}/redact` (`Job not found`), and on `/api/v1/agents`, `/api/v1/agents/{key}` and `/api/v1/agent-runs` including sub-routes (`Agent run not found`).
 
 ## Operation inventory
 
