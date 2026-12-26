@@ -154,6 +154,26 @@ def test_runs_cli_manages_agents_cancels_and_stages_delivery(monkeypatch, capsys
     assert "runs only after a person approves it" in capsys.readouterr().out
 
 
+def test_runs_cli_delivers_with_connection_id(monkeypatch):
+    calls = _mock_requests(monkeypatch, [(201, ACTION)])
+    assert (
+        _run_cli(
+            "runs",
+            "deliver",
+            "run_1",
+            "--tool",
+            "slack_post_message",
+            "--connection-id",
+            "conn_1",
+        )
+        == 0
+    )
+    assert calls[-1][2] == {
+        "tool_name": "slack_post_message",
+        "connection_id": "conn_1",
+    }
+
+
 WORK = {
     "work_id": "run_9",
     "run_id": "run_1",

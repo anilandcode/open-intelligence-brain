@@ -65,7 +65,7 @@ describe("@openbrain/sdk BrainClient", () => {
     );
   });
 
-  it("handles search queries with bi-temporal as_of parameters", async () => {
+  it("handles search queries with bi-temporal as_of and known_at parameters", async () => {
     let capturedUrl = "";
 
     const mockFetch = async (url) => {
@@ -89,6 +89,7 @@ describe("@openbrain/sdk BrainClient", () => {
     const results = await client.search({
       query: "postgres",
       as_of: pastDate,
+      known_at: new Date("2024-06-03T12:00:00Z"),
       include_superseded: true,
     });
 
@@ -97,6 +98,81 @@ describe("@openbrain/sdk BrainClient", () => {
     assert.ok(capturedUrl.includes("q=postgres"));
     assert.ok(capturedUrl.includes("as_of=2024-06-01T12%3A00%3A00.000Z") || capturedUrl.includes("as_of=2024-06-01"));
     assert.ok(capturedUrl.includes("include_superseded=true"));
+    assert.equal(new URL(capturedUrl).searchParams.get("known_at"), "2024-06-03T12:00:00.000Z");
+  });
+
+  it("reads workspace and job timelines with the live filters", async () => {
+    const event = { id: "ep_1", job_id: "job_1", event_type: "source", summary: "Rollout notes" };
+    const calls = [];
+    const client = new BrainClient({
+      baseUrl: "https://brain.example",
+      fetch: async (url, options) => {
+        const { pathname, searchParams } = new URL(url);
+        calls.push([options.method, pathname, Object.fromEntries(searchParams), options.body]);
+        return { ok: true, status: 200, json: async () => calls.length === 1 ? [] : [event] };
+      },
+    });
+    assert.deepEqual(await client.timeline(), []);
+    assert.deepEqual(await client.timeline({
+      job_id: "job_1/x",
+      event_type: "source",
+      clock: "recorded_at",
+      since: new Date("2026-01-01T00:00:00Z"),
+      until: "2026-02-01T00:00:00Z",
+      limit: 4,
+    }), [event]);
+    assert.deepEqual(calls, [
+      ["GET", "/api/v1/timeline", {}, undefined],
+      ["GET", "/api/v1/jobs/job_1%2Fx/timeline", {
+        event_type: "source", clock: "recorded_at", since: "2026-01-01T00:00:00.000Z",
+        until: "2026-02-01T00:00:00Z", limit: "4",
+      }, undefined],
+    ]);
+  });
+
+  it("captures job sources and transcripts and handles an empty redaction response", async () => {
+    const calls = [];
+    const captured = { source_id: "src_1" };
+    const client = new BrainClient({
+      baseUrl: "https://brain.example",
+      fetch: async (url, options) => {
+        const path = new URL(url).pathname;
+        calls.push([options.method, path, options.body && JSON.parse(options.body)]);
+        return path.endsWith("/redact")
+          ? { ok: true, status: 204 }
+          : { ok: true, status: 201, json: async () => captured };
+      },
+    });
+    const source = { title: "Rollout notes", content: "Notes from the rollout meeting" };
+    assert.deepEqual(await client.captureJobSource("job_1/x", source), captured);
+    assert.deepEqual(await client.captureJobTranscript("job_1/x", {
+      ...source, retention_days: 7, occurred_at: new Date("2026-01-01T00:00:00Z"),
+    }), captured);
+    assert.equal(await client.redactSource("src_1/x"), undefined);
+    assert.deepEqual(calls, [
+      ["POST", "/api/v1/jobs/job_1%2Fx/sources", source],
+      ["POST", "/api/v1/jobs/job_1%2Fx/transcripts", {
+        ...source, retention_days: 7, occurred_at: "2026-01-01T00:00:00.000Z",
+      }],
+      ["POST", "/api/v1/sources/src_1%2Fx/redact", undefined],
+    ]);
+  });
+
+  it("surfaces API errors from timeline, capture, and redaction requests", async () => {
+    const source = { title: "Rollout notes", content: "Notes from the rollout meeting" };
+    const client = new BrainClient({
+      baseUrl: "https://brain.example",
+      fetch: async (url) => {
+        const path = new URL(url).pathname;
+        const [status, detail] = path.endsWith("/redact") ? [403, "Admin role required"]
+          : path.endsWith("/transcripts") ? [409, "Capture disabled"] : [404, "Job not found"];
+        return { ok: false, status, text: async () => detail };
+      },
+    });
+    await assert.rejects(client.timeline({ job_id: "missing" }), /\(404\): Job not found/);
+    await assert.rejects(client.captureJobSource("missing", source), /\(404\): Job not found/);
+    await assert.rejects(client.captureJobTranscript("job_1", source), /\(409\): Capture disabled/);
+    await assert.rejects(client.redactSource("src_1"), /\(403\): Admin role required/);
   });
 
   it("handles ask query for grounded QA", async () => {
