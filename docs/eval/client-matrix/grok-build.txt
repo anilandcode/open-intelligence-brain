@@ -17,24 +17,29 @@ MCP Doctor
   open-brain (http: http://127.0.0.1:8000/mcp)
     ✓ server started (0.0s)
     ✓ handshake OK (protocol 2026-07-28)
-    ✓ 34 tools discovered
+    ✓ 39 tools discovered
 
   open-brain-stdio (stdio: .venv/bin/open-brain-mcp)
     ✓ command found (.venv/bin/open-brain-mcp)
     ✓ server started (0.0s)
     ✓ handshake OK (protocol 2025-11-25)
-    ✓ 28 tools discovered
+    ✓ 33 tools discovered
 
 Found 2 healthy, 0 failing.
 
 $ grok mcp list-tools open-brain
-Tools for open-brain (34):
+Tools for open-brain (39):
 - action_status (staged_action_id)
 - agent_list ()
 - agent_run_cancel (run_id)
-- agent_run_dispatch (job_id, question, agent, idempotency_key, client)
+- agent_run_dispatch (job_id, question, agent, idempotency_key, client, external_agents, external_client, external_claim_timeout_seconds, time_budget_seconds)
 - agent_run_inspect (run_id)
 - agent_run_list (limit, job_id)
+- agent_work_claim (worker_id, client, agents, job_id, run_id, lease_seconds)
+- agent_work_heartbeat (work_id, lease_token, progress, lease_seconds)
+- agent_work_list (limit)
+- agent_work_release (work_id, lease_token, reason)
+- agent_work_result (work_id, lease_token, status, output, error, steps)
 - ask_brain (question)
 - brain_shell (command, cwd)
 - brain_status ()
