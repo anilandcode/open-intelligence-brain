@@ -880,7 +880,7 @@ def test_revoking_a_key_deletes_linked_oauth_rows_and_invalidates_access(client,
 
 
 def test_legacy_oauth_rows_backfill_credential_links_and_revoke(client, headers):
-    from brain.migrate import backfill_mcp_oauth_credential_links
+    from brain.migrate import backfill_mcp_oauth_credential_links, backfill_mcp_oauth_grant_links
 
     key = _mint(client, max_sensitivity="public")
     linked_access = "legacy-linked-access"
@@ -894,6 +894,7 @@ def test_legacy_oauth_rows_backfill_credential_links_and_revoke(client, headers)
         hashed_preview = token_preview(credential.key_prefix)
         legacy_grant = grant_workspace(db, workspace, legacy_principal, role="member")
         assert legacy_grant is not None
+        legacy_grant_id = legacy_grant.id
         legacy_preview = token_preview(legacy_principal)
         db.add(
             _oauth_row(
@@ -959,11 +960,20 @@ def test_legacy_oauth_rows_backfill_credential_links_and_revoke(client, headers)
 
     verifier = BrainTokenVerifier(resource_url="http://127.0.0.1:8000/mcp")
     assert asyncio.run(verifier.verify_token(linked_access)) is not None
+    # Unlinked legacy-grant rows are refused until linked to their live grant.
+    assert asyncio.run(verifier.verify_token(legacy_access)) is None
+    assert backfill_mcp_oauth_grant_links() == 2
     assert asyncio.run(verifier.verify_token(legacy_access)) is not None
     revoked = client.delete(f"/api/v1/workspaces/default/tokens/{key['id']}", headers=headers)
     assert revoked.status_code == 204, revoked.text
     assert asyncio.run(verifier.verify_token(linked_access)) is None
     assert asyncio.run(verifier.verify_token(legacy_access)) is not None
+    revoked = client.delete(f"/api/v1/workspaces/default/tokens/{legacy_grant_id}", headers=headers)
+    assert revoked.status_code == 204, revoked.text
+    assert asyncio.run(verifier.verify_token(legacy_access)) is None
+    with SessionLocal() as db:
+        assert db.get(McpOAuthTokenRow, _hash_secret(legacy_access)) is None
+        assert db.get(McpOAuthCode, "legacy-grant-code") is None
 
 
 def test_agent_access_migration_is_additive_and_idempotent(tmp_path, monkeypatch):
@@ -989,8 +999,10 @@ def test_agent_access_migration_is_additive_and_idempotent(tmp_path, monkeypatch
         "mcp_oauth_pending.credential_id",
         "mcp_oauth_pending.max_sensitivity",
         "mcp_oauth_codes.credential_id",
+        "mcp_oauth_codes.grant_id",
         "mcp_oauth_codes.max_sensitivity",
         "mcp_oauth_tokens.credential_id",
+        "mcp_oauth_tokens.grant_id",
         "mcp_oauth_tokens.max_sensitivity",
         "usage_events.actor",
     }

@@ -81,6 +81,7 @@ from .mcp_oauth import (  # noqa: F401 — register OAuth tables on Base.metadat
     McpOAuthCode,
     McpOAuthPending,
     McpOAuthTokenRow,
+    delete_oauth_rows_for_grant,
 )
 from .mcp_plugins_api import router as mcp_plugins_router
 from .middleware import (
@@ -115,6 +116,7 @@ from .migrate import (
     add_workspace_columns,
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
+    backfill_mcp_oauth_grant_links,
     ensure_dream_runs_table,
     ensure_job_tables,
     ensure_plugin_oauth_apps_table,
@@ -353,6 +355,11 @@ async def lifespan(app: FastAPI):
     if oauth_links:
         logging.getLogger(__name__).info(
             "Linked %d existing OAuth rows to API credentials", oauth_links
+        )
+    oauth_grant_links = backfill_mcp_oauth_grant_links()
+    if oauth_grant_links:
+        logging.getLogger(__name__).info(
+            "Linked %d existing OAuth rows to legacy workspace grants", oauth_grant_links
         )
     # create_all does not alter existing tables, so an existing deployment needs
     # the columns added before any query that selects them.
@@ -1219,6 +1226,7 @@ def revoke_workspace_token(
         if cred is None or cred.workspace_id != workspace.id:
             raise HTTPException(status_code=404, detail="Token not found")
         raise HTTPException(status_code=404, detail="Token not found")
+    delete_oauth_rows_for_grant(db, grant.id)
     db.delete(grant)
     audit_access(db, access, "token.revoked", f"Revoked token {token_id}")
     db.commit()

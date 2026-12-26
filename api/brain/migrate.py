@@ -583,10 +583,12 @@ def add_agent_access_columns() -> list[str]:
         ],
         "mcp_oauth_codes": [
             ("credential_id", "VARCHAR(32)"),
+            ("grant_id", "VARCHAR(32)"),
             ("max_sensitivity", "VARCHAR(20)"),
         ],
         "mcp_oauth_tokens": [
             ("credential_id", "VARCHAR(32)"),
+            ("grant_id", "VARCHAR(32)"),
             ("max_sensitivity", "VARCHAR(20)"),
         ],
         "usage_events": [("actor", "VARCHAR(80)")],
@@ -689,6 +691,48 @@ def backfill_mcp_oauth_credential_links() -> int:
                     changed = True
 
         if changed:
+            db.commit()
+    return linked
+
+
+def backfill_mcp_oauth_grant_links() -> int:
+    """Link OAuth rows minted from a legacy grant to that grant.
+
+    Rows matching exactly one live grant by workspace and principal preview are
+    linked; the rest stay unlinked, which the OAuth verifier refuses.
+    """
+    from .access import is_identifier_principal, token_preview
+    from .mcp_oauth import McpOAuthCode, McpOAuthTokenRow
+    from .models import WorkspaceGrant
+
+    columns = _existing_columns(engine)
+    required = {"workspace_id", "principal_preview", "credential_id", "grant_id"}
+    if any(
+        table not in columns or not required.issubset(columns[table])
+        for table in ("mcp_oauth_codes", "mcp_oauth_tokens")
+    ):
+        return 0
+
+    linked = 0
+    with Session(engine) as db:
+        grants_by_preview: dict[tuple[str, str], list[WorkspaceGrant]] = {}
+        for grant in db.scalars(select(WorkspaceGrant)).all():
+            if is_identifier_principal(grant.principal):
+                continue
+            key = (grant.workspace_id, token_preview(grant.principal))
+            grants_by_preview.setdefault(key, []).append(grant)
+
+        for model in (McpOAuthTokenRow, McpOAuthCode):
+            rows = db.scalars(
+                select(model).where(model.credential_id.is_(None), model.grant_id.is_(None))
+            ).all()
+            for row in rows:
+                matches = grants_by_preview.get((row.workspace_id, row.principal_preview), [])
+                if len(matches) == 1:
+                    row.grant_id = matches[0].id
+                    linked += 1
+
+        if linked:
             db.commit()
     return linked
 
