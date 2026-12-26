@@ -36,6 +36,13 @@ export class Forbidden extends Error {
   }
 }
 
+export class Conflict extends Error {
+  constructor(readonly detail: unknown) {
+    super(typeof detail === "string" ? detail : "The record changed before it could be saved.");
+    this.name = "Conflict";
+  }
+}
+
 // Storage can be unavailable (private mode, blocked storage), in which case the
 // credential still works for the life of the page but is never persisted.
 let memoryToken = "";
@@ -201,6 +208,42 @@ export type OperationsData = {
   can_execute: boolean;
   can_verify: boolean;
   pending_actions: number;
+};
+export type JobStatus = "active" | "paused" | "completed" | "canceled";
+export type JobSensitivity = "public" | "internal" | "private";
+export type Job = {
+  id: string; workspace_id: string; title: string; goal: string; status: JobStatus;
+  sensitivity: JobSensitivity; version: number; created_by_client: string;
+  created_by_actor: string; last_client: string; last_actor: string;
+  created_at: string; updated_at: string;
+};
+export type JobCreate = Pick<Job, "title" | "goal"> & { client?: string; sensitivity?: JobSensitivity };
+export type JobCheckpointState = {
+  next_steps: string[]; decisions: string[]; open_questions: string[]; unreviewed_drafts: string[];
+  metadata: Record<string, unknown>;
+};
+export type JobArtifactCreate = {
+  kind: string; title: string; content?: string; uri?: string | null; sensitivity?: JobSensitivity;
+};
+export type JobCheckpointCreate = Partial<JobCheckpointState> & {
+  expected_version: number; summary: string; client?: string; status?: JobStatus; artifacts?: JobArtifactCreate[];
+};
+export type JobCheckpoint = JobCheckpointState & {
+  id: string; job_id: string; version: number; client: string; actor: string; summary: string; created_at: string;
+};
+export type JobArtifact = Required<JobArtifactCreate> & {
+  id: string; job_id: string; checkpoint_version: number | null; client: string; actor: string; created_at: string;
+};
+export type JobDetail = { job: Job; latest_checkpoint: JobCheckpoint | null; artifacts: JobArtifact[] };
+export type JobResumeOptions = { limit?: number; max_chars?: number };
+export type JobCanonicalKnowledge = {
+  knowledge_id: string; type: string; statement: string; rationale: string; source_id: string;
+  source_title: string; source_excerpt: string; revision_count: number; stale: boolean; inferred: boolean;
+  valid_from: string | null; valid_to: string | null; superseded_by: string | null;
+  tags: string[]; entities: string[]; as_of: string | null; due_for_review: boolean; expired: boolean;
+};
+export type JobResume = JobDetail & {
+  canonical_knowledge: JobCanonicalKnowledge[]; owner_profile: OwnerProfile | null; unreviewed_drafts: string[]; brief: string;
 };
 export type ChannelPolicy = {
   channel: string;
@@ -522,6 +565,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const payload = await response.json().catch(() => ({ detail: response.statusText }));
     const message = payload.detail ?? "The Brain could not complete that request.";
     if (response.status === 403) throw new Forbidden(message);
+    if (response.status === 409) throw new Conflict(message);
     throw new Error(message);
   }
   if (response.status === 204) {
@@ -1239,6 +1283,18 @@ export const api = {
     if (bucket) params.set("bucket", bucket);
     return request<OperationsData>(`/api/v1/operations?${params}`);
   },
+  listJobs: (limit = 30) => request<Job[]>(`/api/v1/jobs?${new URLSearchParams({ limit: String(limit) })}`),
+  createJob: (payload: JobCreate) => request<Job>("/api/v1/jobs", { method: "POST", body: JSON.stringify(payload) }),
+  inspectJob: (id: string) => request<JobDetail>(`/api/v1/jobs/${encodeURIComponent(id)}`),
+  resumeJob: (id: string, options: JobResumeOptions = {}) => {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.max_chars !== undefined) params.set("max_chars", String(options.max_chars));
+    return request<JobResume>(`/api/v1/jobs/${encodeURIComponent(id)}/resume${params.size ? `?${params}` : ""}`);
+  },
+  checkpointJob: (id: string, payload: JobCheckpointCreate) => request<JobDetail>(
+    `/api/v1/jobs/${encodeURIComponent(id)}/checkpoint`, { method: "POST", body: JSON.stringify(payload) },
+  ),
   runDetail: (id: string) => request<RunDetail>(`/api/v1/operations/${encodeURIComponent(id)}`),
   assignGoal: (assignment: Assignment) => request<{ turn_id: string }>("/api/v1/work-items", {
     method: "POST", body: JSON.stringify(assignment),

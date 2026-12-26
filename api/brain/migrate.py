@@ -449,6 +449,15 @@ def add_workspace_columns() -> list[str]:
     return applied
 
 
+def ensure_job_tables() -> None:
+    """Add shared working state without altering existing tables."""
+    from .models import Job, JobArtifact, JobCheckpoint
+
+    Job.metadata.create_all(
+        engine, tables=[Job.__table__, JobCheckpoint.__table__, JobArtifact.__table__]
+    )
+
+
 def ensure_dream_runs_table() -> list[str]:
     """Create the workspace-scoped dreaming queue and its pending-work index."""
     from .models import DreamRun

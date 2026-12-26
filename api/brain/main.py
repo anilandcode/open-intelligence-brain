@@ -71,6 +71,7 @@ from .entities import (
     update_entity,
 )
 from .harness import Turn as TurnRow
+from .jobs_api import router as jobs_router
 from .mcp_catalog_api import router as mcp_catalog_router
 from .mcp_hosted import install_hosted_mcp_routes
 from .mcp_http import router as mcp_http_router
@@ -115,6 +116,7 @@ from .migrate import (
     apply_workspace_rls,
     backfill_mcp_oauth_credential_links,
     ensure_dream_runs_table,
+    ensure_job_tables,
     ensure_plugin_oauth_apps_table,
     ensure_workspace_policies_table,
     retire_identifier_grants,
@@ -305,6 +307,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(error_msg)
 
     Base.metadata.create_all(engine)
+    ensure_job_tables()
     oauth_app_tables = ensure_plugin_oauth_apps_table()
     if oauth_app_tables:
         logging.getLogger(__name__).info(
@@ -540,6 +543,7 @@ app.include_router(triggers_router)
 app.include_router(tool_policies_router)
 app.include_router(vault_admin_router)
 app.include_router(mem0_router)
+app.include_router(jobs_router)
 
 # Hosted Streamable HTTP MCP at /mcp (+ OAuth authorize/token/register). Must
 # install before the SPA catch-all so /.well-known and /mcp are not HTML.

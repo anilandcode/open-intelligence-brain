@@ -304,6 +304,7 @@ describe("App", () => {
         runs: [], counts: {}, worker_online: false, worker_checked_at: null,
         can_execute: true, can_verify: true, pending_actions: 1,
       });
+      if (url.includes("/api/v1/jobs?")) return mockJson([]);
       if (url.includes("/integrity")) return mockJson(integrity);
       if (url.endsWith("/api/v1/gardening")) return mockJson(gardening);
       if (url.includes("/sources")) return mockJson([source]);

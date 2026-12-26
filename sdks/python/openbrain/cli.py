@@ -838,6 +838,105 @@ def _print_table(headers: list[str], rows: list[list[Any]]) -> None:
         )
 
 
+def cmd_jobs_list(args: argparse.Namespace) -> int:
+    def list_jobs(client: Brain) -> list[dict[str, Any]]:
+        jobs = client.list_jobs(limit=args.limit)
+        return (
+            [job for job in jobs if job["status"] == args.status]
+            if args.status
+            else jobs
+        )
+
+    def render(jobs: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["ID", "Status", "Version", "Last client", "Title"],
+            [
+                [
+                    job["id"],
+                    job["status"],
+                    job["version"],
+                    job["last_client"],
+                    job["title"],
+                ]
+                for job in jobs
+            ],
+        )
+
+    return _connected_request(args, list_jobs, render)
+
+
+def _render_job(job: dict[str, Any]) -> None:
+    print(f"{job['title']} ({job['id']}, v{job['version']}, {job['status']})")
+    print(f"Goal: {job['goal']}")
+
+
+def _render_job_detail(detail: dict[str, Any]) -> None:
+    _render_job(detail["job"])
+    checkpoint = detail["latest_checkpoint"]
+    if checkpoint is None:
+        print("No checkpoint yet.")
+        return
+    print(
+        f"Latest checkpoint (unreviewed, {checkpoint['client']}): {checkpoint['summary']}"
+    )
+
+
+def cmd_jobs_create(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.create_job(
+            args.title, args.goal, client=args.client, sensitivity=args.sensitivity
+        ),
+        _render_job,
+    )
+
+
+def cmd_jobs_inspect(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args, lambda client: client.inspect_job(args.job_id), _render_job_detail
+    )
+
+
+def cmd_jobs_resume(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.resume_job(
+            args.job_id, limit=args.limit, max_chars=args.max_chars
+        ),
+        lambda pack: print(pack["brief"]),
+    )
+
+
+def cmd_jobs_checkpoint(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.checkpoint_job(
+            args.job_id,
+            expected_version=args.expected_version,
+            summary=args.summary,
+            client=args.client,
+            status=args.status,
+            next_steps=args.next_step,
+            decisions=args.decision,
+            open_questions=args.open_question,
+            unreviewed_drafts=args.unreviewed_draft,
+            metadata=args.metadata,
+            artifacts=args.artifact,
+        ),
+        _render_job_detail,
+    )
+
+
+def _json_object(value: str) -> dict[str, Any]:
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(f"invalid JSON object: {exc.msg}") from exc
+    if not isinstance(data, dict):
+        raise argparse.ArgumentTypeError("expected a JSON object")
+    return data
+
+
 def _render_plugins(rows: list[dict[str, Any]]) -> None:
     _print_table(
         ["ID", "Name", "Enabled", "Services"],
@@ -1609,6 +1708,68 @@ def build_parser() -> argparse.ArgumentParser:
     p_agents_activity.add_argument("--actor", help="Filter by actor label")
     p_agents_activity.add_argument("--limit", type=int, default=100)
     p_agents_activity.set_defaults(func=cmd_agents_activity)
+
+    p_jobs = sub.add_parser(
+        "jobs", parents=[common], help="Hand off shared-context jobs"
+    )
+    jobs_sub = p_jobs.add_subparsers(dest="jobs_action", required=True)
+    p_jobs_list = jobs_sub.add_parser(
+        "list", parents=[common], help="List recent visible jobs"
+    )
+    p_jobs_list.add_argument(
+        "--limit", type=int, default=30, help="Maximum recent jobs to fetch"
+    )
+    p_jobs_list.add_argument(
+        "--status",
+        choices=["active", "paused", "completed", "canceled"],
+        help="Filter fetched jobs by status",
+    )
+    p_jobs_list.set_defaults(func=cmd_jobs_list)
+    p_jobs_create = jobs_sub.add_parser("create", parents=[common], help="Create a job")
+    p_jobs_create.add_argument("--title", required=True)
+    p_jobs_create.add_argument("--goal", required=True)
+    p_jobs_create.add_argument(
+        "--client", default="openbrain-cli", help="Client attribution label"
+    )
+    p_jobs_create.add_argument(
+        "--sensitivity", choices=["public", "internal", "private"]
+    )
+    p_jobs_create.set_defaults(func=cmd_jobs_create)
+    p_jobs_inspect = jobs_sub.add_parser(
+        "inspect", parents=[common], help="Inspect a job"
+    )
+    p_jobs_inspect.add_argument("job_id")
+    p_jobs_inspect.set_defaults(func=cmd_jobs_inspect)
+    p_jobs_resume = jobs_sub.add_parser(
+        "resume", parents=[common], help="Print a job handoff brief"
+    )
+    p_jobs_resume.add_argument("job_id")
+    p_jobs_resume.add_argument(
+        "--limit", type=int, help="Maximum cited knowledge items"
+    )
+    p_jobs_resume.add_argument("--max-chars", type=int, help="Maximum brief length")
+    p_jobs_resume.set_defaults(func=cmd_jobs_resume)
+    p_jobs_checkpoint = jobs_sub.add_parser(
+        "checkpoint", parents=[common], help="Save unreviewed job state"
+    )
+    p_jobs_checkpoint.add_argument("job_id")
+    p_jobs_checkpoint.add_argument("--expected-version", required=True, type=int)
+    p_jobs_checkpoint.add_argument("--summary", required=True)
+    p_jobs_checkpoint.add_argument(
+        "--status", choices=["active", "paused", "completed", "canceled"]
+    )
+    p_jobs_checkpoint.add_argument(
+        "--client", default="openbrain-cli", help="Client attribution label"
+    )
+    p_jobs_checkpoint.add_argument("--next-step", action="append")
+    p_jobs_checkpoint.add_argument("--decision", action="append")
+    p_jobs_checkpoint.add_argument("--open-question", action="append")
+    p_jobs_checkpoint.add_argument("--unreviewed-draft", action="append")
+    p_jobs_checkpoint.add_argument("--metadata", type=_json_object, metavar="JSON")
+    p_jobs_checkpoint.add_argument(
+        "--artifact", action="append", type=_json_object, metavar="JSON"
+    )
+    p_jobs_checkpoint.set_defaults(func=cmd_jobs_checkpoint)
 
     # export
     p_export = sub.add_parser(

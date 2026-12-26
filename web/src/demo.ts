@@ -1,5 +1,5 @@
 import type { BrainClient } from "./client";
-import type { ChannelPolicy, OperationsData, RunDetail, SyncJob, ToolPolicy, ToolPolicyChange, ToolPolicyCreate, WebhookTrigger } from "./api";
+import { Conflict, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
 /** An isolated, synthetic workspace. This adapter has no network or token access. */
@@ -129,6 +129,30 @@ export function createDemoClient(): BrainClient {
   const linkedTo = (entityId: string) => knowledge.filter(k => k.status === "canonical" && (k.entities ?? []).some(chip => chip.id === entityId));
   const entityView = (e: Entity): Entity => ({ ...copy(e), item_count: linkedTo(e.id).length });
   const policies = new Map<string, ChannelPolicy>();
+  const sampleJobs: JobDetail[] = [{
+    job: {
+      id: "sample-job-1", workspace_id: "sample-workspace", title: "Prepare the onboarding handoff",
+      goal: "Draft a handoff for the first week of customer onboarding.", status: "active",
+      sensitivity: "internal", version: 2, created_by_client: "claude-code", created_by_actor: "Demo workspace",
+      last_client: "codex", last_actor: "Demo workspace", created_at: date(), updated_at: date(),
+    },
+    latest_checkpoint: {
+      id: "sample-checkpoint-1", job_id: "sample-job-1", version: 2, client: "codex", actor: "Demo workspace",
+      created_at: date(), summary: "Collected first-week guidance and drafted the kickoff outline.",
+      next_steps: ["Confirm the first-week owner."], decisions: ["Keep the handoff to one page."],
+      open_questions: ["Who will send the first recap?"], unreviewed_drafts: ["Draft: send the kickoff agenda a day early."], metadata: {},
+    },
+    artifacts: [{
+      id: "sample-artifact-1", job_id: "sample-job-1", checkpoint_version: 2, kind: "note", title: "Kickoff outline",
+      content: "Confirm the owner, timeline, and recap.", uri: null, sensitivity: "internal",
+      client: "codex", actor: "Demo workspace", created_at: date(),
+    }],
+  }];
+  function sampleJob(key: string) {
+    const detail = sampleJobs.find(row => row.job.id === key);
+    if (!detail) throw new Error("Sample job unavailable.");
+    return detail;
+  }
   const runs: RunDetail[] = [];
   function sampleRun(key: string) {
     const run = runs.find(row => row.turn.id === key);
@@ -137,6 +161,60 @@ export function createDemoClient(): BrainClient {
   }
 
   const client: BrainClient = {
+    listJobs: async (limit = 30) => copy(sampleJobs.slice(0, limit).map(detail => detail.job)),
+    createJob: async ({ title, goal, client: label = "api", sensitivity = "internal" }) => {
+      const job: JobDetail["job"] = {
+        id: id("job"), workspace_id: "sample-workspace", title, goal, status: "active", sensitivity, version: 1,
+        created_by_client: label, created_by_actor: "Demo workspace", last_client: label,
+        last_actor: "Demo workspace", created_at: date(), updated_at: date(),
+      };
+      sampleJobs.unshift({ job, latest_checkpoint: null, artifacts: [] });
+      return copy(job);
+    },
+    inspectJob: async key => copy(sampleJob(key)),
+    resumeJob: async (key, { limit = 8, max_chars = 6000 } = {}) => {
+      const detail = sampleJob(key);
+      const canonical_knowledge = knowledge.filter(item => item.status === "canonical" &&
+        item.source_id === "sample-source-1" && /onboarding/i.test(detail.job.goal)).slice(0, limit).map(item => ({
+        knowledge_id: item.id, type: item.type, statement: item.statement, rationale: item.rationale, source_id: item.source_id,
+        source_title: item.source_title, source_excerpt: item.source_excerpt, revision_count: item.revision_count,
+        stale: item.stale, inferred: !!item.inferred, valid_from: item.valid_from ?? null, valid_to: item.valid_to ?? null,
+        superseded_by: item.superseded_by ?? null, tags: item.tags ?? [], entities: (item.entities ?? []).map(entity => entity.name),
+        as_of: item.as_of ?? null, ...flags(item),
+      }));
+      const checkpoint = detail.latest_checkpoint;
+      const unreviewed_drafts = checkpoint?.unreviewed_drafts ?? [];
+      const brief = [
+        ["Job goal", detail.job.goal], ["Working state (unreviewed)", checkpoint
+          ? [checkpoint.summary, ...checkpoint.next_steps, ...checkpoint.decisions, ...checkpoint.open_questions].join("\n") : "No checkpoint yet."],
+        ["Approved canonical knowledge", canonical_knowledge.map(item => `[${item.knowledge_id}] ${item.statement}`).join("\n")],
+        ["Artifacts (unreviewed)", detail.artifacts.map(item => item.title).join("\n")], ["Unreviewed drafts", unreviewed_drafts.join("\n")],
+      ].map(([heading, body]) => `## ${heading}\n${(body || "None.").slice(0, Math.floor((max_chars - 160) / 5))}`).join("\n\n");
+      return copy({ ...detail, canonical_knowledge, owner_profile: null, unreviewed_drafts, brief });
+    },
+    checkpointJob: async (key, {
+      expected_version, summary, client: label = "api", status, next_steps = [], decisions = [], open_questions = [],
+      unreviewed_drafts = [], metadata = {}, artifacts = [],
+    }) => {
+      const detail = sampleJob(key);
+      const job = detail.job;
+      if (job.version !== expected_version) throw new Conflict(copy({ current_version: job.version, latest_checkpoint: detail.latest_checkpoint }));
+      job.version++;
+      job.status = status ?? job.status;
+      job.last_client = label;
+      job.updated_at = date();
+      detail.latest_checkpoint = {
+        id: id("checkpoint"), job_id: key, version: job.version, client: label, actor: job.last_actor, created_at: job.updated_at,
+        summary, next_steps, decisions, open_questions, unreviewed_drafts, metadata,
+      };
+      detail.artifacts.unshift(...artifacts.map(({ kind, title, content = "", uri = null, sensitivity = "internal" }) => ({
+        id: id("artifact"), job_id: key, checkpoint_version: job.version, client: label, actor: job.last_actor,
+        created_at: job.updated_at, kind, title, content, uri, sensitivity,
+      })));
+      sampleJobs.splice(sampleJobs.indexOf(detail), 1);
+      sampleJobs.unshift(detail);
+      return copy(detail);
+    },
     operations: async (bucket, offset = 0, limit = 30) => {
       const counts: OperationsData["counts"] = {};
       for (const run of runs) counts[run.bucket] = (counts[run.bucket] ?? 0) + 1;
