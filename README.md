@@ -133,6 +133,10 @@ make dev-web   # Runs Vite on port 5173
 
 ---
 
+## Documentation
+
+Start with the [technical documentation index](docs/README.md), or go directly to the [REST API and transports](docs/api-reference.md), [data model](docs/data-model.md), [configuration](docs/configuration.md), or [SDKs and CLI](docs/sdks-and-cli.md) reference.
+
 ## SDKs
 
 ### Python SDK (`openbrain`)
