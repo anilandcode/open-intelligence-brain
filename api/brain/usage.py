@@ -46,6 +46,23 @@ class UsageEvent(Base):
     )
 
 
+def _usage_event(
+    workspace_id: str,
+    knowledge_id: str,
+    context: str,
+    query: str,
+    actor: str | None,
+) -> UsageEvent:
+    return UsageEvent(
+        id=new_id("use"),
+        knowledge_id=knowledge_id,
+        workspace_id=workspace_id,
+        context=context,
+        query=query[:500],
+        actor=actor[:80] if actor else None,
+    )
+
+
 def track_usage(
     db: Session,
     workspace_id: str,
@@ -55,14 +72,7 @@ def track_usage(
     actor: str | None = None,
 ) -> UsageEvent:
     """Record that a knowledge atom was used."""
-    event = UsageEvent(
-        id=new_id("use"),
-        knowledge_id=knowledge_id,
-        workspace_id=workspace_id,
-        context=context,
-        query=query[:500],
-        actor=actor[:80] if actor else None,
-    )
+    event = _usage_event(workspace_id, knowledge_id, context, query, actor)
     db.add(event)
     db.flush()
     return event
@@ -77,8 +87,7 @@ def track_batch(
     actor: str | None = None,
 ) -> int:
     """Record usage for multiple knowledge atoms at once."""
-    for kid in knowledge_ids:
-        track_usage(db, workspace_id, kid, context, query, actor)
+    db.add_all(_usage_event(workspace_id, kid, context, query, actor) for kid in knowledge_ids)
     db.commit()
     return len(knowledge_ids)
 
