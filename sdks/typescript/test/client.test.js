@@ -250,6 +250,41 @@ describe("@openbrain/sdk BrainClient", () => {
     );
   });
 
+  it("uses the agent registry and agent-run routes", async () => {
+    const run = { id: "run_1", status: "pending", children: [] };
+    const agent = { key: "verifier", enabled: false };
+    const action = { id: "act_1", status: "pending" };
+    const calls = [];
+    const responses = [[agent], agent, run, [run], run, run, action];
+    const client = new BrainClient({
+      apiKey: "test-key",
+      fetch: async (url, options) => {
+        const parsed = new URL(url);
+        const body = options.body === undefined ? undefined : JSON.parse(options.body);
+        calls.push([options.method, parsed.pathname + parsed.search, body]);
+        return { ok: true, status: 200, json: async () => responses.shift() };
+      },
+    });
+    const dispatch = { job_id: "job_1", agent: "auto", idempotency_key: "handoff-1", fanout_budget: 2 };
+    const delivery = { tool_name: "slack_post_message", payload: { channel: "C1" } };
+    assert.deepEqual(await client.listAgentDefinitions(), [agent]);
+    assert.deepEqual(await client.updateAgentDefinition("verifier", { enabled: false }), agent);
+    assert.deepEqual(await client.dispatchAgentRun(dispatch), run);
+    assert.deepEqual(await client.listAgentRuns({ limit: 5, job_id: "job_1" }), [run]);
+    assert.deepEqual(await client.inspectAgentRun("run_1?x"), run);
+    assert.deepEqual(await client.cancelAgentRun("run_1"), run);
+    assert.deepEqual(await client.stageAgentRunDelivery("run_1", delivery), action);
+    assert.deepEqual(calls, [
+      ["GET", "/api/v1/agents", undefined],
+      ["PATCH", "/api/v1/agents/verifier", { enabled: false }],
+      ["POST", "/api/v1/agent-runs", dispatch],
+      ["GET", "/api/v1/agent-runs?limit=5&job_id=job_1", undefined],
+      ["GET", "/api/v1/agent-runs/run_1%3Fx", undefined],
+      ["POST", "/api/v1/agent-runs/run_1/cancel", undefined],
+      ["POST", "/api/v1/agent-runs/run_1/deliveries", delivery],
+    ]);
+  });
+
   it("uses the connected-tool routes and payloads", async () => {
     const calls = [];
     const fakeFetch = async (url, options) => {

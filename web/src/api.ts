@@ -234,6 +234,38 @@ export type JobCheckpoint = JobCheckpointState & {
 export type JobArtifact = Required<JobArtifactCreate> & {
   id: string; job_id: string; checkpoint_version: number | null; client: string; actor: string; created_at: string;
 };
+export type AgentKey = "researcher" | "summarizer" | "verifier";
+export type AgentDefinition = {
+  key: AgentKey; version: number; name: string; description: string; builtin: boolean; enabled: boolean;
+  capabilities: string[]; tool_classes: string[]; forbidden_tool_classes: string[];
+  max_sensitivity: JobSensitivity; step_budget: number; requires: string[];
+};
+export type AgentRunCreate = {
+  job_id: string; question?: string; agent?: "auto" | "pipeline" | AgentKey; client?: string; idempotency_key?: string;
+  step_budget?: number; time_budget_seconds?: number; spend_budget?: number; fanout_budget?: number; max_attempts?: number;
+};
+export type AgentRunAttempt = {
+  number: number; worker_id: string; status: string; detail: string;
+  steps: { tool: string; summary: string; cost: number }[]; started_at: string; finished_at: string | null;
+};
+export type AgentRunClaim = { text: string; knowledge_ids: string[]; status: string };
+export type AgentRunEvidence = {
+  knowledge_id: string; statement: string; source_id: string; source_title: string; excerpt: string;
+};
+export type AgentRunOutput = {
+  verdict?: string; abstained?: boolean; claims?: AgentRunClaim[]; draft?: string; verified_draft?: string;
+  evidence?: AgentRunEvidence[]; open_questions?: string[];
+  staged_actions?: { id: string; tool_name: string; status: string }[];
+};
+export type AgentRun = {
+  id: string; job_id: string; parent_run_id: string | null; ordinal: number; agent_key: string; agent_version: number;
+  status: string; stop_reason: string; question: string; max_sensitivity: JobSensitivity; requested_by: string; client: string;
+  step_budget: number; steps_used: number; time_budget_seconds: number; spend_budget: number; spend_used: number;
+  fanout_budget: number; max_attempts: number; attempt_count: number;
+  created_at: string; started_at: string | null; finished_at: string | null;
+  routing: { requested?: string; plan?: string[]; rule?: string; reason?: string; fallbacks?: string[] };
+  output: AgentRunOutput; attempts: AgentRunAttempt[]; children: AgentRun[];
+};
 export type JobDetail = { job: Job; latest_checkpoint: JobCheckpoint | null; artifacts: JobArtifact[] };
 export type JobResumeOptions = { limit?: number; max_chars?: number };
 export type JobCanonicalKnowledge = {
@@ -1295,6 +1327,14 @@ export const api = {
   checkpointJob: (id: string, payload: JobCheckpointCreate) => request<JobDetail>(
     `/api/v1/jobs/${encodeURIComponent(id)}/checkpoint`, { method: "POST", body: JSON.stringify(payload) },
   ),
+  listAgentDefinitions: () => request<AgentDefinition[]>("/api/v1/agents"),
+  updateAgentDefinition: (key: string, change: { enabled?: boolean; max_sensitivity?: JobSensitivity }) =>
+    request<AgentDefinition>(`/api/v1/agents/${encodeURIComponent(key)}`, { method: "PATCH", body: JSON.stringify(change) }),
+  dispatchAgentRun: (payload: AgentRunCreate) =>
+    request<AgentRun>("/api/v1/agent-runs", { method: "POST", body: JSON.stringify(payload) }),
+  listAgentRuns: (limit = 30) => request<AgentRun[]>(`/api/v1/agent-runs?${new URLSearchParams({ limit: String(limit) })}`),
+  inspectAgentRun: (id: string) => request<AgentRun>(`/api/v1/agent-runs/${encodeURIComponent(id)}`),
+  cancelAgentRun: (id: string) => request<AgentRun>(`/api/v1/agent-runs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   runDetail: (id: string) => request<RunDetail>(`/api/v1/operations/${encodeURIComponent(id)}`),
   assignGoal: (assignment: Assignment) => request<{ turn_id: string }>("/api/v1/work-items", {
     method: "POST", body: JSON.stringify(assignment),

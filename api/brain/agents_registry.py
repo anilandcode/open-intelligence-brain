@@ -84,9 +84,22 @@ _SPLIT = re.compile(
 )
 
 
+# Instructions to the agent, not words the evidence should contain.
+_INSTRUCTION = re.compile(
+    r"^(?:please\s+)?(?:summari[sz]e|recap|draft|write|prepare|find|look ?up|list|search(?:\s+for)?|"
+    r"give me|tell me|explain|describe)\b\s*(?:a |an |the )?"
+    r"(?:(?:brief|hand ?off|summary|recap|digest|evidence|sources?)\s+(?:for|of|on|about)\s+)?",
+    re.IGNORECASE,
+)
+
+
 def decompose(question: str) -> list[str]:
     """Split a multi-part brief into the questions it actually asks."""
-    parts = [part.strip(" ?.") for part in _SPLIT.split(question) if part and part.strip(" ?.")]
+    parts = [
+        _INSTRUCTION.sub("", part.strip(" ?."), count=1).strip() or part.strip(" ?.")
+        for part in _SPLIT.split(question)
+        if part and part.strip(" ?.")
+    ]
     unique = list(dict.fromkeys(part for part in parts if len(part) >= 8))
     return unique[:MAX_SUB_QUESTIONS] or [question.strip()]
 

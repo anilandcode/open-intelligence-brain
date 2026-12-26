@@ -280,6 +280,108 @@ export interface PluginConnection {
   updated_at: string;
 }
 
+export type AgentKey = "researcher" | "summarizer" | "verifier";
+export type AgentRunStatus = "pending" | "running" | "completed" | "failed" | "canceled";
+
+export interface AgentDefinition {
+  key: AgentKey;
+  version: number;
+  name: string;
+  description: string;
+  builtin: boolean;
+  enabled: boolean;
+  capabilities: string[];
+  tool_classes: string[];
+  forbidden_tool_classes: string[];
+  max_sensitivity: JobSensitivity;
+  step_budget: number;
+  requires: string[];
+}
+
+export interface AgentDefinitionUpdate {
+  enabled?: boolean;
+  max_sensitivity?: JobSensitivity;
+}
+
+export interface AgentRunCreate {
+  job_id: string;
+  /** Defaults to the job goal. */
+  question?: string;
+  agent?: "auto" | "pipeline" | AgentKey;
+  client?: string;
+  /** Repeating a key returns the same run instead of starting another. */
+  idempotency_key?: string;
+  step_budget?: number;
+  time_budget_seconds?: number;
+  spend_budget?: number;
+  fanout_budget?: number;
+  max_attempts?: number;
+}
+
+export interface AgentRunStep {
+  tool: string;
+  summary: string;
+  cost: number;
+}
+
+export interface AgentRunAttempt {
+  number: number;
+  worker_id: string;
+  status: string;
+  detail: string;
+  steps: AgentRunStep[];
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AgentRunRouting {
+  requested?: string;
+  plan?: string[];
+  reason?: string;
+  fallbacks?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentRun {
+  id: string;
+  job_id: string;
+  parent_run_id: string | null;
+  ordinal: number;
+  agent_key: string;
+  agent_version: number;
+  status: AgentRunStatus;
+  stop_reason: string;
+  question: string;
+  max_sensitivity: JobSensitivity;
+  requested_by: string;
+  client: string;
+  step_budget: number;
+  steps_used: number;
+  time_budget_seconds: number;
+  spend_budget: number;
+  spend_used: number;
+  fanout_budget: number;
+  max_attempts: number;
+  attempt_count: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  routing: AgentRunRouting;
+  /** Unreviewed agent output. Never canonical knowledge. */
+  output: Record<string, unknown>;
+  attempts: AgentRunAttempt[];
+  children: AgentRun[];
+}
+
+export interface AgentRunDelivery {
+  tool_name: string;
+  account_alias?: string;
+  connection_id?: string;
+  payload?: Record<string, unknown>;
+  /** Payload field that receives the verified draft. Defaults to "text". */
+  draft_field?: string;
+}
+
 export interface SyncJob {
   id: string;
   connection_id: string;
@@ -669,6 +771,48 @@ export class BrainClient {
   /** Save unreviewed working state; stale writes return a 409 with the current checkpoint. */
   async checkpointJob(jobId: string, payload: JobCheckpointCreate): Promise<JobDetail> {
     return this.request<JobDetail>("POST", `/api/v1/jobs/${encodeURIComponent(jobId)}/checkpoint`, payload);
+  }
+
+  /** List the built-in agents, their tool classes, and whether each is enabled. */
+  async listAgentDefinitions(): Promise<AgentDefinition[]> {
+    return this.request<AgentDefinition[]>("GET", "/api/v1/agents");
+  }
+
+  /** Enable, disable, or cap the sensitivity of a built-in agent (admin only). */
+  async updateAgentDefinition(key: AgentKey, change: AgentDefinitionUpdate): Promise<AgentDefinition> {
+    return this.request<AgentDefinition>("PATCH", `/api/v1/agents/${encodeURIComponent(key)}`, change);
+  }
+
+  /** Queue agents on a job. Repeating an idempotency key returns the same run. */
+  async dispatchAgentRun(payload: AgentRunCreate): Promise<AgentRun> {
+    return this.request<AgentRun>("POST", "/api/v1/agent-runs", payload);
+  }
+
+  /** List recent top-level runs with their child agent runs. */
+  async listAgentRuns(options: { limit?: number; job_id?: string } = {}): Promise<AgentRun[]> {
+    return this.request<AgentRun[]>("GET", "/api/v1/agent-runs", undefined, {
+      limit: options.limit,
+      job_id: options.job_id,
+    });
+  }
+
+  /** Read a run tree: routing decision, attempts, steps, and outputs. */
+  async inspectAgentRun(runId: string): Promise<AgentRun> {
+    return this.request<AgentRun>("GET", `/api/v1/agent-runs/${encodeURIComponent(runId)}`);
+  }
+
+  /** Cancel a run and its unfinished child runs. */
+  async cancelAgentRun(runId: string): Promise<AgentRun> {
+    return this.request<AgentRun>("POST", `/api/v1/agent-runs/${encodeURIComponent(runId)}/cancel`);
+  }
+
+  /** Stage a run's verified draft as an external write. It runs only after a person approves it. */
+  async stageAgentRunDelivery(runId: string, delivery: AgentRunDelivery): Promise<StagedAction> {
+    return this.request<StagedAction>(
+      "POST",
+      `/api/v1/agent-runs/${encodeURIComponent(runId)}/deliveries`,
+      delivery,
+    );
   }
 
   async plugins(): Promise<Plugin[]> {

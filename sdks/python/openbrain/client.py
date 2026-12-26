@@ -340,6 +340,102 @@ class Brain:
             data={key: value for key, value in payload.items() if value is not None},
         )
 
+    def list_agent_definitions(self) -> list[dict[str, Any]]:
+        """List the built-in agents, their tool classes, and whether each is enabled."""
+        return self._request("GET", "/api/v1/agents")
+
+    def update_agent_definition(
+        self,
+        key: str,
+        *,
+        enabled: bool | None = None,
+        max_sensitivity: str | None = None,
+    ) -> dict[str, Any]:
+        """Enable, disable, or cap the sensitivity of a built-in agent (admin only)."""
+        payload = {"enabled": enabled, "max_sensitivity": max_sensitivity}
+        agent = urllib.parse.quote(key, safe="")
+        return self._request(
+            "PATCH",
+            f"/api/v1/agents/{agent}",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def dispatch_agent_run(
+        self,
+        job_id: str,
+        *,
+        question: str | None = None,
+        agent: str | None = None,
+        client: str | None = None,
+        idempotency_key: str | None = None,
+        step_budget: int | None = None,
+        time_budget_seconds: int | None = None,
+        spend_budget: int | None = None,
+        fanout_budget: int | None = None,
+        max_attempts: int | None = None,
+    ) -> dict[str, Any]:
+        """Queue agents on a job. Repeating an idempotency key returns the same run."""
+        payload = {
+            "job_id": job_id,
+            "question": question,
+            "agent": agent,
+            "client": client,
+            "idempotency_key": idempotency_key,
+            "step_budget": step_budget,
+            "time_budget_seconds": time_budget_seconds,
+            "spend_budget": spend_budget,
+            "fanout_budget": fanout_budget,
+            "max_attempts": max_attempts,
+        }
+        return self._request(
+            "POST",
+            "/api/v1/agent-runs",
+            data={name: value for name, value in payload.items() if value is not None},
+        )
+
+    def list_agent_runs(
+        self, *, limit: int | None = None, job_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List recent top-level runs with their child agent runs."""
+        return self._request(
+            "GET", "/api/v1/agent-runs", params={"limit": limit, "job_id": job_id}
+        )
+
+    def inspect_agent_run(self, run_id: str) -> dict[str, Any]:
+        """Return a run tree: routing decision, attempts, steps, and outputs."""
+        run = urllib.parse.quote(run_id, safe="")
+        return self._request("GET", f"/api/v1/agent-runs/{run}")
+
+    def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
+        """Cancel a run and its unfinished child runs."""
+        run = urllib.parse.quote(run_id, safe="")
+        return self._request("POST", f"/api/v1/agent-runs/{run}/cancel")
+
+    def stage_agent_run_delivery(
+        self,
+        run_id: str,
+        *,
+        tool_name: str,
+        account_alias: str | None = None,
+        connection_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+        draft_field: str | None = None,
+    ) -> dict[str, Any]:
+        """Stage a run's verified draft as an external write that waits for approval."""
+        body = {
+            "tool_name": tool_name,
+            "account_alias": account_alias,
+            "connection_id": connection_id,
+            "payload": payload,
+            "draft_field": draft_field,
+        }
+        run = urllib.parse.quote(run_id, safe="")
+        return self._request(
+            "POST",
+            f"/api/v1/agent-runs/{run}/deliveries",
+            data={name: value for name, value in body.items() if value is not None},
+        )
+
     def search(
         self,
         query: str = "",

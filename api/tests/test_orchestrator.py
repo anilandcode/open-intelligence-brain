@@ -760,3 +760,26 @@ def test_attempt_rows_are_append_only(client, headers):
             select(RunAttempt.run_id, RunAttempt.number).order_by(RunAttempt.started_at)
         ).all()
     assert len(numbers) == len(set(numbers)) == 3
+
+
+def test_decompose_drops_the_instruction_and_keeps_the_question():
+    assert decompose("Summarize how the Quartz rollout is deployed") == [
+        "how the Quartz rollout is deployed"
+    ]
+    assert decompose("Find evidence for the Quartz sign-off; who owns launch day?") == [
+        "the Quartz sign-off",
+        "who owns launch day",
+    ]
+    assert decompose("Find") == ["Find"]
+
+
+def test_an_instruction_verb_does_not_hide_the_evidence(client, headers):
+    _seed(client, headers)
+    job = _create(client, headers)
+    run = _dispatch(
+        client, headers, job["id"], question="Summarize how the Quartz rollout is deployed"
+    ).json()
+    _sweep("worker-a")
+    done = _get(client, headers, run["id"])
+    assert done["output"]["verdict"] == "pass"
+    assert DEPLOY in done["output"]["verified_draft"]

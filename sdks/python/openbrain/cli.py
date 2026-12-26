@@ -838,6 +838,127 @@ def _print_table(headers: list[str], rows: list[list[Any]]) -> None:
         )
 
 
+def _render_run(run: dict[str, Any], indent: int = 0) -> None:
+    pad = "  " * indent
+    reason = f" ({run['stop_reason']})" if run.get("stop_reason") else ""
+    print(
+        f"{pad}{run['agent_key']} {run['id']} {run['status']}{reason} "
+        f"steps {run['steps_used']}/{run['step_budget']} attempts {run['attempt_count']}"
+    )
+    for child in run.get("children", []):
+        _render_run(child, indent + 1)
+
+
+def _render_run_detail(run: dict[str, Any]) -> None:
+    _render_run(run)
+    routing = run.get("routing") or {}
+    if routing.get("reason"):
+        print(f"Routing: {routing['reason']}")
+    for fallback in routing.get("fallbacks", []):
+        print(f"Fallback: {fallback}")
+    output = run.get("output") or {}
+    if output.get("verdict"):
+        print(f"Verdict: {output['verdict']}")
+    draft = output.get("verified_draft") or output.get("draft")
+    if draft:
+        print(f"Unreviewed draft:\n{draft}")
+
+
+def cmd_runs_agents(args: argparse.Namespace) -> int:
+    def render(agents: list[dict[str, Any]]) -> None:
+        _print_table(
+            ["Agent", "Version", "Enabled", "Ceiling", "Tool classes"],
+            [
+                [
+                    agent["key"],
+                    agent["version"],
+                    "yes" if agent["enabled"] else "no",
+                    agent["max_sensitivity"],
+                    ", ".join(agent["tool_classes"]),
+                ]
+                for agent in agents
+            ],
+        )
+
+    return _connected_request(
+        args, lambda client: client.list_agent_definitions(), render
+    )
+
+
+def cmd_runs_agent_set(args: argparse.Namespace) -> int:
+    enabled = None if args.enabled is None else args.enabled == "on"
+    return _connected_request(
+        args,
+        lambda client: client.update_agent_definition(
+            args.agent, enabled=enabled, max_sensitivity=args.max_sensitivity
+        ),
+        lambda agent: print(
+            f"{agent['key']}: {'enabled' if agent['enabled'] else 'disabled'}, "
+            f"ceiling {agent['max_sensitivity']}"
+        ),
+    )
+
+
+def cmd_runs_dispatch(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.dispatch_agent_run(
+            args.job_id,
+            question=args.question,
+            agent=args.agent,
+            client=args.client,
+            idempotency_key=args.idempotency_key,
+            step_budget=args.step_budget,
+            time_budget_seconds=args.time_budget,
+            spend_budget=args.spend_budget,
+            fanout_budget=args.fanout_budget,
+            max_attempts=args.max_attempts,
+        ),
+        _render_run_detail,
+    )
+
+
+def cmd_runs_list(args: argparse.Namespace) -> int:
+    def render(runs: list[dict[str, Any]]) -> None:
+        for run in runs:
+            _render_run(run)
+
+    return _connected_request(
+        args,
+        lambda client: client.list_agent_runs(limit=args.limit, job_id=args.job),
+        render,
+    )
+
+
+def cmd_runs_inspect(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args, lambda client: client.inspect_agent_run(args.run_id), _render_run_detail
+    )
+
+
+def cmd_runs_cancel(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args, lambda client: client.cancel_agent_run(args.run_id), _render_run_detail
+    )
+
+
+def cmd_runs_deliver(args: argparse.Namespace) -> int:
+    return _connected_request(
+        args,
+        lambda client: client.stage_agent_run_delivery(
+            args.run_id,
+            tool_name=args.tool,
+            account_alias=args.account,
+            payload=args.payload,
+            draft_field=args.draft_field,
+        ),
+        lambda action: print(
+            f"Staged {action['tool_name']} as {action['id']} ({action['status']}); "
+            "it runs only after a person approves it."
+        ),
+    )
+
+
 def cmd_jobs_list(args: argparse.Namespace) -> int:
     def list_jobs(client: Brain) -> list[dict[str, Any]]:
         jobs = client.list_jobs(limit=args.limit)
@@ -1770,6 +1891,71 @@ def build_parser() -> argparse.ArgumentParser:
         "--artifact", action="append", type=_json_object, metavar="JSON"
     )
     p_jobs_checkpoint.set_defaults(func=cmd_jobs_checkpoint)
+
+    p_runs = sub.add_parser(
+        "runs", parents=[common], help="Dispatch and inspect built-in agent runs"
+    )
+    runs_sub = p_runs.add_subparsers(dest="runs_action", required=True)
+    p_runs_agents = runs_sub.add_parser(
+        "agents", parents=[common], help="List the built-in agents"
+    )
+    p_runs_agents.set_defaults(func=cmd_runs_agents)
+    p_runs_agent_set = runs_sub.add_parser(
+        "agent-set", parents=[common], help="Enable, disable, or cap an agent"
+    )
+    p_runs_agent_set.add_argument("agent")
+    p_runs_agent_set.add_argument("--enabled", choices=["on", "off"])
+    p_runs_agent_set.add_argument(
+        "--max-sensitivity", choices=["public", "internal", "private"]
+    )
+    p_runs_agent_set.set_defaults(func=cmd_runs_agent_set)
+    p_runs_dispatch = runs_sub.add_parser(
+        "dispatch", parents=[common], help="Queue agents on a job"
+    )
+    p_runs_dispatch.add_argument("job_id")
+    p_runs_dispatch.add_argument("--question", help="Defaults to the job goal")
+    p_runs_dispatch.add_argument(
+        "--agent", choices=["auto", "pipeline", "researcher", "summarizer", "verifier"]
+    )
+    p_runs_dispatch.add_argument(
+        "--client", default="openbrain-cli", help="Client attribution label"
+    )
+    p_runs_dispatch.add_argument(
+        "--idempotency-key", help="Repeat-safe key; the same key returns the same run"
+    )
+    p_runs_dispatch.add_argument("--step-budget", type=int)
+    p_runs_dispatch.add_argument("--time-budget", type=int, metavar="SECONDS")
+    p_runs_dispatch.add_argument("--spend-budget", type=int)
+    p_runs_dispatch.add_argument("--fanout-budget", type=int)
+    p_runs_dispatch.add_argument("--max-attempts", type=int)
+    p_runs_dispatch.set_defaults(func=cmd_runs_dispatch)
+    p_runs_list = runs_sub.add_parser("list", parents=[common], help="List recent runs")
+    p_runs_list.add_argument("--limit", type=int, default=30)
+    p_runs_list.add_argument("--job", help="Only runs on this job")
+    p_runs_list.set_defaults(func=cmd_runs_list)
+    p_runs_inspect = runs_sub.add_parser(
+        "inspect", parents=[common], help="Show a run tree and its draft"
+    )
+    p_runs_inspect.add_argument("run_id")
+    p_runs_inspect.set_defaults(func=cmd_runs_inspect)
+    p_runs_cancel = runs_sub.add_parser(
+        "cancel", parents=[common], help="Cancel a run and its child runs"
+    )
+    p_runs_cancel.add_argument("run_id")
+    p_runs_cancel.set_defaults(func=cmd_runs_cancel)
+    p_runs_deliver = runs_sub.add_parser(
+        "deliver",
+        parents=[common],
+        help="Stage a run's verified draft as an external write for approval",
+    )
+    p_runs_deliver.add_argument("run_id")
+    p_runs_deliver.add_argument("--tool", required=True, help="Provider write tool")
+    p_runs_deliver.add_argument("--account", help="Connected account alias")
+    p_runs_deliver.add_argument("--payload", type=_json_object, metavar="JSON")
+    p_runs_deliver.add_argument(
+        "--draft-field", help="Payload field that receives the draft (default: text)"
+    )
+    p_runs_deliver.set_defaults(func=cmd_runs_deliver)
 
     # export
     p_export = sub.add_parser(
