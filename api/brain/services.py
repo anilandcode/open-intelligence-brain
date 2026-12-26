@@ -80,6 +80,7 @@ from .models import (
     WorkspacePolicy,
     new_id,
 )
+from .redaction import scrub_redacted_source
 from .retrieval import (
     hybrid_search,
     search_fts,
@@ -3752,6 +3753,9 @@ def decrypt_backup_data(encrypted_bytes: bytes, passphrase: str) -> dict:
 def redact_source(db: Session, source: Source, actor: WorkspaceAccess) -> None:
     """Hide immutable evidence without destroying a canonical revision's references."""
     if source.redacted_at is not None:
+        # Redacting again cleans up copies stored since, or before scrubbing existed.
+        scrub_redacted_source(db, source)
+        db.commit()
         return
     source.redacted_at = datetime.now(UTC)
     db.execute(
@@ -3764,6 +3768,7 @@ def redact_source(db: Session, source: Source, actor: WorkspaceAccess) -> None:
         item.embedding_version = None
         item.embedding_model = None
         sync_fts_delete(db, item.id)
+    scrub_redacted_source(db, source)
     audit(db, source.workspace_id, "source.redacted", "source", source.id, actor=actor)
     db.commit()
 

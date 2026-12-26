@@ -26,6 +26,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .access import ReadScope
 from .harness import Base
 from .models import Knowledge, new_id
+from .services import aware_utc
 
 
 class UsageEvent(Base):
@@ -154,7 +155,7 @@ def unused_knowledge(
             "id": k.id,
             "statement": k.statement[:120],
             "type": k.type,
-            "approved_at": k.approved_at.isoformat(),
+            "approved_at": aware_utc(k.approved_at).isoformat().replace("+00:00", "Z"),
         }
         for k in items
     ]

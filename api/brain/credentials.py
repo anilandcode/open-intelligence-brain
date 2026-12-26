@@ -18,7 +18,14 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import ApiCredential, ApiCredentialScope, Workspace, new_id, now_utc
+from .models import (
+    ApiCredential,
+    ApiCredentialScope,
+    Workspace,
+    WorkspaceGrant,
+    new_id,
+    now_utc,
+)
 
 _SENSITIVITIES = frozenset({"public", "internal", "private"})
 
@@ -127,6 +134,26 @@ def _is_expired(expires_at: datetime | None) -> bool:
     expiry = expires_at.replace(tzinfo=None) if expires_at.tzinfo is None else expires_at
     now = datetime.now(UTC).replace(tzinfo=None) if expiry.tzinfo is None else datetime.now(UTC)
     return expiry < now
+
+
+def capped_expiry(
+    db: Session,
+    requested: datetime | None,
+    *,
+    credential_id: str | None = None,
+    grant_id: str | None = None,
+) -> datetime | None:
+    """`requested`, never later than the expiry of the key or grant minting it."""
+    parent = None
+    if credential_id:
+        parent = db.get(ApiCredential, credential_id)
+    elif grant_id:
+        parent = db.get(WorkspaceGrant, grant_id)
+    if parent is None or parent.expires_at is None:
+        return requested
+    limit = parent.expires_at
+    limit = limit.replace(tzinfo=UTC) if limit.tzinfo is None else limit.astimezone(UTC)
+    return limit if requested is None else min(requested, limit)
 
 
 def resolve_api_credential(db: Session, raw: str) -> ApiCredential | None:

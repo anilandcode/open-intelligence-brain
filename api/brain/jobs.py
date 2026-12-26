@@ -13,6 +13,7 @@ from .access import ReadScope, WorkspaceAccess, read_actor, require_scope
 from .credentials import api_credential_is_active
 from .models import Job, JobArtifact, JobCheckpoint, new_id, now_utc
 from .profile import OwnerProfileRead, get_owner_profile
+from .services import aware_utc
 
 Sensitivity = Literal["public", "internal", "private"]
 JobStatus = Literal["active", "paused", "completed", "canceled"]
@@ -87,6 +88,11 @@ class JobRead(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        return aware_utc(value)
+
 
 class CheckpointRead(CheckpointState):
     id: str
@@ -96,6 +102,11 @@ class CheckpointRead(CheckpointState):
     actor: str
     summary: str
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        return aware_utc(value)
 
 
 class ArtifactRead(BaseModel):
@@ -112,6 +123,11 @@ class ArtifactRead(BaseModel):
     client: str
     actor: str
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        return aware_utc(value)
 
 
 class JobDetail(BaseModel):
