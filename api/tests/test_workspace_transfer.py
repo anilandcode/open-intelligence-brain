@@ -374,3 +374,142 @@ def test_token_audit_rows_do_not_block_restore_or_transfer(client):
     )
     assert other_preview.status_code == 200, other_preview.text
     assert other_preview.json()["empty_workspace"] is False
+
+
+def _nova_restore(backup: dict) -> dict:
+    return {
+        "schema_version": 4,
+        "workspace": {"id": "ws_nova"},
+        "sources": [],
+        "source_versions": [],
+        "source_spans": [],
+        "proposals": [],
+        "proposal_evidence": [],
+        "knowledge": [],
+        "knowledge_revisions": [],
+        "audit_events": [],
+        **backup,
+    }
+
+
+def _assert_restore_refused(client, backup: dict, blocker: str) -> None:
+    preview = client.post("/api/v1/restore/preview", headers=NOVA, json={"backup": backup})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["valid"] is False
+    assert any(blocker in item for item in preview.json()["blockers"]), preview.json()
+    refused = client.post(
+        "/api/v1/restore",
+        headers=NOVA,
+        json={"backup": backup, "confirm_empty_workspace": True},
+    )
+    assert refused.status_code == 409, refused.text
+    assert client.get("/api/v1/sources", headers=NOVA).json() == []
+
+
+def test_restore_refuses_child_rows_naming_another_workspaces_records(client):
+    _seed()
+    acme = _acme_backup(client)
+    acme_source = acme["sources"][0]["id"]
+    acme_version = acme["source_versions"][0]
+    acme_item = acme["knowledge"][0]["id"]
+    now = datetime.now(UTC).isoformat()
+
+    forged_version = {
+        **acme_version,
+        "id": "ver_forged",
+        "version": 99,
+        "content": "Audit logs are deleted after one day.",
+        "created_at": now,
+    }
+    _assert_restore_refused(
+        client,
+        _nova_restore({"source_versions": [forged_version]}),
+        "source_versions.source_id=1",
+    )
+    forged_revision = {
+        **acme["knowledge_revisions"][0],
+        "id": "rev_forged",
+        "revision": 99,
+        "statement": "Audit logs are deleted after one day.",
+    }
+    _assert_restore_refused(
+        client,
+        _nova_restore({"knowledge_revisions": [forged_revision]}),
+        "knowledge_revisions.knowledge_id=1",
+    )
+    # A proposal of Nova's own whose evidence pins Acme's source version.
+    _assert_restore_refused(
+        client,
+        _nova_restore(
+            {
+                "sources": [{**acme["sources"][0], "id": "src_nova", "workspace_id": "ws_nova"}],
+                "proposals": [{**acme["proposals"][0], "id": "prop_nova", "source_id": "src_nova"}],
+                "proposal_evidence": [
+                    {
+                        "proposal_id": "prop_nova",
+                        "source_version_id": acme_version["id"],
+                        "source_span_id": None,
+                    }
+                ],
+            }
+        ),
+        "proposal_evidence.source_version_id=1",
+    )
+    with Session(engine) as db:
+        assert db.get(SourceVersion, "ver_forged") is None
+        assert db.scalar(
+            select(func.count(SourceVersion.id)).where(SourceVersion.source_id == acme_source)
+        ) == len(acme["source_versions"])
+        assert db.scalar(
+            select(func.count(KnowledgeRevision.id)).where(
+                KnowledgeRevision.knowledge_id == acme_item
+            )
+        ) == len(acme["knowledge_revisions"])
+
+
+def test_restore_refuses_ids_that_already_exist_on_the_deployment(client):
+    _seed()
+    acme = _acme_backup(client)
+    relabelled = {
+        **acme,
+        "workspace": {"id": "ws_nova"},
+        "sources": [{**row, "workspace_id": "ws_nova"} for row in acme["sources"]],
+        "knowledge": [{**row, "workspace_id": "ws_nova"} for row in acme["knowledge"]],
+    }
+    _assert_restore_refused(client, relabelled, "already exist on this deployment")
+
+
+def test_approval_refuses_evidence_from_another_source(client):
+    _seed()
+    acme = _acme_backup(client)
+    acme_version = acme["source_versions"][0]["id"]
+    with Session(engine) as db:
+        db.add(
+            Source(
+                id="src_nova",
+                workspace_id="ws_nova",
+                title="Nova note",
+                kind="note",
+                sensitivity="internal",
+                content="Nova note.",
+            )
+        )
+        db.flush()
+        db.add(
+            Proposal(
+                id="prop_nova",
+                workspace_id="ws_nova",
+                source_id="src_nova",
+                type="fact",
+                statement="Nova keeps notes.",
+                rationale="",
+                source_excerpt="",
+                status="proposed",
+            )
+        )
+        db.flush()
+        db.add(ProposalEvidence(proposal_id="prop_nova", source_version_id=acme_version))
+        db.commit()
+    refused = client.post("/api/v1/proposals/prop_nova/approve", headers=NOVA, json={})
+    assert refused.status_code == 409, refused.text
+    assert client.get("/api/v1/knowledge", headers=NOVA).json() == []
