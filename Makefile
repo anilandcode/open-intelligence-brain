@@ -1,4 +1,4 @@
-.PHONY: install dev-api dev-web test lint build wheel memorybench
+.PHONY: install dev-api dev-web test lint build wheel memorybench e2e-launch
 
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
@@ -20,6 +20,10 @@ test:
 	.venv/bin/python benchmarks/run_provenance_benchmark.py
 	npm --prefix web run test
 	npm --prefix sdks/typescript test
+
+# Live-stack Playwright E2E suite (local mock bridge + dev-api + dev-web; never targets production).
+e2e-launch:
+	npm --prefix web run test:e2e:launch
 
 # Opt-in, never part of `make test`: downloads pinned public datasets at run time.
 memorybench:
