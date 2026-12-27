@@ -21,12 +21,14 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from weakref import ReferenceType, ref
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
+from .model_metering import record_attempt
 from .plugins import egress, vault
 from .plugins.models import ModelProvider, ModelProviderKey
 
@@ -59,6 +61,8 @@ class Endpoint:
     keys: tuple[ApiKey, ...] = ()
     kind: str = "openai_chat"
     public_only: bool = False
+    workspace_id: str | None = None
+    registry_session: ReferenceType[Session] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -284,7 +288,9 @@ def complete(endpoints: Sequence[Endpoint], request: ChatRequest) -> Completion 
     """The first answer from the chain, or None when every link failed."""
     # A provider that just failed goes last rather than being dropped, so a
     # one-link chain still gets tried.
-    for endpoint in sorted(endpoints, key=lambda item: cooldown_seconds(item.id) > 0):
+    for index, endpoint in enumerate(
+        sorted(endpoints, key=lambda item: cooldown_seconds(item.id) > 0)
+    ):
         adapter = ADAPTERS.get(endpoint.kind)
         if adapter is None:
             log.warning("model provider %s has unknown kind %s", endpoint.name, endpoint.kind)
@@ -294,9 +300,12 @@ def complete(endpoints: Sequence[Endpoint], request: ChatRequest) -> Completion 
             log.warning("model provider %s: every key is cooling down", endpoint.name)
             continue
         for key in keys or [ApiKey(None, "")]:
+            result = None
+            error_code = None
             try:
                 result = adapter(endpoint, key.value, request)
             except EndpointError as exc:
+                error_code = exc.code
                 log.warning("model provider %s failed: %s", endpoint.name, exc.code)
                 if exc.status in KEY_COOLDOWNS:
                     rest(key.id, exc.retry_after or KEY_COOLDOWNS[exc.status])
@@ -305,8 +314,11 @@ def complete(endpoints: Sequence[Endpoint], request: ChatRequest) -> Completion 
                     rest(endpoint.id, PROVIDER_COOLDOWN)
                 break
             except Exception as exc:  # noqa: BLE001 — a model call never fails capture
+                error_code = "adapter_error"
                 log.warning("model provider %s failed: %s", endpoint.name, type(exc).__name__)
                 break
+            finally:
+                record_attempt(endpoint, fallback=index > 0, result=result, error_code=error_code)
             wake(endpoint.id, key.id)
             return result
     return None
@@ -409,6 +421,8 @@ def provider_endpoint(db: Session, provider: ModelProvider) -> Endpoint | None:
         keys=tuple(keys),
         kind=provider.kind,
         public_only=public_only,
+        workspace_id=provider.workspace_id,
+        registry_session=ref(db),
     )
 
 
