@@ -397,4 +397,7 @@ def test_wire_format_is_validated_and_listed(client, headers):
         "openai_chat",
         "openai_responses",
         "anthropic_messages",
+        "antigravity_cli",
+        "codex_cli",
+        "claude_code",
     }

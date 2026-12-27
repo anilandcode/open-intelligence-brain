@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     # forgets cannot dial out anyway.
     strict_local: bool = False
 
+    # Paths to local coding agents used as model providers; empty looks the
+    # program up on PATH. Set by the operator only, never by an API caller.
+    agent_antigravity_path: str = ""
+    agent_codex_path: str = ""
+    agent_claude_path: str = ""
+
     # Jev shadow decision provider. Configuration lives here — never in a
     # request parameter — so no API caller can point the server at an
     # arbitrary URL (SSRF). Empty means the deterministic provider only.

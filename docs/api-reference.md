@@ -346,6 +346,7 @@ Owner or admin only. API keys are accepted and never returned.
 | Method | Path | Success | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/model-providers` | 200 | List providers in fallback order |
+| `GET` | `/api/v1/model-providers/local-agents` | 200 | Coding agents installed next to a local Brain, with version and sign-in state; sends no prompt |
 | `POST` | `/api/v1/model-providers` | 201 | Add a provider and its keys |
 | `PUT` | `/api/v1/model-providers/order` | 200 | Set the fallback order |
 | `PATCH` | `/api/v1/model-providers/{provider_id}` | 200 | Update, enable or disable a provider |

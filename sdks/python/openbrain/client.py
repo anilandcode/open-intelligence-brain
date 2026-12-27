@@ -1261,6 +1261,10 @@ class Brain:
             },
         )
 
+    def local_agents(self) -> list[dict[str, Any]]:
+        """Coding agents installed next to a local Brain, and whether each is signed in."""
+        return self._request("GET", "/api/v1/model-providers/local-agents")
+
     def update_model_provider(self, provider_id: str, **changes: Any) -> dict[str, Any]:
         provider = urllib.parse.quote(provider_id, safe="")
         return self._request(

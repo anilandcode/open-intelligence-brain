@@ -1,6 +1,8 @@
 """Owner and admin API for the workspace's model providers and fallback chain.
 
-API keys go in, are sealed by the vault, and never come back out.
+API keys go in, are sealed by the vault, and never come back out. A local
+agent kind (`codex_cli`, `claude_code`) has no URL: it runs the vendor's own
+program on this machine, so it is refused on a hosted Brain.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import model_router
+from . import local_agents, model_router
 from .access import WorkspaceAccess, audit_access, require_scope, resolve_request_access
 from .database import get_db
 from .models import new_id, now_utc
@@ -27,7 +29,14 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-WireFormat = Literal["openai_chat", "openai_responses", "anthropic_messages"]
+ProviderKind = Literal[
+    "openai_chat",
+    "openai_responses",
+    "anthropic_messages",
+    "antigravity_cli",
+    "codex_cli",
+    "claude_code",
+]
 
 
 class KeyCreate(_Body):
@@ -37,17 +46,18 @@ class KeyCreate(_Body):
 
 class ProviderCreate(_Body):
     name: str = Field(min_length=1, max_length=80)
-    kind: WireFormat = "openai_chat"
-    base_url: str = Field(min_length=1, max_length=500)
+    kind: ProviderKind = "openai_chat"
+    # Not used by local agent kinds.
+    base_url: str = Field(default="", max_length=500)
     model: str = Field(min_length=1, max_length=200)
-    timeout: float = Field(default=30.0, gt=0, le=600)
+    timeout: float | None = Field(default=None, gt=0, le=600)
     enabled: bool = True
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=20)
 
 
 class ProviderUpdate(_Body):
     name: str | None = Field(default=None, min_length=1, max_length=80)
-    kind: WireFormat | None = None
+    kind: ProviderKind | None = None
     base_url: str | None = Field(default=None, min_length=1, max_length=500)
     model: str | None = Field(default=None, min_length=1, max_length=200)
     timeout: float | None = Field(default=None, gt=0, le=600)
@@ -74,6 +84,7 @@ class ProviderRead(BaseModel):
     timeout: float
     enabled: bool
     position: int
+    zero_cost: bool
     cooldown_seconds: int
     keys: list[KeyRead]
 
@@ -87,6 +98,17 @@ class Attempt(BaseModel):
 class ProviderTest(BaseModel):
     ok: bool
     attempts: list[Attempt]
+
+
+class LocalAgentRead(BaseModel):
+    kind: str
+    label: str
+    installed: bool
+    path: str | None
+    version: str | None
+    signed_in: bool | None
+    models: list[str]
+    quota: dict | None
 
 
 def _resolve_access(
@@ -115,6 +137,7 @@ def _read(db: Session, row: ModelProvider) -> ProviderRead:
         timeout=row.timeout,
         enabled=row.enabled,
         position=row.position,
+        zero_cost=model_router.is_local_agent(row.kind),
         cooldown_seconds=model_router.cooldown_seconds(row.id),
         keys=[
             KeyRead(
@@ -140,6 +163,18 @@ def _base_url(url: str) -> str:
         return model_router.check_base_url(url)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+def _agent_model(model: str) -> str:
+    try:
+        return local_agents.check_model(model)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def _require_local_brain() -> None:
+    if model_router.hosted():
+        raise HTTPException(409, "local_agents_need_a_local_brain")
 
 
 def _require_free_name(
@@ -199,22 +234,43 @@ def create_model_provider(
     access: WorkspaceAccess = Depends(_admin),
     db: Session = Depends(get_db),
 ) -> ProviderRead:
-    base_url = _base_url(body.base_url)
-    if not body.api_keys and not model_router.is_loopback_url(base_url):
-        raise HTTPException(422, "api_key_required")
+    agent = model_router.is_local_agent(body.kind)
+    if agent:
+        _require_local_brain()
+        base_url = f"agent://{body.kind}"
+        model = _agent_model(body.model)
+    else:
+        if not body.base_url:
+            raise HTTPException(422, "base_url_required")
+        base_url = _base_url(body.base_url)
+        model = body.model
+        if not body.api_keys and not model_router.is_loopback_url(base_url):
+            raise HTTPException(422, "api_key_required")
     _require_free_name(db, access, body.name)
     existing = model_router.workspace_providers(db, access.workspace_id)
+    # A local agent spends the user's own plan, so it goes ahead of paid keys,
+    # after any local agents already at the front.
+    insert_at = len(existing)
+    if agent:
+        insert_at = next(
+            (i for i, item in enumerate(existing) if not model_router.is_local_agent(item.kind)),
+            len(existing),
+        )
     row = ModelProvider(
         id=new_id("mprov"),
         workspace_id=access.workspace_id,
         name=body.name,
         kind=body.kind,
         base_url=base_url,
-        model=body.model,
-        timeout=body.timeout,
+        model=model,
+        timeout=body.timeout
+        or (local_agents.DEFAULT_TIMEOUT if agent else model_router.DEFAULT_TIMEOUT),
         enabled=body.enabled,
-        position=max((item.position for item in existing), default=-1) + 1,
     )
+    for position, item in enumerate([*existing[:insert_at], row, *existing[insert_at:]]):
+        if item.position != position:
+            item.position = position
+            item.updated_at = now_utc()
     db.add(row)
     db.flush()
     for secret in body.api_keys:
@@ -222,6 +278,13 @@ def create_model_provider(
     audit_access(db, access, "model_provider.created", f"{row.name} at {base_url}")
     db.commit()
     return _read(db, row)
+
+
+@router.get("/local-agents", response_model=list[LocalAgentRead])
+def list_local_agents(access: WorkspaceAccess = Depends(_admin)) -> list[LocalAgentRead]:
+    """The coding agents installed on this machine; runs no prompt."""
+    _require_local_brain()
+    return [LocalAgentRead(**vars(local_agents.agent_status(kind))) for kind in local_agents.AGENTS]
 
 
 @router.put("/order", response_model=list[ProviderRead])
@@ -255,7 +318,18 @@ def update_model_provider(
 ) -> ProviderRead:
     row = _provider(db, access, provider_id)
     changes = body.model_dump(exclude_none=True)
-    if "base_url" in changes:
+    agent = model_router.is_local_agent(changes.get("kind", row.kind))
+    if agent != model_router.is_local_agent(row.kind):
+        raise HTTPException(422, "kind_change_between_agent_and_url")
+    if agent:
+        if "base_url" in changes:
+            raise HTTPException(422, "local_agent_has_no_base_url")
+        if "kind" in changes:
+            _require_local_brain()
+            changes["base_url"] = f"agent://{changes['kind']}"
+        if "model" in changes:
+            changes["model"] = _agent_model(changes["model"])
+    elif "base_url" in changes:
         changes["base_url"] = _base_url(changes["base_url"])
         if changes["base_url"] != row.base_url:
             # A stored key must never be sent somewhere it was not entered for.
