@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import func, select
 from test_jobs import _approved, _create
 from test_orchestrator import DEPLOY, QUESTION, RUNS, _seed, _started, _swap, _sweep
@@ -66,20 +67,67 @@ def test_mem0_add_does_not_approve_without_review_access(client, headers):
     assert _count(Knowledge) == 0
 
 
-def test_mem0_add_ignores_workspace_auto_approval(client, headers):
+def _policy(mode, **fields):
     with SessionLocal() as db:
         db.add(
             WorkspacePolicy(
-                id="policy_auto",
+                id="policy_mem0",
                 workspace_id=DEFAULT_WORKSPACE_ID,
-                capture_approval_mode="auto_approve_all",
+                capture_approval_mode=mode,
+                **fields,
             )
         )
         db.commit()
-    response = _remember(client, headers, auto_approve=False)
+
+
+def _events(response):
     assert response.status_code == 201, response.text
+    return [row["event"] for row in response.json()["results"]]
+
+
+@pytest.mark.parametrize("mode", [None, "always_review"])
+def test_mem0_add_waits_for_review_even_for_a_reviewer(client, headers, mode):
+    if mode:
+        _policy(mode)
+    assert _events(_remember(client, headers, auto_approve=True)) == ["PROPOSED"]
     assert _count(Knowledge) == 0
     assert _count(Proposal) == 1
+
+
+@pytest.mark.parametrize("mode", ["by_sensitivity", "auto_approve_all"])
+def test_mem0_add_is_approved_when_workspace_policy_allows(client, headers, mode):
+    _policy(mode)
+    response = _remember(client, headers)
+    assert _events(response) == ["ADD"]
+    with SessionLocal() as db:
+        assert db.scalars(select(Knowledge.id)).all() == [response.json()["results"][0]["id"]]
+
+
+def test_mem0_add_can_hold_back_from_workspace_auto_approval(client, headers):
+    _policy("auto_approve_all")
+    assert _events(_remember(client, headers, auto_approve=False)) == ["PROPOSED"]
+    assert _count(Knowledge) == 0
+
+
+def test_mem0_add_needs_review_access_under_auto_approval(client, headers):
+    _policy("auto_approve_all")
+    key = _auth(_key(client, headers, ["memory:write", "sources:write"]))
+    assert _events(_remember(client, key)) == ["PROPOSED"]
+    assert _count(Knowledge) == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "fields"),
+    [
+        ("trusted_keys", {}),
+        ("auto_approve_all", {"auto_approve_types": "lesson"}),
+        ("auto_approve_all", {"auto_approve_max_sensitivity": "public"}),
+    ],
+)
+def test_mem0_add_respects_policy_gates(client, headers, mode, fields):
+    _policy(mode, **fields)
+    assert _events(_remember(client, headers)) == ["PROPOSED"]
+    assert _count(Knowledge) == 0
 
 
 def test_time_limited_key_cannot_mint_a_longer_lived_child(client, headers):
@@ -187,6 +235,7 @@ def test_redaction_leaves_unrelated_job_state_alone(client, headers):
 
 
 def test_mem0_delete_retires_the_memory(client, headers):
+    _policy("auto_approve_all")
     added = _remember(client, headers)
     memory_id = added.json()["results"][0]["id"]
     for _ in range(2):
@@ -199,6 +248,7 @@ def test_mem0_delete_retires_the_memory(client, headers):
 
 
 def test_job_and_unused_timestamps_are_utc(client, headers):
+    _policy("auto_approve_all")
     memory_id = _remember(client, headers).json()["results"][0]["id"]
     job = _create(client, headers)
     client.post(

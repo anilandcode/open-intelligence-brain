@@ -95,3 +95,18 @@ restart release gate on both dialects.
 ## Agent integrations
 
 MCP exposes read tools under the same workspace, role, and per-credential sensitivity ceilings as the API. Agent reads are attributed without storing raw credentials. Proposal tools remain proposal-only; approval, policy changes, deletion, publication, and unrestricted execution stay unavailable to ordinary agent tokens.
+
+Hosted Code Mode is off by default. When enabled, each run uses a fresh QuickJS
+context without filesystem, process, environment, or direct network APIs. Its
+only host interface is the scoped Brain bridge: provider grants and tool policy
+still apply, and only humans can approve staged actions. Provider screening
+flags and the untrusted warning follow the final result even after filtering.
+
+Defaults per run: 16 KiB JavaScript, a 15-second request deadline, 64 MiB of
+QuickJS memory, 20 read calls, five staged-write attempts, and 24 KiB of JSON
+output. Two runs may be active per credential per process. An already-started
+provider operation may still finish under its existing timeout after the MCP
+request times out; the worker retains its concurrency slot until it stops.
+Existing staged actions are not rolled back. Audit entries record the actor,
+credential ID, attempted provider tool names, staged action IDs, duration,
+and truncation/error status, not the submitted code or tool arguments.

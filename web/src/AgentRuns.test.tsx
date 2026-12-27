@@ -12,6 +12,50 @@ function setup(client = createDemoClient()) {
 }
 
 describe("AgentRuns", () => {
+  it("filters specialist personas and shows and copies the selected prompt", async () => {
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: clipboard } }));
+    try {
+      const { client, view } = setup();
+      const personas = within(view.getByRole("region", { name: "Specialist Personas" }));
+      expect(await personas.findByRole("button", { name: /Research Specialist/ })).toBeTruthy();
+      await personas.findByRole("option", { name: "Product (1)" });
+      fireEvent.change(personas.getByLabelText("Division"), { target: { value: "product" } });
+      expect(await personas.findByRole("button", { name: /Product Manager/ })).toBeTruthy();
+      expect(personas.queryByRole("button", { name: /Research Specialist/ })).toBeNull();
+
+      const search = personas.getByRole("searchbox", { name: "Search personas" });
+      fireEvent.change(search, { target: { value: "does not exist" } });
+      expect(await personas.findByText("No matching personas.")).toBeTruthy();
+      fireEvent.change(search, { target: { value: "customer" } });
+      fireEvent.click(await personas.findByRole("button", { name: /Product Manager/ }));
+      const detail = within(await personas.findByRole("group", { name: "Persona detail" }));
+      const { rendered_prompt } = await client.getPersona("product-manager");
+      expect(detail.getByText("Turns customer evidence into product priorities.")).toBeTruthy();
+      expect(detail.getByText("Vibe: Start with the customer.")).toBeTruthy();
+      expect(within(detail.getByRole("group", { name: "Allowed tool classes" })).getByText("job_draft")).toBeTruthy();
+      expect(detail.getByLabelText("Rendered persona prompt").textContent).toBe(rendered_prompt);
+      fireEvent.click(detail.getByRole("button", { name: "Copy prompt" }));
+      expect(await detail.findByText("Prompt copied.")).toBeTruthy();
+      expect(clipboard).toHaveBeenCalledWith(rendered_prompt);
+
+      clipboard.mockRejectedValueOnce(new Error("Permission denied"));
+      fireEvent.click(detail.getByRole("button", { name: "Copy prompt" }));
+      expect(await detail.findByRole("alert")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows an error when a specialist persona prompt cannot load", async () => {
+    const client = createDemoClient();
+    vi.spyOn(client, "getPersona").mockRejectedValue(new Error("Persona not found"));
+    const { view } = setup(client);
+    const personas = within(view.getByRole("region", { name: "Specialist Personas" }));
+    fireEvent.click(await personas.findByRole("button", { name: /Product Manager/ }));
+    expect((await personas.findByRole("alert")).textContent).toContain("Persona not found");
+  });
+
   it("shows the run tree, routing decision, attempts, evidence and unreviewed draft", async () => {
     const { view } = setup();
     fireEvent.click(await view.findByRole("button", { name: /Draft a handoff for the first week/ }));

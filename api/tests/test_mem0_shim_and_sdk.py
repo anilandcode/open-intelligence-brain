@@ -9,12 +9,23 @@ from starlette.testclient import TestClient
 
 from brain.access import ensure_default_workspace
 from brain.database import SessionLocal
+from brain.schemas import WorkspacePolicyUpdate
+from brain.services import update_workspace_policy
+
+
+def _allow_auto_approval():
+    with SessionLocal() as db:
+        workspace = ensure_default_workspace(db)
+        update_workspace_policy(
+            db, workspace.id, WorkspacePolicyUpdate(capture_approval_mode="auto_approve_all")
+        )
 
 
 class TestMem0CompatibilityShim:
     def test_post_memories_messages_auto_approves(
         self, client: TestClient, headers: dict[str, str]
     ):
+        _allow_auto_approval()
         payload = {
             "messages": [
                 {"role": "user", "content": "Our main server runs on Ubuntu 24.04 LTS."},
@@ -33,6 +44,7 @@ class TestMem0CompatibilityShim:
         assert first["id"].startswith("know_") or first["id"].startswith("src_")
 
     def test_memory_write_only_key_keeps_memories_pending(self, client, headers):
+        _allow_auto_approval()
         token = client.post(
             "/api/v1/workspaces/default/tokens",
             headers=headers,
@@ -69,6 +81,7 @@ class TestMem0CompatibilityShim:
         assert {result["id"] for result in results}.issubset(pending_ids)
 
     def test_post_memories_text_and_search(self, client: TestClient, headers: dict[str, str]):
+        _allow_auto_approval()
         payload = {
             "text": "The billing currency for enterprise customers is strictly USD.",
             "user_id": "bob",
@@ -91,6 +104,7 @@ class TestMem0CompatibilityShim:
         assert items[0]["metadata"]["provenance"] == "open-intelligence-brain"
 
     def test_list_and_delete_memory(self, client: TestClient, headers: dict[str, str]):
+        _allow_auto_approval()
         with SessionLocal() as db:
             ensure_default_workspace(db)
             db.commit()
@@ -120,6 +134,7 @@ class TestMem0CompatibilityShim:
         assert del_res.json()["message"] == "Memory deleted successfully"
 
     def _approved_memory_and_key(self, client, headers, scopes):
+        _allow_auto_approval()
         ingest = client.post(
             "/v1/memories",
             json={
