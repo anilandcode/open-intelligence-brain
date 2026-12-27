@@ -77,6 +77,7 @@ from .entities import (
 )
 from .harness import Turn as TurnRow
 from .jobs_api import router as jobs_router
+from .laptop_bridge_api import router as laptop_bridge_router
 from .mcp_catalog_api import router as mcp_catalog_router
 from .mcp_hosted import install_hosted_mcp_routes
 from .mcp_http import router as mcp_http_router
@@ -563,6 +564,7 @@ app.include_router(connections_router)
 app.include_router(plugins_router)
 app.include_router(plugin_oauth_apps_router)
 app.include_router(model_providers_router)
+app.include_router(laptop_bridge_router)
 app.include_router(mcp_plugins_router)
 app.include_router(mcp_catalog_router)
 app.include_router(triggers_router)

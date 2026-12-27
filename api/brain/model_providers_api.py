@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import local_agents, model_router
+from . import laptop_bridge, local_agents, model_router
 from .access import WorkspaceAccess, audit_access, require_scope, resolve_request_access
 from .database import get_db
 from .models import new_id, now_utc
@@ -36,6 +36,7 @@ ProviderKind = Literal[
     "antigravity_cli",
     "codex_cli",
     "claude_code",
+    "laptop_bridge",
 ]
 
 
@@ -137,7 +138,7 @@ def _read(db: Session, row: ModelProvider) -> ProviderRead:
         timeout=row.timeout,
         enabled=row.enabled,
         position=row.position,
-        zero_cost=model_router.is_local_agent(row.kind),
+        zero_cost=model_router.is_zero_cost_kind(row.kind),
         cooldown_seconds=model_router.cooldown_seconds(row.id),
         keys=[
             KeyRead(
@@ -172,6 +173,13 @@ def _agent_model(model: str) -> str:
         raise HTTPException(422, str(exc)) from None
 
 
+def _bridge_url(url: str) -> str:
+    try:
+        return laptop_bridge.check_bridge_url(url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 def _require_local_brain() -> None:
     if model_router.hosted():
         raise HTTPException(409, "local_agents_need_a_local_brain")
@@ -192,6 +200,8 @@ def _require_free_name(
 
 
 def _add_key(db: Session, row: ModelProvider, secret: str, label: str = "") -> None:
+    if model_router.is_bridge_kind(row.kind):
+        raise HTTPException(422, "bridge_does_not_use_api_keys")
     if not secret.strip():
         raise HTTPException(422, "empty_api_key")
     key_id = new_id("mkey")
@@ -239,6 +249,9 @@ def create_model_provider(
         _require_local_brain()
         base_url = f"agent://{body.kind}"
         model = _agent_model(body.model)
+    elif model_router.is_bridge_kind(body.kind):
+        base_url = _bridge_url(body.base_url)
+        model = _agent_model(body.model)
     else:
         if not body.base_url:
             raise HTTPException(422, "base_url_required")
@@ -248,12 +261,12 @@ def create_model_provider(
             raise HTTPException(422, "api_key_required")
     _require_free_name(db, access, body.name)
     existing = model_router.workspace_providers(db, access.workspace_id)
-    # A local agent spends the user's own plan, so it goes ahead of paid keys,
-    # after any local agents already at the front.
+    # An agent spends the user's own plan, so it goes ahead of paid keys.
     insert_at = len(existing)
-    if agent:
+    zero_cost = model_router.is_zero_cost_kind(body.kind)
+    if zero_cost:
         insert_at = next(
-            (i for i, item in enumerate(existing) if not model_router.is_local_agent(item.kind)),
+            (i for i, item in enumerate(existing) if not model_router.is_zero_cost_kind(item.kind)),
             len(existing),
         )
     row = ModelProvider(
@@ -264,7 +277,7 @@ def create_model_provider(
         base_url=base_url,
         model=model,
         timeout=body.timeout
-        or (local_agents.DEFAULT_TIMEOUT if agent else model_router.DEFAULT_TIMEOUT),
+        or (local_agents.DEFAULT_TIMEOUT if zero_cost else model_router.DEFAULT_TIMEOUT),
         enabled=body.enabled,
     )
     for position, item in enumerate([*existing[:insert_at], row, *existing[insert_at:]]):
@@ -318,6 +331,9 @@ def update_model_provider(
 ) -> ProviderRead:
     row = _provider(db, access, provider_id)
     changes = body.model_dump(exclude_none=True)
+    bridge = model_router.is_bridge_kind(changes.get("kind", row.kind))
+    if bridge != model_router.is_bridge_kind(row.kind):
+        raise HTTPException(422, "kind_change_between_bridge_and_other")
     agent = model_router.is_local_agent(changes.get("kind", row.kind))
     if agent != model_router.is_local_agent(row.kind):
         raise HTTPException(422, "kind_change_between_agent_and_url")
@@ -327,6 +343,11 @@ def update_model_provider(
         if "kind" in changes:
             _require_local_brain()
             changes["base_url"] = f"agent://{changes['kind']}"
+        if "model" in changes:
+            changes["model"] = _agent_model(changes["model"])
+    elif bridge:
+        if "base_url" in changes:
+            changes["base_url"] = _bridge_url(changes["base_url"])
         if "model" in changes:
             changes["model"] = _agent_model(changes["model"])
     elif "base_url" in changes:

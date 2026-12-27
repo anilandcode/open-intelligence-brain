@@ -38,12 +38,14 @@ import httpx
 from sqlalchemy.orm import Session
 
 from .config import get_settings
+from .laptop_bridge import bridge_available
 from .model_router import (
     ApiKey,
     ChatRequest,
     Endpoint,
     auth_headers,
     complete,
+    is_bridge_kind,
     registry_chain,
 )
 from .plugins import egress
@@ -623,6 +625,13 @@ class LLMExtractionEngine:
                 )
             return self._probe(self.base_url, self._headers(), self.model, self.timeout)
         for endpoint in self.chain:
+            if is_bridge_kind(endpoint.kind):
+                if bridge_available(endpoint):
+                    return EngineStatus(
+                        name=self.name, available=True, detail="Laptop bridge online"
+                    )
+                status = EngineStatus(name=self.name, available=False, detail="bridge_offline")
+                continue
             if endpoint.public_only:
                 try:
                     egress.validate_public_host(urlsplit(endpoint.base_url).hostname or "")
