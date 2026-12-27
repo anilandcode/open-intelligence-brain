@@ -37,6 +37,7 @@ from uuid import uuid4
 import httpx
 from sqlalchemy.orm import Session
 
+from . import local_agents
 from .config import get_settings
 from .laptop_bridge import bridge_available
 from .model_router import (
@@ -46,6 +47,7 @@ from .model_router import (
     auth_headers,
     complete,
     is_bridge_kind,
+    is_local_agent,
     registry_chain,
 )
 from .plugins import egress
@@ -626,20 +628,30 @@ class LLMExtractionEngine:
             return self._probe(self.base_url, self._headers(), self.model, self.timeout)
         for endpoint in self.chain:
             if is_bridge_kind(endpoint.kind):
-                if bridge_available(endpoint):
-                    return EngineStatus(
-                        name=self.name, available=True, detail="Laptop bridge online"
-                    )
-                status = EngineStatus(name=self.name, available=False, detail="bridge_offline")
-                continue
-            if endpoint.public_only:
-                try:
-                    egress.validate_public_host(urlsplit(endpoint.base_url).hostname or "")
-                except (egress.EgressRefused, egress.EgressFailed) as exc:
-                    status = EngineStatus(name=self.name, available=False, detail=exc.code)
-                    continue
-            headers = auth_headers(endpoint.kind, endpoint.keys[0].value if endpoint.keys else "")
-            status = self._probe(endpoint.base_url, headers, endpoint.model, endpoint.timeout)
+                online = bridge_available(endpoint)
+                status = EngineStatus(
+                    name=self.name,
+                    available=online,
+                    detail="Laptop bridge online" if online else "bridge_offline",
+                )
+            elif is_local_agent(endpoint.kind):
+                issue = local_agents.availability_issue(endpoint)
+                status = EngineStatus(
+                    name=self.name,
+                    available=issue is None,
+                    detail=issue or f"LLM ready ({endpoint.model})",
+                )
+            else:
+                if endpoint.public_only:
+                    try:
+                        egress.validate_public_host(urlsplit(endpoint.base_url).hostname or "")
+                    except (egress.EgressRefused, egress.EgressFailed) as exc:
+                        status = EngineStatus(name=self.name, available=False, detail=exc.code)
+                        continue
+                headers = auth_headers(
+                    endpoint.kind, endpoint.keys[0].value if endpoint.keys else ""
+                )
+                status = self._probe(endpoint.base_url, headers, endpoint.model, endpoint.timeout)
             if status.available:
                 break
         return status

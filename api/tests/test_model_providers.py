@@ -1,3 +1,6 @@
+from email.utils import formatdate
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -115,6 +118,40 @@ def test_key_pool_rotates_and_rests_the_failed_key(client, headers, upstream, st
     assert [c[1] for c in calls] == ["sk-good"]
     keys = client.get(URL, headers=headers).json()[0]["keys"]
     assert keys[0]["cooldown_seconds"] > 0 and keys[1]["cooldown_seconds"] == 0
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 429])
+def test_keyless_provider_rests_after_key_failures(client, headers, upstream, status):
+    replies, calls = upstream
+    row = add(client, headers, "local", keys=[], base_url="http://localhost:11434/v1")
+    add(client, headers, "backup")
+    replies["localhost"] = status
+
+    assert ask() == ({"ok": 1}, "backup-model")
+    assert [call[:2] for call in calls] == [("localhost", ""), ("backup.example", "sk-a")]
+    assert model_router.cooldown_seconds(row["id"]) > 0
+    calls.clear()
+    assert ask() == ({"ok": 1}, "backup-model")
+    assert [call[0] for call in calls] == ["backup.example"]
+
+
+@pytest.mark.parametrize(
+    "header,cooldown",
+    [("120", 121), (formatdate(1_800_000_120, usegmt=True), 121), ("bad-date", 61), (None, 61)],
+)
+def test_provider_503_honors_retry_after(monkeypatch, header, cooldown):
+    endpoint = model_router.Endpoint("busy", "busy", "https://busy.example/v1", "model", 30)
+    monkeypatch.setattr(
+        model_router, "time", SimpleNamespace(time=lambda: 1_800_000_000, monotonic=lambda: 100)
+    )
+
+    def fake_post(url, **kwargs):
+        headers = {"Retry-After": header} if header is not None else {}
+        return httpx.Response(503, headers=headers)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert model_router.complete([endpoint], model_router.ChatRequest("s", "u")) is None
+    assert model_router.cooldown_seconds(endpoint.id) == cooldown
 
 
 @pytest.mark.parametrize("failure", [404, 400, "boom-timeout"])
@@ -341,6 +378,24 @@ def test_a_refused_temperature_is_left_out(client, headers, monkeypatch, kind, o
     chain, sent = wire(client, headers, monkeypatch, kind, (400, refusal), (200, ok))
     assert model_router.complete(chain, REQUEST) is not None
     assert ["temperature" in call["json"] for call in sent] == [True, False]
+
+
+def test_a_refused_responses_text_format_is_left_out(client, headers, monkeypatch):
+    refusal = {"error": {"message": "Unsupported parameter: 'text.format'"}}
+    chain, sent = wire(
+        client, headers, monkeypatch, "openai_responses", (400, refusal), (200, RESPONSES_OK)
+    )
+    assert model_router.complete(chain, REQUEST) is not None
+    original, retried = [call["json"] for call in sent]
+    assert original["text"] == {"format": {"type": "json_object"}}
+    assert retried == {name: value for name, value in original.items() if name != "text"}
+
+
+def test_a_missing_responses_text_format_cannot_be_retried(client, headers, monkeypatch):
+    refusal = {"error": {"message": "Unsupported parameter: 'text.format'"}}
+    chain, sent = wire(client, headers, monkeypatch, "openai_responses", (400, refusal))
+    assert model_router.complete(chain, model_router.ChatRequest("s", "u")) is None
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize(

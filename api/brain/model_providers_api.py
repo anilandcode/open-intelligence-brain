@@ -342,6 +342,8 @@ def update_model_provider(
             raise HTTPException(422, "local_agent_has_no_base_url")
         if "kind" in changes:
             _require_local_brain()
+            if changes["kind"] != row.kind and model_router.provider_keys(db, row):
+                raise HTTPException(409, "remove_keys_before_changing_kind")
             changes["base_url"] = f"agent://{changes['kind']}"
         if "model" in changes:
             changes["model"] = _agent_model(changes["model"])

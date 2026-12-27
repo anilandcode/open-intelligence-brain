@@ -20,6 +20,9 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC
+from email.utils import parsedate_to_datetime
+from math import isfinite
 from urllib.parse import urlsplit
 
 import httpx
@@ -34,6 +37,10 @@ log = logging.getLogger(__name__)
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 KEY_COOLDOWNS = {401: 300.0, 402: 3600.0, 403: 300.0, 429: 60.0}
+AGENT_KEY_COOLDOWNS = {
+    "agent_not_signed_in": KEY_COOLDOWNS[401],
+    "agent_usage_limit": KEY_COOLDOWNS[429],
+}
 PROVIDER_COOLDOWN = 60.0
 DEFAULT_TIMEOUT = 30.0
 MAX_COOLDOWN = 3600.0
@@ -94,11 +101,20 @@ Adapter = Callable[[Endpoint, str, ChatRequest], Completion]
 
 
 def _retry_after(response: httpx.Response) -> float | None:
-    try:
-        seconds = float(response.headers.get("retry-after", ""))
-    except ValueError:
+    value = response.headers.get("retry-after")
+    if value is None:
         return None
-    return seconds if seconds > 0 else None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            until = parsedate_to_datetime(value)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=UTC)
+            seconds = until.timestamp() - time.time()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return seconds if isfinite(seconds) and seconds > 0 else None
 
 
 def auth_headers(kind: str, api_key: str) -> dict[str, str]:
@@ -109,6 +125,22 @@ def auth_headers(kind: str, api_key: str) -> dict[str, str]:
             headers["x-api-key"] = api_key
         return headers
     return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def _without_field(payload: dict, path: str) -> dict:
+    name, dot, tail = path.partition(".")
+    if name not in payload:
+        return payload
+    if dot:
+        parent = payload[name]
+        if not isinstance(parent, dict):
+            return payload
+        updated = _without_field(parent, tail)
+        if updated is parent:
+            return payload
+        if updated:
+            return {**payload, name: updated}
+    return {key: value for key, value in payload.items() if key != name}
 
 
 def _post(
@@ -132,11 +164,16 @@ def _post(
             response = httpx.post(url, headers=headers, json=payload, timeout=endpoint.timeout)
             if response.status_code != 400:
                 break
-            refused = next((name for name in remaining if name in response.text), None)
-            if refused is None:
+            for name in remaining:
+                if name not in response.text:
+                    continue
+                updated = _without_field(payload, name)
+                if updated is not payload:
+                    remaining.remove(name)
+                    payload = updated
+                    break
+            else:
                 break
-            remaining.remove(refused)
-            payload = {key: value for key, value in payload.items() if key != refused}
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise EndpointError(type(exc).__name__) from None
     if response.status_code >= 300:
@@ -309,10 +346,14 @@ def complete(endpoints: Sequence[Endpoint], request: ChatRequest) -> Completion 
             except EndpointError as exc:
                 log.warning("model provider %s failed: %s", endpoint.name, exc.code)
                 if exc.status in KEY_COOLDOWNS:
-                    rest(key.id, exc.retry_after or KEY_COOLDOWNS[exc.status])
+                    rest(key.id or endpoint.id, exc.retry_after or KEY_COOLDOWNS[exc.status])
+                    continue
+                if key.id and is_local_agent(endpoint.kind) and exc.code in AGENT_KEY_COOLDOWNS:
+                    rest(key.id, AGENT_KEY_COOLDOWNS[exc.code])
                     continue
                 if exc.status is None or exc.status >= 500 or exc.status == 408:
-                    rest(endpoint.id, PROVIDER_COOLDOWN)
+                    delay = exc.retry_after if exc.status == 503 else None
+                    rest(endpoint.id, delay or PROVIDER_COOLDOWN)
                 break
             except Exception as exc:  # noqa: BLE001 — a model call never fails capture
                 log.warning("model provider %s failed: %s", endpoint.name, type(exc).__name__)
