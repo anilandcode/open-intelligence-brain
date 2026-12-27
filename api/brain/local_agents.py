@@ -73,13 +73,16 @@ class AgentSpec:
     program: str
     # Settings attribute that overrides the program's path.
     path_setting: str
-    # Where an optional API key from the provider's pool is passed.
+    # Where an optional API key from the provider's pool is passed; empty: never.
     key_env: str
-    command: Callable[[str, str, str, Path], list[str]]
+    command: Callable[[str, str, ChatRequest, Path], list[str]]
     stdin: Callable[[ChatRequest], str]
     parse: Callable[[subprocess.CompletedProcess[str], Path], Parsed]
     signed_in: Callable[[str], bool | None]
     models: Callable[[str], list[str]]
+    # Checked before each run, for a program that waits for a browser sign-in.
+    needs_sign_in_check: bool = False
+    quota: Callable[[str], dict | None] = lambda binary: None
 
 
 def _model_flag(model: str) -> list[str]:
@@ -93,7 +96,8 @@ def _system(request: ChatRequest) -> str:
 
 def _failure(text: str) -> EndpointError:
     lowered = text.lower()
-    if any(word in lowered for word in ("not logged in", "no_credential", "/login", "codex login")):
+    signed_out = ("not logged in", "no_credential", "/login", "codex login", "not signed in")
+    if any(word in lowered for word in (*signed_out, "authentication")):
         return EndpointError("agent_not_signed_in")
     if any(word in lowered for word in ("usage limit", "rate limit", "rate_limit", "quota")):
         return EndpointError("agent_usage_limit")
@@ -132,7 +136,7 @@ CODEX_DISABLED = (
 )
 
 
-def _codex_command(binary: str, model: str, system: str, folder: Path) -> list[str]:
+def _codex_command(binary: str, model: str, request: ChatRequest, folder: Path) -> list[str]:
     return [
         binary,
         "exec",
@@ -204,7 +208,7 @@ def _codex_models(binary: str) -> list[str]:
 
 
 # Claude Code: `claude -p`, no built-in tools, no settings files or MCP servers.
-def _claude_command(binary: str, model: str, system: str, folder: Path) -> list[str]:
+def _claude_command(binary: str, model: str, request: ChatRequest, folder: Path) -> list[str]:
     return [
         binary,
         "--print",
@@ -217,7 +221,7 @@ def _claude_command(binary: str, model: str, system: str, folder: Path) -> list[
         "",
         "--disable-slash-commands",
         "--no-session-persistence",
-        f"--system-prompt={system}",
+        f"--system-prompt={_system(request)}",
         *_model_flag(model),
     ]
 
@@ -257,9 +261,95 @@ def _claude_models(binary: str) -> list[str]:
     return ["sonnet", "opus"]
 
 
+# Antigravity: `agy -p`, every tool action denied. The prompt goes in the
+# argument because print mode reads stdin only as stream-json.
+ANTIGRAVITY_DENY = (
+    "read_file(*)",
+    "write_file(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "command(*)",
+    "unsandboxed(*)",
+    "mcp(*)",
+)
+ANTIGRAVITY_SETTINGS = json.dumps({"permissions": {"deny": list(ANTIGRAVITY_DENY)}})
+# Linux caps a single argument at 128 KiB.
+MAX_ARGUMENT_BYTES = 120_000
+
+
+def _antigravity_command(binary: str, model: str, request: ChatRequest, folder: Path) -> list[str]:
+    prompt = f"{_system(request)}\n\n{request.user}"
+    if len(prompt.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+        raise EndpointError("prompt_too_long_for_agent")
+    return [
+        binary,
+        "--no-server",
+        "--disable-slash-commands",
+        f"--settings={ANTIGRAVITY_SETTINGS}",
+        "--output-format",
+        "json",
+        *_model_flag(model),
+        f"--print={prompt}",
+    ]
+
+
+def _antigravity_parse(result: subprocess.CompletedProcess[str], folder: Path) -> Parsed:
+    try:
+        body = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise _failure(result.stderr) from None
+    if not isinstance(body, dict):
+        raise EndpointError("unreadable_reply")
+    if body.get("status") != "SUCCESS" or result.returncode != 0:
+        raise _failure(f"{body.get('error') or ''} {result.stderr}")
+    text = str(body.get("response") or "").strip()
+    if not text:
+        raise EndpointError("no_text_in_reply")
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    return text, usage.get("input_tokens"), usage.get("output_tokens")
+
+
+def _antigravity_signed_in(binary: str) -> bool | None:
+    result = _probe([binary, "login", "--status"])
+    return None if result is None else result.returncode == 0
+
+
+def _antigravity_models(binary: str) -> list[str]:
+    result = _probe([binary, "models"])
+    if result is None or result.returncode != 0:
+        return []
+    return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+
+
+def _antigravity_quota(binary: str) -> dict | None:
+    result = _probe([binary, "usage", "--json"])
+    if result is None or result.returncode != 0:
+        return None
+    try:
+        body = json.loads(result.stdout)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 AGENTS: dict[str, AgentSpec] = {
     spec.kind: spec
     for spec in (
+        AgentSpec(
+            kind="antigravity_cli",
+            label="Antigravity",
+            program="agy",
+            path_setting="agent_antigravity_path",
+            # `GEMINI_API_KEY` alone does not switch `agy` off its sign-in.
+            key_env="",
+            command=_antigravity_command,
+            stdin=lambda request: "",
+            parse=_antigravity_parse,
+            signed_in=_antigravity_signed_in,
+            models=_antigravity_models,
+            needs_sign_in_check=True,
+            quota=_antigravity_quota,
+        ),
         AgentSpec(
             kind="codex_cli",
             label="Codex",
@@ -295,7 +385,7 @@ def program_path(spec: AgentSpec) -> str | None:
 
 def _env(spec: AgentSpec | None, api_key: str) -> dict[str, str]:
     env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
-    if spec is not None and api_key:
+    if spec is not None and spec.key_env and api_key:
         env[spec.key_env] = api_key
     return env
 
@@ -329,11 +419,13 @@ def run_agent(
     binary = program_path(spec)
     if binary is None:
         raise EndpointError("agent_not_installed")
+    if spec.needs_sign_in_check and spec.signed_in(binary) is False:
+        raise EndpointError("agent_not_signed_in")
     with tempfile.TemporaryDirectory(prefix="brain-agent-") as name:
         folder = Path(name)
         try:
             result = subprocess.run(
-                spec.command(binary, model, _system(request), folder),
+                spec.command(binary, model, request, folder),
                 input=spec.stdin(request),
                 capture_output=True,
                 text=True,
@@ -396,6 +488,7 @@ def agent_status(kind: str) -> AgentStatus:
         version=version.stdout.strip() if version and version.returncode == 0 else None,
         signed_in=spec.signed_in(binary),
         models=spec.models(binary),
+        quota=spec.quota(binary),
     )
 
 

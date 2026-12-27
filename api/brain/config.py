@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # Paths to local coding agents used as model providers; empty looks the
     # program up on PATH. Set by the operator only, never by an API caller.
+    agent_antigravity_path: str = ""
     agent_codex_path: str = ""
     agent_claude_path: str = ""
 

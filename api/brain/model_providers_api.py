@@ -30,7 +30,12 @@ class _Body(BaseModel):
 
 
 ProviderKind = Literal[
-    "openai_chat", "openai_responses", "anthropic_messages", "codex_cli", "claude_code"
+    "openai_chat",
+    "openai_responses",
+    "anthropic_messages",
+    "antigravity_cli",
+    "codex_cli",
+    "claude_code",
 ]
 
 

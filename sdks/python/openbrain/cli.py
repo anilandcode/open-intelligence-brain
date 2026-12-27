@@ -2810,6 +2810,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "openai_chat",
                     "openai_responses",
                     "anthropic_messages",
+                    "antigravity_cli",
                     "codex_cli",
                     "claude_code",
                 ),

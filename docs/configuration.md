@@ -82,14 +82,16 @@ A self-hosted Brain can also use a coding agent installed on the same machine, s
 
 | `kind` | Program | Sign in once | Command the Brain runs |
 | --- | --- | --- | --- |
+| `antigravity_cli` | Google Antigravity CLI (`agy`, from `curl -fsSL https://antigravity.google/cli \| bash`) | `agy login` | `agy --no-server --disable-slash-commands --settings='{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","command(*)","unsandboxed(*)","mcp(*)"]}}' --output-format json --print=<prompt>` |
 | `codex_cli` | OpenAI Codex CLI (`codex`) | `codex login` | `codex exec --ephemeral --ignore-user-config --ignore-rules --no-read-memories --no-subagents --sandbox read-only --web-search disabled --disable shell_tool ... --json -` |
 | `claude_code` | Claude Code (`claude`) | `claude`, then `/login` | `claude --print --output-format json --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence` |
 
 - Add one with `openbrain models add codex --kind codex_cli --model default`; no base URL or key is needed. `--model` takes a model name the program accepts, or `default` for its own choice. `openbrain models agents` (`GET /api/v1/model-providers/local-agents`) lists the installed programs, versions and sign-in state without sending a prompt.
-- Each call starts the program in a new empty temporary folder with tools, web search, MCP servers, plugins, memories and user settings off, and passes only `PATH`, `HOME`, locale, proxy and certificate variables plus `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. The prompt goes on stdin.
+- Antigravity takes the prompt as an argument (up to about 120 KB), is checked with `agy login --status` before each call because a signed-out `agy -p` waits for a browser sign-in, and reports plan quota through `agy usage --json` in the status list.
+- Each call starts the program in a new empty temporary folder with tools, web search, MCP servers, plugins, memories and user settings off, and passes only `PATH`, `HOME`, locale, proxy and certificate variables plus `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. The prompt goes on stdin, except for Antigravity.
 - Agents are zero-cost links and are placed before API providers when added. A missing, signed-out, failing or timed-out (180 seconds by default) agent moves on to the next provider.
-- An optional key is passed as `CODEX_API_KEY` or `ANTHROPIC_API_KEY` for that run only.
-- `BRAIN_AGENT_CODEX_PATH` and `BRAIN_AGENT_CLAUDE_PATH` point at a program that is not on `PATH`.
+- An optional key is passed as `CODEX_API_KEY` or `ANTHROPIC_API_KEY` for that run only. Antigravity uses only its own sign-in.
+- `BRAIN_AGENT_ANTIGRAVITY_PATH`, `BRAIN_AGENT_CODEX_PATH` and `BRAIN_AGENT_CLAUDE_PATH` point at a program that is not on `PATH`.
 - A hosted Brain (`BRAIN_ENV=production` or a public `BRAIN_PUBLIC_BASE_URL`) refuses these kinds; a laptop bridge for hosted Brains is separate work.
 - Check each vendor's terms for automated use of a subscription plan.
 

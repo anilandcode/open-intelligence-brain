@@ -56,12 +56,24 @@ print(json.dumps({"type": "result", "is_error": False, "result": '{"ok": 1}',
                   "usage": {"input_tokens": 7, "output_tokens": 2}}))
 """
 
+AGY = """\
+if args[:2] == ["login", "--status"]:
+    sys.exit(0 if mode != "signed_out" else 1)
+if args == ["models"]:
+    print("gemini-a  Gemini A"); print("gemini-b  Gemini B"); sys.exit(0)
+if args[:2] == ["usage", "--json"]:
+    print(json.dumps({"credits": 5})); sys.exit(0)
+print(json.dumps({"status": "SUCCESS", "response": '{"ok": 1}',
+                  "usage": {"input_tokens": 5, "output_tokens": 1}}))
+"""
+
 
 @pytest.fixture
 def agents(tmp_path, monkeypatch):
     """Fake `codex` and `claude` programs; `calls(kind)` is what each was run with."""
     folders = {}
     for kind, name, body, setting in (
+        ("antigravity_cli", "agy", AGY, "agent_antigravity_path"),
         ("codex_cli", "codex", CODEX, "agent_codex_path"),
         ("claude_code", "claude", CLAUDE, "agent_claude_path"),
     ):
@@ -96,7 +108,13 @@ def add_agent(client, headers, kind, name=None, **extra):
 
 
 def runs(agents, kind):
-    return [call for call in agents.calls(kind) if "-" in call["argv"] or "--print" in call["argv"]]
+    return [
+        call
+        for call in agents.calls(kind)
+        if "-" in call["argv"]
+        or "--print" in call["argv"]
+        or any(arg.startswith("--print=") for arg in call["argv"])
+    ]
 
 
 def test_codex_runs_with_tools_off_in_an_empty_folder(client, headers, agents):
@@ -135,6 +153,51 @@ def test_claude_code_runs_with_no_tools_or_settings(client, headers, agents):
     assert call["cwd_files"] == []
 
 
+def test_antigravity_runs_with_every_tool_denied(client, headers, agents):
+    add_agent(client, headers, "antigravity_cli", model="gemini-a")
+    assert ask() == ({"ok": 1}, "gemini-a")
+    [call] = runs(agents, "antigravity_cli")
+    argv = call["argv"]
+    settings = json.loads(
+        next(a for a in argv if a.startswith("--settings="))[len("--settings=") :]
+    )
+    assert set(settings["permissions"]["deny"]) == {
+        "read_file(*)",
+        "write_file(*)",
+        "read_url(*)",
+        "execute_url(*)",
+        "command(*)",
+        "unsandboxed(*)",
+        "mcp(*)",
+    }
+    assert "--dangerously-skip-permissions" not in argv
+    assert "--no-server" in argv and "--disable-slash-commands" in argv
+    assert argv[argv.index("--output-format") + 1] == "json" and "--model=gemini-a" in argv
+    assert argv[-1] == "--print=s\n\nu" and call["stdin"] == ""
+    assert call["cwd_files"] == []
+    checks = [
+        c["argv"]
+        for c in agents.calls("antigravity_cli")
+        if c not in runs(agents, "antigravity_cli")
+    ]
+    assert checks == [["login", "--status"]]
+
+
+def test_signed_out_antigravity_is_never_started(client, headers, agents, upstream):  # noqa: F811
+    agents.mode("antigravity_cli", "signed_out")
+    add(client, headers, "paid")
+    add_agent(client, headers, "antigravity_cli")
+    assert ask() == ({"ok": 1}, "paid-model")
+    assert runs(agents, "antigravity_cli") == []
+
+
+def test_antigravity_prompt_too_long_for_an_argument(agents):
+    request = model_router.ChatRequest("s", "u" * (local_agents.MAX_ARGUMENT_BYTES + 1))
+    with pytest.raises(model_router.EndpointError, match="prompt_too_long_for_agent"):
+        local_agents.run_agent("antigravity_cli", request)
+    assert runs(agents, "antigravity_cli") == []
+
+
 def test_usage_is_reported(agents):
     endpoint = model_router.Endpoint(
         None, "c", "agent://codex_cli", "default", 30, kind="codex_cli"
@@ -146,6 +209,9 @@ def test_usage_is_reported(agents):
     endpoint = model_router.Endpoint(None, "c", "agent://x", "default", 30, kind="claude_code")
     result = model_router.complete([endpoint], request)
     assert (result.input_tokens, result.output_tokens) == (7, 2)
+    endpoint = model_router.Endpoint(None, "a", "agent://x", "default", 30, kind="antigravity_cli")
+    result = model_router.complete([endpoint], request)
+    assert (result.input_tokens, result.output_tokens) == (5, 1)
 
 
 def test_agents_go_ahead_of_paid_keys(client, headers, agents, upstream):  # noqa: F811
@@ -197,6 +263,13 @@ def test_a_pool_key_is_passed_to_the_program(client, headers, agents):
     assert call["env"]["CODEX_API_KEY"] == "sk-codex"
 
 
+def test_antigravity_gets_no_pool_key(client, headers, agents):
+    add_agent(client, headers, "antigravity_cli", api_keys=["key-a"])
+    assert ask()[0] == {"ok": 1}
+    [call] = runs(agents, "antigravity_cli")
+    assert "key-a" not in json.dumps(call)
+
+
 def test_management_rules_for_agents(client, headers, agents, monkeypatch):
     post = lambda body: client.post(URL, headers=headers, json=body)  # noqa: E731
     bad = post({"name": "x", "kind": "codex_cli", "model": "--yolo"})
@@ -246,7 +319,9 @@ def test_local_agents_lists_what_is_installed(client, headers, agents):
     assert rows["codex_cli"]["signed_in"] is True
     assert rows["codex_cli"]["models"] == ["gpt-a", "gpt-b"]
     assert rows["claude_code"]["signed_in"] is True and rows["claude_code"]["quota"] is None
+    assert rows["antigravity_cli"]["models"] == ["gemini-a", "gemini-b"]
+    assert rows["antigravity_cli"]["quota"] == {"credits": 5}
     agents.mode("claude_code", "signed_out")
     rows = {row["kind"]: row for row in client.get(f"{URL}/local-agents", headers=headers).json()}
     assert rows["claude_code"]["signed_in"] is False
-    assert all(not runs(agents, kind) for kind in ("codex_cli", "claude_code"))
+    assert all(not runs(agents, kind) for kind in local_agents.AGENTS)
