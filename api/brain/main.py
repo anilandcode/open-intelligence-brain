@@ -127,11 +127,13 @@ from .migrate import (
     ensure_agent_tables,
     ensure_dream_runs_table,
     ensure_job_tables,
+    ensure_model_usage_events_table,
     ensure_plugin_oauth_apps_table,
     ensure_timeline_schema,
     ensure_workspace_policies_table,
     retire_identifier_grants,
 )
+from .model_metering_api import router as model_metering_router
 from .model_providers_api import router as model_providers_router
 from .models import (
     ApiCredential,
@@ -470,6 +472,7 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "Ensured dreaming queue table: %s", ", ".join(dream_tables)
         )
+    ensure_model_usage_events_table()
     rls_tables = apply_workspace_rls()
     if rls_tables:
         logging.getLogger(__name__).info(
@@ -562,6 +565,7 @@ app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(plugins_router)
 app.include_router(plugin_oauth_apps_router)
+app.include_router(model_metering_router)
 app.include_router(model_providers_router)
 app.include_router(mcp_plugins_router)
 app.include_router(mcp_catalog_router)
