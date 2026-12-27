@@ -7,7 +7,6 @@ gaining span verification, conflict radar, bi-temporal history, and immutable pr
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -27,12 +26,9 @@ from .database import get_db
 from .models import Knowledge, Proposal, now_utc
 from .schemas import SourceCreate
 from .services import (
-    approve_proposal,
     create_source_with_proposals,
     search_knowledge,
 )
-
-log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/memories", tags=["Mem0 Compatibility Shim"])
 
@@ -58,7 +54,7 @@ class Mem0CreateRequest(BaseModel):
     agent_id: str | None = None
     run_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
-    auto_approve: bool = True  # In Mem0 mode, memories become canonical immediately
+    auto_approve: bool = True  # False keeps memories pending; True defers to workspace policy
 
 
 class Mem0SearchRequest(BaseModel):
@@ -138,56 +134,35 @@ def create_memories(
         ),
         actor.workspace_id,
         actor=actor,
-        # Canonical memories come only from the approval checks below.
-        allow_auto_approval=False,
+        # The workspace review policy decides; the caller can only hold back.
+        allow_auto_approval=payload.auto_approve and actor.has_scope("reviews:write"),
     )
 
-    # 2. Collect derived proposals
-    proposals = (
-        db.query(Proposal).filter(Proposal.source_id == src.id, Proposal.status == "proposed").all()
-    )
+    # 2. Report what the policy approved and what is waiting for review
+    proposals = db.query(Proposal).filter(Proposal.source_id == src.id).all()
 
     results: list[dict[str, Any]] = []
-
-    # 3. Approve only what this caller could approve through the review endpoint
-    approve = payload.auto_approve and actor.has_scope("reviews:write")
     for prop in proposals:
-        if approve:
-            try:
-                require_in_workspace(db, actor, Proposal, prop.id)
-                # If Conflict Radar detected a conflict, resolve or supersede
-                supersedes_id = prop.conflict_with_id if prop.conflict_with_id else None
-                k = approve_proposal(
-                    db,
-                    prop,
-                    statement=None,
-                    rationale=None,
-                    actor=actor,
-                    supersedes_knowledge_id=supersedes_id,
-                    as_new=False,
-                    confirmed=False,
-                )
-                results.append(
-                    {
-                        "id": k.id,
-                        "memory": k.statement,
-                        "event": "ADD",
-                        "conflict_detected": bool(prop.conflict_with_id),
-                        "conflict_note": prop.conflict_note,
-                    }
-                )
-                continue
-            except Exception as exc:
-                db.rollback()
-                log.warning("Mem0 auto-approval failed for proposal %s: %s", prop.id, exc)
-        results.append(
-            {
-                "id": prop.id,
-                "memory": prop.statement,
-                "event": "PROPOSED",
-                "conflict_detected": bool(prop.conflict_with_id),
-            }
-        )
+        if prop.status == "approved":
+            k = db.query(Knowledge).filter(Knowledge.proposal_id == prop.id).one()
+            results.append(
+                {
+                    "id": k.id,
+                    "memory": k.statement,
+                    "event": "ADD",
+                    "conflict_detected": bool(prop.conflict_with_id),
+                    "conflict_note": prop.conflict_note,
+                }
+            )
+        else:
+            results.append(
+                {
+                    "id": prop.id,
+                    "memory": prop.statement,
+                    "event": "PROPOSED",
+                    "conflict_detected": bool(prop.conflict_with_id),
+                }
+            )
 
     if not proposals:
         # Fallback: if deterministic extractor did not create long enough propositions,

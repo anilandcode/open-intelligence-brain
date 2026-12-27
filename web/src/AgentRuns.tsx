@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, Workflow } from "lucide-react";
-import type { AgentDefinition, AgentRun, AgentRunCreate, AgentWork, ExternalAgentKey, Job, JobSensitivity } from "./api";
+import type { AgentDefinition, AgentRun, AgentRunCreate, AgentWork, ExternalAgentKey, Job, JobSensitivity, PersonaDetail, PersonaDivision, PersonaSummary } from "./api";
 import { useBrainClient } from "./client";
 
 const sensitivities: JobSensitivity[] = ["public", "internal", "private"];
@@ -203,7 +203,120 @@ export function AgentRuns() {
         </select></label>
       </div>)}
     </div>
+    <SpecialistPersonas />
   </section>;
+}
+
+type PersonaResult<T> = { value: T; error?: never } | { value?: never; error: string };
+
+function SpecialistPersonas() {
+  const client = useBrainClient();
+  const [divisions, setDivisions] = useState<PersonaResult<PersonaDivision[]>>();
+  const [personas, setPersonas] = useState<PersonaResult<PersonaSummary[]>>();
+  const [query, setQuery] = useState("");
+  const [division, setDivision] = useState("");
+  const [selected, setSelected] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void client.listPersonaDivisions().then(
+      value => { if (active) setDivisions(Array.isArray(value) ? { value } : { error: "Unexpected response." }); },
+      err => { if (active) setDivisions({ error: errorMessage(err) }); },
+    );
+    return () => { active = false; };
+  }, [client]);
+
+  useEffect(() => {
+    let active = true;
+    void client.listPersonas({ q: query, division, limit: 300 }).then(
+      value => { if (active) setPersonas(Array.isArray(value) ? { value } : { error: "Unexpected response." }); },
+      err => { if (active) setPersonas({ error: errorMessage(err) }); },
+    );
+    return () => { active = false; };
+  }, [client, query, division]);
+
+  function changeFilter(update: (value: string) => void, value: string) {
+    update(value);
+    setSelected("");
+    setPersonas(undefined);
+  }
+
+  return <section className="job-list specialist-personas" aria-labelledby="specialist-personas-title">
+    <h3 id="specialist-personas-title">Specialist Personas</h3>
+    <p className="section-sub">Browse Agency Agents prompts to use in your own agent. Personas do not run jobs or grant permissions.</p>
+    <div className="job-form-pair">
+      <label className="run-field">Search personas<input type="search" value={query} onChange={event => changeFilter(setQuery, event.target.value)} /></label>
+      <label className="run-field">Division<select value={division} onChange={event => changeFilter(setDivision, event.target.value)}>
+        <option value="">All divisions</option>
+        {divisions?.value?.map(row => <option key={row.key} value={row.key}>{row.label} ({row.count})</option>)}
+      </select></label>
+    </div>
+    {divisions?.error && <p role="alert">Couldn’t load divisions: {divisions.error}</p>}
+    <div className="job-layout">
+      <div className="job-list specialist-persona-results" role="group" aria-label="Persona results">
+        {!personas && <p role="status">Loading personas…</p>}
+        {personas?.error && <p role="alert">Couldn’t load personas: {personas.error}</p>}
+        {personas?.value?.length === 0 && <p className="section-sub">No matching personas.</p>}
+        {personas?.value?.map(persona => <button key={persona.slug} type="button" className="job-row"
+          aria-pressed={selected === persona.slug} onClick={() => setSelected(persona.slug)}>
+          <strong>{persona.name}</strong>
+          <span className="job-meta">{divisions?.value?.find(row => row.key === persona.division)?.label ?? persona.division}</span>
+        </button>)}
+      </div>
+      {selected
+        ? <PersonaPreview key={selected} slug={selected} />
+        : <p className="job-card section-sub">Select a persona to view and copy its prompt.</p>}
+    </div>
+  </section>;
+}
+
+function PersonaPreview({ slug }: { slug: string }) {
+  const client = useBrainClient();
+  const [detail, setDetail] = useState<PersonaResult<PersonaDetail>>();
+  const [copyState, setCopyState] = useState<"copied" | "failed">();
+
+  useEffect(() => {
+    let active = true;
+    void client.getPersona(slug).then(
+      value => { if (active) setDetail({ value }); },
+      err => { if (active) setDetail({ error: errorMessage(err) }); },
+    );
+    return () => { active = false; };
+  }, [client, slug]);
+
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = window.setTimeout(() => setCopyState(undefined), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+
+  if (!detail) return <p role="status">Loading persona prompt…</p>;
+  if (detail.error !== undefined) return <p role="alert">Couldn’t load persona: {detail.error}</p>;
+  const persona = detail.value;
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(persona.rendered_prompt);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+
+  return <div className="job-card agent-card" role="group" aria-label="Persona detail">
+    <div className="run-header">
+      <h4>{persona.name}</h4>
+      <button className="secondary-button" type="button" onClick={() => void copyPrompt()}>Copy prompt</button>
+    </div>
+    <p>{persona.description}</p>
+    {persona.vibe && <p className="section-sub">Vibe: {persona.vibe}</p>}
+    <div className="job-meta" role="group" aria-label="Allowed tool classes">
+      {persona.tool_classes.map(tool => <span key={tool} className="run-state">{tool}</span>)}
+    </div>
+    {copyState === "copied" && <p role="status">Prompt copied.</p>}
+    {copyState === "failed" && <p role="alert">Couldn’t copy the prompt. Select the text below to copy it.</p>}
+    <pre className="job-text specialist-persona-prompt" tabIndex={0} aria-label="Rendered persona prompt">{persona.rendered_prompt}</pre>
+  </div>;
 }
 
 function RunState({ run }: { run: AgentRun }) {

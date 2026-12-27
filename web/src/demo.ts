@@ -1,4 +1,5 @@
 import type { BrainClient } from "./client";
+import type { PersonaDivision, PersonaSummary } from "./api";
 import { Conflict, type AgentDefinition, type AgentRun, type AgentWork, type ChannelPolicy, type JobDetail, type OperationsData, type RunDetail, type SyncJob, type TimelineEvent, type ToolPolicy, type ToolPolicyChange, type ToolPolicyCreate, type WebhookTrigger } from "./api";
 import type { AgentNote, BatchReviewResult, CapturePayload, Entity, EntityChip, EntityRef, EvalQuestion, EvalReport, EvalRun, Gardening, Source, SourceHit, Proposal, Knowledge, SourceVersion, KnowledgeRevision, InterviewSessionDetail, DraftDetail, DraftSection, McpConnection, ConnectedAccount, Plugin, PluginConnection, StagedAction, WorkspacePolicy, Timeframe, Unanswered } from "./api";
 
@@ -162,6 +163,16 @@ export function createDemoClient(): BrainClient {
     forbidden_tool_classes: ["approval", "canonical_write", "external_write"], max_sensitivity: "private",
     step_budget, requires: [...requires], external_allowed: key !== "verifier",
   }));
+  const personaDivisions: PersonaDivision[] = [
+    { key: "product", label: "Product", color: "#D946EF", icon: "Box", count: 1 },
+    { key: "research", label: "Research", color: "#7C3AED", icon: "Search", count: 1 },
+  ];
+  const personas: PersonaSummary[] = [
+    { slug: "product-manager", name: "Product Manager", division: "product", description: "Turns customer evidence into product priorities.",
+      vibe: "Start with the customer.", color: "#D946EF", emoji: "📦", tool_classes: ["knowledge_read", "job_draft"] },
+    { slug: "research-specialist", name: "Research Specialist", division: "research", description: "Finds and compares evidence.",
+      vibe: "Make uncertainty explicit.", color: "#7C3AED", emoji: "🔎", tool_classes: ["knowledge_read"] },
+  ];
   function sampleAgentRun(base: Pick<AgentRun, "id" | "question"> & Partial<AgentRun>): AgentRun {
     return {
       job_id: "sample-job-1", parent_run_id: null, ordinal: 0, agent_key: "orchestrator", agent_version: 1,
@@ -253,6 +264,22 @@ export function createDemoClient(): BrainClient {
 
   const client: BrainClient = {
     listAgentDefinitions: async () => copy(sampleAgents),
+    listPersonaDivisions: async () => copy(personaDivisions),
+    listPersonas: async ({ q = "", division, limit = 50, offset = 0 } = {}) => {
+      const needle = q.trim().toLowerCase();
+      return copy(personas.filter(persona => (!division || persona.division === division)
+        && [persona.slug, persona.name, persona.division, persona.description, persona.vibe]
+          .some(value => value.toLowerCase().includes(needle))).slice(offset, offset + limit));
+    },
+    getPersona: async (slug, { task, job_id } = {}) => {
+      const persona = personas.find(row => row.slug === slug);
+      if (!persona) throw new Error("Persona not found");
+      const prompt = `# ${persona.name}\n\n${persona.description}`;
+      const brain_guidance = "## Open Brain handoff\n\nRead approved context through Open Brain MCP, keep work in scratchpad or checkpoints, and leave proposals and staged external writes for human approval.";
+      const handoff = [task && `Task: ${task}`, job_id && `Job ID: ${job_id}`].filter(Boolean);
+      const rendered_prompt = [prompt, brain_guidance, ...(handoff.length ? [["## Task handoff", ...handoff].join("\n")] : [])].join("\n\n");
+      return copy({ ...persona, prompt, brain_guidance, rendered_prompt });
+    },
     updateAgentDefinition: async (key, change) => {
       const agent = sampleAgents.find(row => row.key === key);
       if (!agent) throw new Error("Agent unavailable.");

@@ -7,6 +7,10 @@ __pycache__/
 .ruff_cache/
 *.db
 data/
+!/api/brain/data/
+/api/brain/data/*
+!/api/brain/data/agency_personas.json.gz
+!/api/brain/data/AGENCY_AGENTS_LICENSE.txt
 node_modules/
 dist/
 api/brain/_console/

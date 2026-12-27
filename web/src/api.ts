@@ -247,6 +247,12 @@ export type AgentDefinition = {
   capabilities: string[]; tool_classes: string[]; forbidden_tool_classes: string[];
   max_sensitivity: JobSensitivity; step_budget: number; requires: string[]; external_allowed: boolean;
 };
+export type PersonaDivision = { key: string; label: string; color: string; icon: string; count: number };
+export type PersonaSummary = {
+  slug: string; name: string; division: string; description: string; color: string; emoji: string; vibe: string;
+  tool_classes: string[];
+};
+export type PersonaDetail = PersonaSummary & { prompt: string; brain_guidance: string; rendered_prompt: string };
 export type ExternalAgentKey = "researcher" | "summarizer";
 export type AgentWork = {
   work_id: string; run_id: string; job_id: string; agent: string; question: string; state: "offered" | "claimed";
@@ -1355,6 +1361,21 @@ export const api = {
     `/api/v1/jobs/${encodeURIComponent(id)}/checkpoint`, { method: "POST", body: JSON.stringify(payload) },
   ),
   listAgentDefinitions: () => request<AgentDefinition[]>("/api/v1/agents"),
+  listPersonaDivisions: () => request<PersonaDivision[]>("/api/v1/personas/divisions"),
+  listPersonas: ({ q, division, limit, offset }: { q?: string; division?: string; limit?: number; offset?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (division) params.set("division", division);
+    if (limit !== undefined) params.set("limit", String(limit));
+    if (offset !== undefined) params.set("offset", String(offset));
+    return request<PersonaSummary[]>(`/api/v1/personas${params.size ? `?${params}` : ""}`);
+  },
+  getPersona: (slug: string, { task, job_id }: { task?: string; job_id?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (task) params.set("task", task);
+    if (job_id) params.set("job_id", job_id);
+    return request<PersonaDetail>(`/api/v1/personas/${encodeURIComponent(slug)}${params.size ? `?${params}` : ""}`);
+  },
   listAgentWork: (limit = 30) => request<AgentWork[]>(`/api/v1/agent-work?${new URLSearchParams({ limit: String(limit) })}`),
   updateAgentDefinition: (key: string, change: { enabled?: boolean; max_sensitivity?: JobSensitivity; external_allowed?: boolean }) =>
     request<AgentDefinition>(`/api/v1/agents/${encodeURIComponent(key)}`, { method: "PATCH", body: JSON.stringify(change) }),
