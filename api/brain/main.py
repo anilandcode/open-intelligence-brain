@@ -135,6 +135,7 @@ from .migrate import (
 )
 from .model_metering_api import router as model_metering_router
 from .model_providers_api import router as model_providers_router
+from .model_routing_api import router as model_routing_router
 from .models import (
     ApiCredential,
     AuditEvent,
@@ -567,6 +568,7 @@ app.include_router(plugins_router)
 app.include_router(plugin_oauth_apps_router)
 app.include_router(model_metering_router)
 app.include_router(model_providers_router)
+app.include_router(model_routing_router)
 app.include_router(mcp_plugins_router)
 app.include_router(mcp_catalog_router)
 app.include_router(triggers_router)
