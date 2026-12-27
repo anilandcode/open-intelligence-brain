@@ -261,8 +261,7 @@ def _claude_models(binary: str) -> list[str]:
     return ["sonnet", "opus"]
 
 
-# Antigravity: `agy -p`, every tool action denied. The prompt goes in the
-# argument because print mode reads stdin only as stream-json.
+# Antigravity: one stream-json turn, every tool action denied.
 ANTIGRAVITY_DENY = (
     "read_file(*)",
     "write_file(*)",
@@ -273,30 +272,37 @@ ANTIGRAVITY_DENY = (
     "mcp(*)",
 )
 ANTIGRAVITY_SETTINGS = json.dumps({"permissions": {"deny": list(ANTIGRAVITY_DENY)}})
-# Linux caps a single argument at 128 KiB.
-MAX_ARGUMENT_BYTES = 120_000
 
 
 def _antigravity_command(binary: str, model: str, request: ChatRequest, folder: Path) -> list[str]:
-    prompt = f"{_system(request)}\n\n{request.user}"
-    if len(prompt.encode("utf-8")) > MAX_ARGUMENT_BYTES:
-        raise EndpointError("prompt_too_long_for_agent")
     return [
         binary,
         "--no-server",
         "--disable-slash-commands",
         f"--settings={ANTIGRAVITY_SETTINGS}",
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
         *_model_flag(model),
-        f"--print={prompt}",
     ]
 
 
+def _antigravity_stdin(request: ChatRequest) -> str:
+    prompt = f"{_system(request)}\n\n{request.user}"
+    return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+
+
 def _antigravity_parse(result: subprocess.CompletedProcess[str], folder: Path) -> Parsed:
-    try:
-        body = json.loads(result.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
+    body = None
+    for line in result.stdout.split("\n"):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "result":
+            body = event.get("result")
+    if body is None:
         raise _failure(result.stderr) from None
     if not isinstance(body, dict):
         raise EndpointError("unreadable_reply")
@@ -343,7 +349,7 @@ AGENTS: dict[str, AgentSpec] = {
             # `GEMINI_API_KEY` alone does not switch `agy` off its sign-in.
             key_env="",
             command=_antigravity_command,
-            stdin=lambda request: "",
+            stdin=_antigravity_stdin,
             parse=_antigravity_parse,
             signed_in=_antigravity_signed_in,
             models=_antigravity_models,
@@ -381,6 +387,21 @@ AGENTS: dict[str, AgentSpec] = {
 def program_path(spec: AgentSpec) -> str | None:
     configured = str(getattr(get_settings(), spec.path_setting, "") or "").strip()
     return configured if configured else shutil.which(spec.program)
+
+
+def availability_issue(endpoint: Endpoint) -> str | None:
+    """Why a local agent cannot be used, without sending it a prompt."""
+    if model_router.hosted():
+        return "local_agent_on_hosted_brain"
+    spec = AGENTS[endpoint.kind]
+    binary = program_path(spec)
+    if binary is None or shutil.which(binary) is None:
+        return "agent_not_installed"
+    if spec.key_env and any(key.value for key in endpoint.keys):
+        return None
+    if spec.signed_in(binary) is False:
+        return "agent_not_signed_in"
+    return None
 
 
 def _env(spec: AgentSpec | None, api_key: str) -> dict[str, str]:
@@ -438,7 +459,7 @@ def run_agent(
             )
         except subprocess.TimeoutExpired:
             raise EndpointError("agent_timeout") from None
-        except OSError:
+        except (OSError, ValueError):
             raise EndpointError("agent_not_runnable") from None
         return spec.parse(result, folder)
 

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 
+import httpx
 import pytest
 from test_model_providers import URL, add, ask, registry_env, upstream  # noqa: F401
 
@@ -11,6 +12,7 @@ import brain.llm as llm_module
 from brain import local_agents, model_router
 from brain.config import get_settings
 from brain.database import SessionLocal
+from brain.engine import LLMExtractionEngine
 
 FAKE = """\
 #!{python}
@@ -36,6 +38,9 @@ if args[:2] == ["login", "status"]:
     sys.exit(0 if mode != "signed_out" else 1)
 if args[:2] == ["debug", "models"]:
     print(json.dumps({"models": [{"slug": "gpt-a"}, {"slug": "gpt-b"}]})); sys.exit(0)
+if os.environ.get("CODEX_API_KEY") == "sk-bad" and mode in ("bad_auth", "usage_limit"):
+    print("authentication failed" if mode == "bad_auth" else "usage limit", file=sys.stderr)
+    sys.exit(1)
 if mode == "signed_out":
     print("Error: Not logged in. Run `codex login` or set CODEX_API_KEY.", file=sys.stderr)
     sys.exit(1)
@@ -63,8 +68,12 @@ if args == ["models"]:
     print("gemini-a  Gemini A"); print("gemini-b  Gemini B"); sys.exit(0)
 if args[:2] == ["usage", "--json"]:
     print(json.dumps({"credits": 5})); sys.exit(0)
-print(json.dumps({"status": "SUCCESS", "response": '{"ok": 1}',
-                  "usage": {"input_tokens": 5, "output_tokens": 1}}))
+print(json.dumps({"event": "init", "init": {"model": "gemini-a"}}))
+print(json.dumps({"event": "step_update", "step_update": {"text_delta": "ok"}}))
+print(json.dumps({"event": "result", "result": {
+    "status": "SUCCESS", "response": '{"ok": 1}',
+    "usage": {"input_tokens": 5, "output_tokens": 1},
+}}))
 """
 
 
@@ -114,6 +123,7 @@ def runs(agents, kind):
         if "-" in call["argv"]
         or "--print" in call["argv"]
         or any(arg.startswith("--print=") for arg in call["argv"])
+        or "--input-format" in call["argv"]
     ]
 
 
@@ -172,8 +182,11 @@ def test_antigravity_runs_with_every_tool_denied(client, headers, agents):
     }
     assert "--dangerously-skip-permissions" not in argv
     assert "--no-server" in argv and "--disable-slash-commands" in argv
-    assert argv[argv.index("--output-format") + 1] == "json" and "--model=gemini-a" in argv
-    assert argv[-1] == "--print=s\n\nu" and call["stdin"] == ""
+    assert argv[argv.index("--output-format") + 1] == "stream-json" and "--model=gemini-a" in argv
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
+    assert not any(arg.startswith(("--print", "--prompt")) or arg == "-p" for arg in argv)
+    assert all("s\n\nu" not in arg for arg in argv)
+    assert json.loads(call["stdin"]) == {"event": "user", "message": {"content": "s\n\nu"}}
     assert call["cwd_files"] == []
     checks = [
         c["argv"]
@@ -191,11 +204,31 @@ def test_signed_out_antigravity_is_never_started(client, headers, agents, upstre
     assert runs(agents, "antigravity_cli") == []
 
 
-def test_antigravity_prompt_too_long_for_an_argument(agents):
-    request = model_router.ChatRequest("s", "u" * (local_agents.MAX_ARGUMENT_BYTES + 1))
-    with pytest.raises(model_router.EndpointError, match="prompt_too_long_for_agent"):
-        local_agents.run_agent("antigravity_cli", request)
-    assert runs(agents, "antigravity_cli") == []
+@pytest.mark.parametrize(
+    "prompt",
+    ["", "u" * 130_000, "private\x00prompt\n--help"],
+    ids=[
+        "empty",
+        "long",
+        "nul",
+    ],
+)
+def test_antigravity_transports_prompts_as_a_single_stdin_event(agents, prompt):
+    request = model_router.ChatRequest("system", prompt)
+    assert local_agents.run_agent("antigravity_cli", request) == ('{"ok": 1}', 5, 1)
+    [call] = runs(agents, "antigravity_cli")
+    [line] = call["stdin"].splitlines()
+    assert json.loads(line) == {
+        "event": "user",
+        "message": {"content": f"system\n\n{prompt}"},
+    }
+    assert all("system\n\n" not in arg for arg in call["argv"])
+
+
+def test_agent_argv_nul_is_reported_as_an_endpoint_error(agents):
+    request = model_router.ChatRequest("system\x00prompt", "hello")
+    with pytest.raises(model_router.EndpointError, match="agent_not_runnable"):
+        local_agents.run_agent("claude_code", request)
 
 
 def test_usage_is_reported(agents):
@@ -212,6 +245,46 @@ def test_usage_is_reported(agents):
     endpoint = model_router.Endpoint(None, "a", "agent://x", "default", 30, kind="antigravity_cli")
     result = model_router.complete([endpoint], request)
     assert (result.input_tokens, result.output_tokens) == (5, 1)
+
+
+@pytest.mark.parametrize(
+    "mode,keys,issue",
+    [
+        ("ok", (), None),
+        ("missing", (), "agent_not_installed"),
+        ("signed_out", (), "agent_not_signed_in"),
+        ("signed_out", ("pool-key",), None),
+    ],
+)
+def test_extraction_engine_checks_agent_availability_without_sending_a_prompt(
+    client, headers, agents, monkeypatch, tmp_path, mode, keys, issue
+):
+    kind = "codex_cli"
+    add_agent(client, headers, kind, api_keys=keys)
+    add(client, headers, "backup")
+    agents.mode(kind, mode)
+    if mode == "missing":
+        monkeypatch.setattr(get_settings(), "agent_codex_path", str(tmp_path / "missing"))
+
+    with SessionLocal() as db:
+        agent, backup = model_router.registry_chain(db, "ws_default")
+    engine = LLMExtractionEngine(base_url=agent.base_url, chain=(agent,))
+    requests = []
+
+    def fake_get(url, **kwargs):
+        requests.append(url)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    status = engine.available()
+    assert status.available == (issue is None)
+    assert status.detail == (issue or "LLM ready (default)")
+    assert requests == []
+
+    engine.chain = (agent, backup)
+    assert engine.available().available
+    assert requests == (["https://backup.example/v1/models"] if issue else [])
+    assert runs(agents, kind) == []
 
 
 def test_agents_go_ahead_of_paid_keys(client, headers, agents, upstream):  # noqa: F811
@@ -263,6 +336,23 @@ def test_a_pool_key_is_passed_to_the_program(client, headers, agents):
     assert call["env"]["CODEX_API_KEY"] == "sk-codex"
 
 
+@pytest.mark.parametrize("mode", ["bad_auth", "usage_limit"])
+def test_agent_rotates_and_rests_the_failed_key(client, headers, agents, mode):
+    agents.mode("codex_cli", mode)
+    row = add_agent(client, headers, "codex_cli", api_keys=["sk-bad", "sk-good"])
+    assert ask() == ({"ok": 1}, "default")
+    assert ask() == ({"ok": 1}, "default")
+    assert [call["env"]["CODEX_API_KEY"] for call in runs(agents, "codex_cli")] == [
+        "sk-bad",
+        "sk-good",
+        "sk-good",
+    ]
+    assert model_router.cooldown_seconds(row["id"]) == 0
+    failed, healthy = row["keys"]
+    assert model_router.cooldown_seconds(failed["id"]) > 0
+    assert model_router.cooldown_seconds(healthy["id"]) == 0
+
+
 def test_antigravity_gets_no_pool_key(client, headers, agents):
     add_agent(client, headers, "antigravity_cli", api_keys=["key-a"])
     assert ask()[0] == {"ok": 1}
@@ -288,6 +378,28 @@ def test_management_rules_for_agents(client, headers, agents, monkeypatch):
         "agent://claude_code",
         "sonnet",
     )
+
+
+def test_changing_agent_kind_requires_removing_stored_keys(client, headers, agents):
+    row = add_agent(client, headers, "codex_cli", api_keys=["sk-codex"])
+    url = f"{URL}/{row['id']}"
+    assert client.patch(url, headers=headers, json={"kind": "codex_cli"}).status_code == 200
+
+    response = client.patch(url, headers=headers, json={"kind": "claude_code"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "remove_keys_before_changing_kind"
+    [unchanged] = client.get(URL, headers=headers).json()
+    assert (unchanged["kind"], unchanged["base_url"], unchanged["keys"]) == (
+        "codex_cli",
+        "agent://codex_cli",
+        row["keys"],
+    )
+
+    key_id = row["keys"][0]["id"]
+    assert client.delete(f"{url}/keys/{key_id}", headers=headers).status_code == 204
+    response = client.patch(url, headers=headers, json={"kind": "claude_code"})
+    assert response.status_code == 200
+    assert response.json()["base_url"] == "agent://claude_code"
 
 
 def test_hosted_brain_never_runs_local_agents(client, headers, agents, monkeypatch):
