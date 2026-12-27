@@ -522,7 +522,7 @@ def dream(db: Session, workspace_id: str) -> dict[str, int | str]:
 
     from . import llm
 
-    model = llm.get_chat_model()
+    model = llm.get_chat_model(db, workspace_id)
     derives_skipped = ""
     derived_created = 0
     if model is None:

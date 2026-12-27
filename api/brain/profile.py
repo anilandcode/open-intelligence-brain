@@ -226,9 +226,11 @@ Rules:
 
 
 def _build_with_model(
+    db: Session,
+    workspace_id: str,
     rows: list[tuple[Knowledge, Source]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str] | None:
-    model = get_chat_model()
+    model = get_chat_model(db, workspace_id)
     if model is None or not rows:
         return None
 
@@ -310,7 +312,7 @@ def rebuild_owner_profile(
     now = now or datetime.now(UTC)
     active_rows = _load_active_canonical(db, workspace_id, now)
 
-    built = _build_with_model(active_rows)
+    built = _build_with_model(db, workspace_id, active_rows)
     if built is None:
         static_entries, dynamic_entries, generator = _build_deterministic(active_rows)
     else:

@@ -1,7 +1,8 @@
 """Optional chat model for claim extraction — any OpenAI-compatible endpoint.
 
 Off by default so a fresh clone and the test suite never dial out. Enabled when
-`BRAIN_LLM_BASE_URL` is configured with `BRAIN_LLM_API_KEY`, or when
+a workspace adds providers (`model_router.py`), when `BRAIN_LLM_BASE_URL` is
+configured with `BRAIN_LLM_API_KEY`, or when
 `BRAIN_LLM_EXTRACTION_ENABLED=true` points at a loopback endpoint such as the
 Oracle VM's LLM proxy sidecar (`http://127.0.0.1:6799/v1`) or local Ollama.
 Disabled unconditionally when `BRAIN_STRICT_LOCAL=true`.
@@ -15,12 +16,20 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any, Protocol
-from urllib.parse import urlparse
 
-import httpx
+from sqlalchemy.orm import Session
 
 from .config import get_settings
+from .model_router import (
+    ApiKey,
+    ChatRequest,
+    Endpoint,
+    complete,
+    is_loopback_url,
+    registry_chain,
+)
 
 log = logging.getLogger(__name__)
 
@@ -52,40 +61,34 @@ def parse_json_reply(text: str) -> Any | None:
             return None
 
 
-class OpenAICompatibleChat:
-    """`POST {base}/chat/completions` with a JSON-only instruction."""
+class ChainChat:
+    """A JSON-only chat call that falls through a chain of endpoints.
 
-    def __init__(self, base_url: str, api_key: str, model: str, timeout: float) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
-        self.model = model
-        self.timeout = timeout
+    `model` names whichever endpoint answered last.
+    """
+
+    def __init__(self, endpoints: Sequence[Endpoint]) -> None:
+        self.endpoints = tuple(endpoints)
+        self.model = self.endpoints[0].model
 
     def complete_json(self, system: str, user: str) -> Any | None:
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        try:
-            response = httpx.post(
-                f"{self.base_url}/chat/completions",
-                headers=headers,
-                json={
-                    "model": self.model,
-                    "temperature": 0,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                },
-                timeout=self.timeout,
-            )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-        except Exception as exc:  # noqa: BLE001 — extraction falls back, never fails capture
-            log.warning("chat model call failed, using deterministic extraction: %s", exc)
+        reply = complete(self.endpoints, ChatRequest(system, user))
+        if reply is None:
+            log.warning("no chat model answered, using deterministic extraction")
             return None
-        parsed = parse_json_reply(content or "")
+        self.model = reply.model
+        parsed = parse_json_reply(reply.text)
         if parsed is None:
             log.warning("chat model returned non-JSON content; using deterministic extraction")
         return parsed
+
+
+class OpenAICompatibleChat(ChainChat):
+    """The single `BRAIN_LLM_*` endpoint."""
+
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: float) -> None:
+        keys = (ApiKey(None, api_key),) if api_key else ()
+        super().__init__([Endpoint(None, "env", base_url.rstrip("/"), model, timeout, keys)])
 
 
 _UNSET = object()
@@ -103,21 +106,21 @@ def reset_chat_model() -> None:
     _override = _UNSET
 
 
-def _is_loopback_url(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
-    return host in {"localhost", "127.0.0.1", "::1"}
-
-
-def get_chat_model() -> ChatModel | None:
+def get_chat_model(db: Session | None = None, workspace_id: str | None = None) -> ChatModel | None:
+    """The chat model for a workspace, or None to stay deterministic."""
     if _override is not _UNSET:
         return _override  # type: ignore[return-value]
     settings = get_settings()
     if settings.strict_local:
         return None
+    if db is not None and workspace_id:
+        chain = registry_chain(db, workspace_id)
+        if chain is not None:
+            return ChainChat(chain) if chain else None
     base_url = settings.llm_base_url.strip()
     if not base_url:
         return None
     api_key = settings.llm_api_key.strip()
-    if not api_key and not (settings.llm_extraction_enabled and _is_loopback_url(base_url)):
+    if not api_key and not (settings.llm_extraction_enabled and is_loopback_url(base_url)):
         return None
     return OpenAICompatibleChat(base_url, api_key, settings.llm_model, settings.llm_timeout)

@@ -58,6 +58,24 @@ The **74 settings** below are taken from `Settings.model_fields`. Defaults are d
 | `BRAIN_STRICT_LOCAL` | bool | `false` | Select the deterministic engine and disable configured chat model calls; does not mean that every integration is off. |
 | `BRAIN_JEV_URL` | str | `""` | Jev shadow provider URL for evaluation. When empty, evaluation still compares deterministic results with Jev at `http://localhost:5186`; a failed Jev request produces a neutral result. |
 
+### Model providers and fallback
+
+An owner or admin can register any number of model endpoints per workspace (`openbrain models`, or `/api/v1/model-providers`). API keys are sealed in the [vault](security-hardening-ops.md), so a vault key must be configured; a loopback endpoint may have no key.
+
+| `kind` | Request sent | Base URL examples |
+| --- | --- | --- |
+| `openai_chat` (default) | `POST {base}/chat/completions`, bearer key | `https://api.openai.com/v1`; Gemini's compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai`; a local Ollama `http://127.0.0.1:11434/v1` |
+| `openai_responses` | `POST {base}/responses`, bearer key, `store: false` | `https://api.openai.com/v1` |
+| `anthropic_messages` | `POST {base}/messages`, `x-api-key`, `anthropic-version: 2026-10-21`, `max_tokens` 8192, no temperature | `https://api.anthropic.com/v1` |
+
+These take API keys. A Claude, ChatGPT or Gemini chat subscription is not an API key and cannot be entered here.
+
+- With at least one enabled provider, the workspace's chat model calls (claim extraction, cited answers, dreaming, owner profile, native extraction engine) use only those providers, in order. If none can answer, the Brain falls back to deterministic extraction and quoted answers. It does not fall back to `BRAIN_LLM_BASE_URL`.
+- With no enabled provider, the `BRAIN_LLM_*` endpoint above applies as before.
+- HTTP 401, 402, 403 and 429 rest the key that was used (401/403 for 5 minutes, 402 for an hour, 429 for a minute or `Retry-After`) and try the provider's next key. Timeouts, connection errors, 408 and 5xx move on and try that provider last for a minute. Other errors move on. These cooldowns are kept in memory per process.
+- A base URL must be `https`, or `http` on loopback. When `BRAIN_PUBLIC_BASE_URL` is public or `BRAIN_ENV=production`, it must be `https` on a public host.
+- `BRAIN_STRICT_LOCAL` disables providers too. Embeddings still use `BRAIN_EMBEDDING_*`. Providers and keys are not part of workspace export or transfer.
+
 ## MCP and OAuth
 
 | Environment variable | Type | Default | Behavior |

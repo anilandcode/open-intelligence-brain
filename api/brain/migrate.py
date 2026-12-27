@@ -185,6 +185,8 @@ def apply_workspace_rls() -> list[str]:
         "mcp_server_tools",
         "tool_policies",
         "plugin_oauth_apps",
+        "model_providers",
+        "model_provider_keys",
     )
     applied: list[str] = []
     with engine.begin() as connection:

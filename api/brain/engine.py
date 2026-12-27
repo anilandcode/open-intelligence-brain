@@ -31,11 +31,22 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+from sqlalchemy.orm import Session
 
 from .config import get_settings
+from .model_router import (
+    ApiKey,
+    ChatRequest,
+    Endpoint,
+    auth_headers,
+    complete,
+    registry_chain,
+)
+from .plugins import egress
 
 log = logging.getLogger(__name__)
 
@@ -585,12 +596,14 @@ class LLMExtractionEngine:
         model: str = "gpt-4o-mini",
         temperature: float = 0.0,
         timeout: float = 30.0,
+        chain: tuple[Endpoint, ...] = (),
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.temperature = temperature
         self.timeout = timeout
+        self.chain = chain
         self._documents: dict[str, list[DerivedFact]] = {}
 
     def _headers(self) -> dict[str, str]:
@@ -600,23 +613,37 @@ class LLMExtractionEngine:
         return headers
 
     def available(self) -> EngineStatus:
-        is_local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
-        if not self.api_key and not is_local:
-            return EngineStatus(
-                name=self.name,
-                available=False,
-                detail=f"No API key configured for remote LLM ({self.base_url})",
-            )
+        if not self.chain:
+            is_local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
+            if not self.api_key and not is_local:
+                return EngineStatus(
+                    name=self.name,
+                    available=False,
+                    detail=f"No API key configured for remote LLM ({self.base_url})",
+                )
+            return self._probe(self.base_url, self._headers(), self.model, self.timeout)
+        for endpoint in self.chain:
+            if endpoint.public_only:
+                try:
+                    egress.validate_public_host(urlsplit(endpoint.base_url).hostname or "")
+                except (egress.EgressRefused, egress.EgressFailed) as exc:
+                    status = EngineStatus(name=self.name, available=False, detail=exc.code)
+                    continue
+            headers = auth_headers(endpoint.kind, endpoint.keys[0].value if endpoint.keys else "")
+            status = self._probe(endpoint.base_url, headers, endpoint.model, endpoint.timeout)
+            if status.available:
+                break
+        return status
+
+    def _probe(self, base_url: str, headers: dict, model: str, timeout: float) -> EngineStatus:
         try:
             resp = httpx.get(
-                f"{self.base_url}/models",
-                headers=self._headers(),
-                timeout=min(self.timeout, 5.0),
+                f"{base_url}/models",
+                headers=headers,
+                timeout=min(timeout, 5.0),
             )
             if resp.status_code in (200, 404):
-                return EngineStatus(
-                    name=self.name, available=True, detail=f"LLM ready ({self.model})"
-                )
+                return EngineStatus(name=self.name, available=True, detail=f"LLM ready ({model})")
             return EngineStatus(
                 name=self.name,
                 available=False,
@@ -655,49 +682,20 @@ class LLMExtractionEngine:
             return ""
 
         doc_id = f"doc_{uuid4().hex[:16]}"
-        payload: dict = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"Extract knowledge candidates from this document:\n\n{content}",
-                },
-            ],
-            "temperature": self.temperature,
-            "response_format": {"type": "json_object"},
-        }
-
-        try:
-            resp = httpx.post(
-                f"{self.base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload,
-                timeout=self.timeout,
-            )
-            if resp.status_code == 400 and "response_format" in resp.text:
-                payload.pop("response_format", None)
-                resp = httpx.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self._headers(),
-                    json=payload,
-                    timeout=self.timeout,
-                )
-        except httpx.HTTPError as exc:
-            log.warning("LLM extraction failed: %s", type(exc).__name__)
+        keys = (ApiKey(None, self.api_key),) if self.api_key else ()
+        reply = complete(
+            self.chain or (Endpoint(None, "env", self.base_url, self.model, self.timeout, keys),),
+            ChatRequest(
+                EXTRACTION_SYSTEM_PROMPT,
+                f"Extract knowledge candidates from this document:\n\n{content}",
+                temperature=self.temperature,
+                json_mode=True,
+            ),
+        )
+        if reply is None:
+            log.warning("LLM extraction failed")
             return ""
-
-        if resp.status_code >= 400:
-            log.warning("LLM extraction returned HTTP %s", resp.status_code)
-            return ""
-
-        try:
-            body = resp.json()
-            message_content = body["choices"][0]["message"]["content"]
-            parsed = self._parse_llm_json(message_content)
-        except (KeyError, IndexError, ValueError) as exc:
-            log.warning("Failed to parse LLM extraction response: %s", exc)
-            return ""
+        parsed = self._parse_llm_json(reply.text)
 
         candidates = parsed.get("candidates") or []
         verified_facts: list[DerivedFact] = []
@@ -821,7 +819,33 @@ def get_engine() -> MemoryEngine:
     return _registry._engine
 
 
-def engine_status(workspace_id: str | None = None) -> EngineStatus:
+# One engine per workspace with its own chain: `derived` reads what `ingest` kept.
+_chain_engines: dict[str, LLMExtractionEngine] = {}
+
+
+def workspace_engine(default: MemoryEngine, db: Session, workspace_id: str) -> MemoryEngine:
+    """`default`, unless the workspace's own providers replace the BRAIN_LLM_* endpoint."""
+    settings = get_settings()
+    if settings.strict_local or (
+        settings.supermemory_api_key and not settings.llm_extraction_enabled
+    ):
+        return default
+    chain = registry_chain(db, workspace_id)
+    if chain is None:
+        return default
+    if not chain:
+        return DeterministicEngine()
+    engine = _chain_engines.get(workspace_id)
+    if engine is None:
+        engine = _chain_engines[workspace_id] = LLMExtractionEngine(base_url=chain[0].base_url)
+    engine.chain = tuple(chain)
+    engine.base_url = chain[0].base_url
+    engine.model = chain[0].model
+    engine.temperature = settings.llm_temperature
+    return engine
+
+
+def engine_status(workspace_id: str | None = None, db: Session | None = None) -> EngineStatus:
     """The engine plus why it is not in use, for the interface to show.
 
     A silent fallback is how a deployment ends up quietly running on regexes
@@ -830,6 +854,8 @@ def engine_status(workspace_id: str | None = None) -> EngineStatus:
     in a way that "no hosted engine configured" is not.
     """
     engine = get_engine()
+    if db is not None and workspace_id:
+        engine = workspace_engine(engine, db, workspace_id)
     status = engine.available()
     reason = _registry.reason
     if not reason and engine.name == "deterministic":
