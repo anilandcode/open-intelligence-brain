@@ -98,6 +98,7 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
     client.delete_model_provider_key("mprov_1", "mkey_1")
     client.test_model_provider("mprov_1")
     client.delete_model_provider("mprov_1")
+    client.local_agents()
 
     assert calls == [
         ("GET", "/api/v1/plugins", None, None),
@@ -281,6 +282,7 @@ def test_connected_client_methods_use_existing_routes_and_payloads(monkeypatch):
         ("DELETE", "/api/v1/model-providers/mprov_1/keys/mkey_1", None, None),
         ("POST", "/api/v1/model-providers/mprov_1/test", None, None),
         ("DELETE", "/api/v1/model-providers/mprov_1", None, None),
+        ("GET", "/api/v1/model-providers/local-agents", None, None),
     ]
 
 

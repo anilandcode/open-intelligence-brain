@@ -1905,6 +1905,26 @@ def _render_model_providers(rows: list[dict[str, Any]]) -> None:
     )
 
 
+def _render_local_agents(rows: list[dict[str, Any]]) -> None:
+    def state(value: Any) -> str:
+        return "unknown" if value is None else ("yes" if value else "no")
+
+    _print_table(
+        ["Kind", "Agent", "Installed", "Signed in", "Version", "Models"],
+        [
+            [
+                row.get("kind", ""),
+                row.get("label", ""),
+                state(row.get("installed")),
+                state(row.get("signed_in")),
+                row.get("version") or "-",
+                ",".join(row.get("models", [])[:5]) or "-",
+            ]
+            for row in rows
+        ],
+    )
+
+
 def cmd_models(args: argparse.Namespace) -> int:
     action = args.models_action
     api_key = ""
@@ -1920,6 +1940,10 @@ def cmd_models(args: argparse.Namespace) -> int:
     if action == "list":
         return _connected_request(
             args, lambda client: client.model_providers(), _render_model_providers
+        )
+    if action == "agents":
+        return _connected_request(
+            args, lambda client: client.local_agents(), _render_local_agents
         )
     if action == "add":
         return _connected_request(
@@ -2762,6 +2786,7 @@ def build_parser() -> argparse.ArgumentParser:
     models_sub = p_models.add_subparsers(dest="models_action", required=True)
     for action, summary, arguments in (
         ("list", "Show providers in fallback order", ()),
+        ("agents", "Show coding agents installed next to the Brain", ()),
         ("add", "Add a model endpoint", ("name",)),
         ("order", "Set the fallback order", ()),
         ("enable", "Put a provider back in the chain", ("provider_id",)),
@@ -2775,13 +2800,21 @@ def build_parser() -> argparse.ArgumentParser:
         for argument in arguments:
             parser_action.add_argument(argument)
         if action == "add":
-            parser_action.add_argument("--base-url", required=True)
+            parser_action.add_argument(
+                "--base-url", default="", help="Endpoint URL; not used by local agents"
+            )
             parser_action.add_argument("--model", required=True)
             parser_action.add_argument(
                 "--kind",
-                choices=("openai_chat", "openai_responses", "anthropic_messages"),
+                choices=(
+                    "openai_chat",
+                    "openai_responses",
+                    "anthropic_messages",
+                    "codex_cli",
+                    "claude_code",
+                ),
                 default="openai_chat",
-                help="Wire format the endpoint speaks",
+                help="Wire format the endpoint speaks, or a local coding agent",
             )
         if action == "order":
             parser_action.add_argument("provider_ids", nargs="+")

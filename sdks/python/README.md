@@ -124,6 +124,9 @@ printf '%s' "$CLAUDE_KEY" | openbrain models add claude --kind anthropic_message
 printf '%s' "$OPENAI_KEY" | openbrain models add openai --kind openai_responses --base-url https://api.openai.com/v1 --model <openai-model> --key-stdin
 printf '%s' "$GEMINI_KEY" | openbrain models add gemini --base-url https://generativelanguage.googleapis.com/v1beta/openai --model <gemini-model> --key-stdin
 openbrain models add local --base-url http://127.0.0.1:11434/v1 --model llama3.2
+openbrain models agents
+openbrain models add codex --kind codex_cli --model default
+openbrain models add claude-code --kind claude_code --model default
 printf '%s' "$KEY_B" | openbrain models key-add <provider-id> --key-stdin --label backup
 openbrain models test <provider-id>
 openbrain models order <provider-id> <provider-id>

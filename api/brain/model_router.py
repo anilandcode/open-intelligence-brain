@@ -9,7 +9,9 @@ with none uses the single `BRAIN_LLM_*` endpoint. Each call walks the chain:
   next provider.
 
 Cooldowns are per process. A new way of reaching a model is a new entry in
-`ADAPTERS`, stored on the provider as `kind`.
+`ADAPTERS`, stored on the provider as `kind`. Kinds in `LOCAL_AGENT_KINDS`
+(`local_agents.py`) run a coding agent on this machine instead of calling a
+URL; they cost the workspace nothing, so they go first in a new chain.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ log = logging.getLogger(__name__)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 KEY_COOLDOWNS = {401: 300.0, 402: 3600.0, 403: 300.0, 429: 60.0}
 PROVIDER_COOLDOWN = 60.0
+DEFAULT_TIMEOUT = 30.0
 MAX_COOLDOWN = 3600.0
 ANTHROPIC_VERSION = "2026-10-21"
 ANTHROPIC_MAX_TOKENS = 8192
@@ -245,6 +248,19 @@ ADAPTERS: dict[str, Adapter] = {
 }
 
 
+# Kinds that run a program on this machine; filled in by `local_agents`.
+LOCAL_AGENT_KINDS: set[str] = set()
+
+
+def is_local_agent(kind: str) -> bool:
+    return kind in LOCAL_AGENT_KINDS
+
+
+def is_zero_cost(endpoint: Endpoint) -> bool:
+    """A link that spends the user's own plan rather than a workspace key."""
+    return is_local_agent(endpoint.kind)
+
+
 _resting: dict[str, float] = {}
 
 
@@ -369,6 +385,9 @@ def workspace_providers(db: Session, workspace_id: str) -> list[ModelProvider]:
 
 def provider_endpoint(db: Session, provider: ModelProvider) -> Endpoint | None:
     """The provider as a chain link, or None when it has no way to authenticate."""
+    agent = is_local_agent(provider.kind)
+    if agent and hosted():
+        return None
     rows = provider_keys(db, provider)
     keys: list[ApiKey] = []
     for row in rows:
@@ -376,7 +395,7 @@ def provider_endpoint(db: Session, provider: ModelProvider) -> Endpoint | None:
             keys.append(ApiKey(row.id, open_key(row)))
         except (vault.CredentialUnavailable, vault.VaultUnavailable):
             log.warning("model provider %s: a stored key could not be read", provider.name)
-    if not keys and (rows or not is_loopback_url(provider.base_url)):
+    if not keys and (rows or not (agent or is_loopback_url(provider.base_url))):
         return None
     public_only = hosted()
     if public_only and not provider.base_url.startswith("https://"):
@@ -405,3 +424,7 @@ def registry_chain(db: Session, workspace_id: str) -> list[Endpoint] | None:
         return None
     endpoints = [provider_endpoint(db, provider) for provider in providers]
     return [endpoint for endpoint in endpoints if endpoint is not None]
+
+
+# Registers the local agent kinds; imported last because it uses this module.
+from . import local_agents  # noqa: E402, F401
