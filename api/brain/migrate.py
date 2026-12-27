@@ -166,6 +166,15 @@ def add_tool_call_rate_index() -> list[str]:
     return ["tool_calls.ix_tool_calls_workspace_user_created"]
 
 
+def ensure_model_usage_events_table() -> None:
+    from .model_metering import ModelUsageEvent
+
+    with engine.begin() as connection:
+        ModelUsageEvent.__table__.create(connection, checkfirst=True)
+        for index in ModelUsageEvent.__table__.indexes:
+            index.create(connection, checkfirst=True)
+
+
 def apply_workspace_rls() -> list[str]:
     """Enable workspace RLS only on PostgreSQL when explicitly configured."""
     if not get_settings().db_rls or engine.dialect.name != "postgresql":
@@ -187,6 +196,7 @@ def apply_workspace_rls() -> list[str]:
         "plugin_oauth_apps",
         "model_providers",
         "model_provider_keys",
+        "model_usage_events",
     )
     applied: list[str] = []
     with engine.begin() as connection:
