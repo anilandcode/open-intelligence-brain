@@ -160,6 +160,36 @@ def test_capture_meters_the_completion_inside_its_write_transaction(client, head
     assert [event.provider_id for event in _events()] == [provider.id, provider.id]
 
 
+def test_laptop_bridge_meters_tokens_at_zero_cost_after_rollback(client, headers, monkeypatch):
+    response = client.post(
+        "/api/v1/model-providers",
+        headers=headers,
+        json={
+            "name": "Laptop",
+            "kind": "laptop_bridge",
+            "base_url": "bridge://codex_cli",
+            "model": "gpt-4o",
+        },
+    )
+    assert response.status_code == 201, response.text
+    provider_id = response.json()["id"]
+    monkeypatch.setitem(model_router.ADAPTERS, "laptop_bridge", _success)
+    with SessionLocal() as db:
+        db.add(Workspace(id="rollback", slug="rollback", name="Rollback"))
+        db.flush()
+        chain = model_router.registry_chain(db, DEFAULT_WORKSPACE)
+        assert model_router.complete(chain, REQUEST).endpoint_id == provider_id
+        db.rollback()
+        assert db.get(Workspace, "rollback") is None
+
+    response = client.get(URL, headers=headers, params={"provider_id": provider_id})
+    assert response.status_code == 200, response.text
+    (usage,) = response.json()["providers"]
+    assert usage["zero_cost"] is True
+    assert usage["estimated_cost_usd"] == 0.0
+    assert (usage["input_tokens"], usage["output_tokens"]) == (100, 50)
+
+
 def test_storage_failure_does_not_affect_completion(client, monkeypatch, caplog):
     _provider("stub")
 

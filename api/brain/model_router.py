@@ -291,15 +291,24 @@ ADAPTERS: dict[str, Adapter] = {
 
 # Kinds that run a program on this machine; filled in by `local_agents`.
 LOCAL_AGENT_KINDS: set[str] = set()
+BRIDGE_KINDS: set[str] = set()
 
 
 def is_local_agent(kind: str) -> bool:
     return kind in LOCAL_AGENT_KINDS
 
 
+def is_bridge_kind(kind: str) -> bool:
+    return kind in BRIDGE_KINDS
+
+
+def is_zero_cost_kind(kind: str) -> bool:
+    return is_local_agent(kind) or is_bridge_kind(kind)
+
+
 def is_zero_cost(endpoint: Endpoint) -> bool:
     """A link that spends the user's own plan rather than a workspace key."""
-    return is_local_agent(endpoint.kind)
+    return is_zero_cost_kind(endpoint.kind)
 
 
 _resting: dict[str, float] = {}
@@ -438,6 +447,17 @@ def workspace_providers(db: Session, workspace_id: str) -> list[ModelProvider]:
 
 def provider_endpoint(db: Session, provider: ModelProvider) -> Endpoint | None:
     """The provider as a chain link, or None when it has no way to authenticate."""
+    if is_bridge_kind(provider.kind):
+        return Endpoint(
+            id=provider.id,
+            name=provider.name,
+            base_url=provider.base_url,
+            model=provider.model,
+            timeout=provider.timeout,
+            kind=provider.kind,
+            workspace_id=provider.workspace_id,
+            registry_session=ref(db),
+        )
     agent = is_local_agent(provider.kind)
     if agent and hosted():
         return None
@@ -481,5 +501,5 @@ def registry_chain(db: Session, workspace_id: str) -> list[Endpoint] | None:
     return [endpoint for endpoint in endpoints if endpoint is not None]
 
 
-# Registers the local agent kinds; imported last because it uses this module.
-from . import local_agents  # noqa: E402, F401
+# Register adapters that use this module.
+from . import laptop_bridge, local_agents  # noqa: E402, F401

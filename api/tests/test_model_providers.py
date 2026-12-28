@@ -455,4 +455,5 @@ def test_wire_format_is_validated_and_listed(client, headers):
         "antigravity_cli",
         "codex_cli",
         "claude_code",
+        "laptop_bridge",
     }

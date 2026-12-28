@@ -39,12 +39,14 @@ from sqlalchemy.orm import Session
 
 from . import local_agents
 from .config import get_settings
+from .laptop_bridge import bridge_available
 from .model_router import (
     ApiKey,
     ChatRequest,
     Endpoint,
     auth_headers,
     complete,
+    is_bridge_kind,
     is_local_agent,
     registry_chain,
 )
@@ -625,7 +627,14 @@ class LLMExtractionEngine:
                 )
             return self._probe(self.base_url, self._headers(), self.model, self.timeout)
         for endpoint in self.chain:
-            if is_local_agent(endpoint.kind):
+            if is_bridge_kind(endpoint.kind):
+                online = bridge_available(endpoint)
+                status = EngineStatus(
+                    name=self.name,
+                    available=online,
+                    detail="Laptop bridge online" if online else "bridge_offline",
+                )
+            elif is_local_agent(endpoint.kind):
                 issue = local_agents.availability_issue(endpoint)
                 status = EngineStatus(
                     name=self.name,

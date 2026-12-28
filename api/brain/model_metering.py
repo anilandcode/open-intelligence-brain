@@ -132,7 +132,7 @@ def record_attempt(
 def usage_by_provider(
     db: Session, scope: ReadScope, since: datetime, until: datetime, provider_id: str | None
 ) -> dict:
-    from .model_router import is_local_agent
+    from .model_router import is_zero_cost_kind
 
     row = ModelUsageEvent
     query = scope.apply(
@@ -173,7 +173,7 @@ def usage_by_provider(
                 "provider_id": group.provider_id,
                 "provider_name": group.provider_name,
                 "provider_kind": group.provider_kind,
-                "zero_cost": is_local_agent(group.provider_kind),
+                "zero_cost": is_zero_cost_kind(group.provider_kind),
                 **dict.fromkeys(totals, 0),
             },
         )
