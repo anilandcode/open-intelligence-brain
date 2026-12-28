@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 2.17.0 — Model routing, laptop bridge and agent workflows (2026-12-28)
 
+- Route models by best available provider or lead-plus-worker mode, meter tokens and estimated costs per provider, and optionally use a laptop bridge to reach models running on another machine.
 - Let a self-hosted Brain use the Antigravity CLI, Codex CLI or Claude Code installed next to it as model providers (`--kind antigravity_cli|codex_cli|claude_code`). Each call runs the official program with tools, MCP, plugins and user settings off, in an empty temporary folder; agents go first in the chain as zero-cost links, and a signed-out or failing agent falls through to the next provider. `openbrain models agents` shows what is installed and signed in. Hosted Brains refuse these kinds.
 - **Behaviour change**: Mem0 `POST /v1/memories` now follows the workspace review policy. Under `always_review` (the default) memories stay pending, including for owners; in other modes a memory is approved only when the policy gates pass, the key has `reviews:write` and `auto_approve` is not `false`.
 - Add a per-workspace model provider registry with vault-sealed key pools and an ordered fallback chain, speaking OpenAI chat, OpenAI Responses or Anthropic Messages (`openbrain models`, `/api/v1/model-providers`). Without an enabled provider, `BRAIN_LLM_*` behaves as before.
+- Add durable agent runs, a catalog of specialist personas, and parallel sub-runs that can use optional external workers.
+- Add hosted MCP Code Mode for composing scoped Brain operations in one call.
+- Add shared job context, an episodic timeline with event and recording times, and a virtual folder view for knowledge.
+- Improve answer coverage for conservative paraphrases supported by approved evidence.
+- Tighten OAuth and operation-scope enforcement, bind bridge access to its user and workspace, and keep the Oracle backend port local-only.
 
 ## 2.16.0 — Governed capture, scoped reads, expiring facts and dreaming (2026-12-25)
 
