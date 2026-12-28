@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.17.1 — Boot fix for upgraded installs (2026-12-28)
+
+- Require `mcp>=2.4`. Upgrading an existing install kept an older MCP SDK that 2.17.0 cannot import, so the API did not start.
+
 ## 2.17.0 — Model routing, laptop bridge and agent workflows (2026-12-28)
 
 - Route models by best available provider or lead-plus-worker mode, meter tokens and estimated costs per provider, and optionally use a laptop bridge to reach models running on another machine.

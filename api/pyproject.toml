@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "open-intelligence-brain"
-version = "2.17.0"
+version = "2.17.1"
 description = "A local-first governed intelligence workspace"
 readme = "README-placeholder.md"
 requires-python = ">=3.12"
@@ -15,7 +15,7 @@ dependencies = [
   "pydantic-settings>=2.10,<3",
   "python-multipart>=0.0.20,<1",
   "psycopg[binary]>=3.2,<4",
-  "mcp>=2,<3",
+  "mcp>=2.4,<3",
   # Imported by brain/engine.py at module import, so it is a runtime dependency.
   # It sat in the dev extra until the first container build failed on it: a dev
   # venv always had it, which is exactly why nobody noticed.
