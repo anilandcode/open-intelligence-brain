@@ -23,10 +23,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .access import ReadScope, WorkspaceAccess
-from .database import SessionLocal
 from .extraction import readable_statement, sentence_spans
 from .models import Knowledge, KnowledgeRevision, SourceSpan, SourceVersion
-from .retrieval import sync_fts_delete, sync_fts_insert
+from .retrieval import sync_fts_update
 from .services import audit
 
 CUT_OFF = "cut_off"
@@ -157,18 +156,6 @@ def list_retired(db: Session, scope: ReadScope, limit: int = 200) -> list[Knowle
     )
 
 
-def _sync_index(item: Knowledge, *, present: bool) -> None:
-    """Best effort, like every index write: searches also filter on status."""
-    try:
-        with SessionLocal() as db:
-            sync_fts_delete(db, item.id)
-            if present:
-                sync_fts_insert(db, item)
-            db.commit()
-    except Exception:  # noqa: BLE001 — the knowledge row is the source of truth
-        pass
-
-
 def _change_status(
     db: Session,
     item: Knowledge,
@@ -183,9 +170,9 @@ def _change_status(
         raise ValueError(f"This item is {item.status}, not {expected}")
     item.status = to
     audit(db, item.workspace_id, action, "knowledge", item.id, detail, actor=actor)
+    sync_fts_update(db, item)
     db.commit()
     db.refresh(item)
-    _sync_index(item, present=to == "canonical")
     return item
 
 

@@ -105,6 +105,7 @@ from .migrate import (
     add_engine_link_columns,
     add_grant_scope_and_expiry,
     add_knowledge_embedding,
+    add_knowledge_search_text,
     add_knowledge_summary_tags,
     add_knowledge_timeframe,
     add_legacy_read_access_column,
@@ -460,6 +461,9 @@ async def lifespan(app: FastAPI):
         )
     # Carries proposal summary/tags onto approved knowledge for topic filters.
     tagged = add_knowledge_summary_tags()
+    search_columns = add_knowledge_search_text()
+    if search_columns:
+        logging.getLogger(__name__).info("Added search columns: %s", ", ".join(search_columns))
     if tagged:
         logging.getLogger(__name__).info(
             "Added knowledge summary/tags columns: %s", ", ".join(tagged)
@@ -496,8 +500,9 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).info(
             "%d API keys keep legacy broad read access", legacy_read_count
         )
-        if ensure_fts(db):
-            count = rebuild_fts(db)
+        ranked = ensure_fts(db)
+        count = rebuild_fts(db, ranked=ranked)
+        if ranked:
             logging.getLogger(__name__).info(
                 "Full-text index v%d ready (%s): %d canonical items",
                 SEARCH_INDEX_VERSION,

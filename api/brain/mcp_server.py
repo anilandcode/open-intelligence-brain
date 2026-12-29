@@ -62,7 +62,7 @@ from .services import (
     knowledge_revision_counts,
     overview,
     propose_knowledge_update,
-    search_knowledge,
+    search_knowledge_scored,
     search_provenance,
     stale_knowledge_ids,
 )
@@ -122,6 +122,7 @@ class BrainHit(BaseModel):
     as_of: str | None = None
     due_for_review: bool = False
     expired: bool = False
+    relevance_score: float | None = None
 
 
 class BrainSearchResult(BaseModel):
@@ -467,7 +468,7 @@ def search_brain_scoped(
             if entity is None:
                 return BrainSearchResult(query=query, count=0, items=[])
             entity_id = entity.id
-        matches = search_knowledge(
+        ranked = search_knowledge_scored(
             db,
             scope,
             query,
@@ -479,7 +480,8 @@ def search_brain_scoped(
             tag=tag,
             entity_id=entity_id,
         )
-        items = _hits(db, scope, matches)
+        matches = [item for item, _ in ranked]
+        items = _hits(db, scope, matches, {item.id: score for item, score in ranked})
         if matches and activity_context:
             track_batch(
                 db,
@@ -492,7 +494,9 @@ def search_brain_scoped(
         return BrainSearchResult(query=query, count=len(items), items=items)
 
 
-def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
+def _hits(
+    db, scope: ReadScope, matches: list[Knowledge], scores: dict[str, float | None] | None = None
+) -> list[BrainHit]:
     if not matches:
         return []
     ids = [match.id for match in matches]
@@ -532,6 +536,7 @@ def _hits(db, scope: ReadScope, matches: list[Knowledge]) -> list[BrainHit]:
                 as_of=match.as_of.date().isoformat() if match.as_of else None,
                 due_for_review=is_due_for_review(match),
                 expired=is_expired(match),
+                relevance_score=scores.get(match.id) if scores else None,
             ).model_copy(update=evidence.get(match.id, {}))
         )
     return items

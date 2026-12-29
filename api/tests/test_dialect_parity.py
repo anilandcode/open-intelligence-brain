@@ -28,9 +28,10 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from brain import mcp_server
+from brain import mcp_server, migrate
 from brain.access import ReadScope, WorkspaceAccess, ensure_default_workspace, grant_workspace
 from brain.database import Base
+from brain.entities import create_entity, merge_entities, update_entity
 from brain.extraction import EXTRACTED_RATIONALE
 from brain.jobs import (
     ArtifactCreate,
@@ -41,16 +42,26 @@ from brain.jobs import (
     create_job,
     resume_job,
 )
-from brain.models import EpisodicEvent, Knowledge, Proposal, Source, SourceVersion, new_id
+from brain.models import (
+    EpisodicEvent,
+    Knowledge,
+    Proposal,
+    Source,
+    SourceVersion,
+    Workspace,
+    new_id,
+)
 from brain.retrieval import (
     INDEX_STATE_TABLE,
     PG_TSV_INDEX,
+    SEARCH_INDEX_VERSION,
     _build_or_tsquery,
     dialect_name,
     ensure_fts,
     is_postgres,
     rebuild_fts,
     search_fts,
+    search_fts_scored,
     sync_fts_insert,
     vector_search,
 )
@@ -399,7 +410,7 @@ def test_legacy_extraction_rationale_is_excluded_from_retrieval(request, db_fixt
         ddl = db.scalar(
             text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": PG_TSV_INDEX}
         )
-        assert "NULLIF" in ddl.upper()
+        assert "search_text" in ddl
     else:
         assert search_fts(db, "immutable") == [custom_id]
         db.execute(text("DELETE FROM knowledge_fts WHERE knowledge_id = :id"), {"id": legacy_id})
@@ -424,6 +435,116 @@ def test_legacy_extraction_rationale_is_excluded_from_retrieval(request, db_fixt
     assert legacy_id in vector_search(db, TestEmbedder().embed(statement), scope)
 
 
+@pytest.mark.parametrize("db_fixture", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_metadata_index_upgrade_and_scope(request, db_fixture, monkeypatch):
+    db = request.getfixturevalue(db_fixture)
+    scope = ReadScope(db._ws_id, "owner", max_sensitivity="public")
+    db.add(Workspace(id="ws_elsewhere", slug="elsewhere", name="Elsewhere"))
+    db.flush()
+    [kid] = _seed_canonical(db, db._ws_id, [("The queue drains in batches.", "", "fact")])
+    [private_id] = _seed_canonical(db, db._ws_id, [("The rule is unchanged.", "", "fact")])
+    [foreign_id] = _seed_canonical(db, "ws_elsewhere", [("The rule is unchanged.", "", "fact")])
+    for item_id, title, sensitivity in [
+        (kid, "Borealis handbook", "public"),
+        (private_id, "Private Quasar", "private"),
+        (foreign_id, "Private Quasar Borealis", "public"),
+    ]:
+        item = db.get(Knowledge, item_id)
+        item.tags = '["observability"]' if item_id == kid else '["Quasar"]'
+        source = db.get(Source, item.source_id)
+        source.title = title
+        source.sensitivity = sensitivity
+    db.commit()
+
+    assert ensure_fts(db)
+    if is_postgres(db):
+        db.execute(text(f"DROP INDEX {PG_TSV_INDEX}"))
+        db.execute(
+            text(
+                f"CREATE INDEX {PG_TSV_INDEX} ON knowledge USING gin (to_tsvector('english', statement))"
+            )
+        )
+    else:
+        db.execute(text("DROP TABLE knowledge_fts"))
+        db.execute(
+            text("CREATE VIRTUAL TABLE knowledge_fts USING fts5(knowledge_id UNINDEXED, statement)")
+        )
+    db.execute(text("ALTER TABLE knowledge DROP COLUMN search_text"))
+    db.execute(text(f"INSERT INTO {INDEX_STATE_TABLE} (version) VALUES (3)"))
+    db.commit()
+    monkeypatch.setattr(migrate, "engine", db.get_bind())
+    assert migrate.add_knowledge_search_text() == ["knowledge.search_text"]
+    assert migrate.add_knowledge_search_text() == []
+    assert ensure_fts(db)
+    assert rebuild_fts(db) == 3
+    assert db.scalar(text(f"SELECT version FROM {INDEX_STATE_TABLE}")) == SEARCH_INDEX_VERSION
+    assert "Borealis handbook" in db.get(Knowledge, kid).search_text
+    if not is_postgres(db):
+        assert (
+            db.scalar(
+                text("SELECT source_title FROM knowledge_fts WHERE knowledge_id = :kid"),
+                {"kid": kid},
+            )
+            == "Borealis handbook"
+        )
+
+    entity, linked = create_entity(
+        db,
+        db._ws_id,
+        "Pulsar",
+        "project",
+        ["Borealis", "Northstar"],
+        link_existing=True,
+        actor=None,
+    )
+    assert linked == 1
+    for term in ("Borealis", "observability", "Pulsar", "Northstar"):
+        hits = search_fts_scored(db, term, limit=1, scope=scope)
+        assert [hit_id for hit_id, _ in hits] == [kid]
+        assert 0 < hits[0][1] <= 1
+        fallback = search_knowledge(db, scope, term, include_superseded=True)
+        assert [item.id for item in fallback] == [kid]
+    assert search_fts_scored(db, "Quasar", scope=scope) == []
+    assert search_knowledge(db, scope, "Quasar", include_superseded=True) == []
+
+    entity = update_entity(db, entity, name="Aurora", kind=None, aliases=[], actor=None)
+    assert search_fts(db, "Northstar", scope=scope) == []
+    assert search_fts(db, "Aurora", scope=scope) == [kid]
+    keep, _ = create_entity(db, db._ws_id, "Zenith", "project", [], link_existing=False, actor=None)
+    merge_entities(db, entity, keep, actor=None)
+    assert search_fts(db, "Zenith", scope=scope) == [kid]
+    assert search_fts(db, "Aurora", scope=scope) == [kid]
+
+
+@pytest.mark.parametrize("db_fixture", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_mcp_search_scores_and_rejects_weak_matches(request, db_fixture, monkeypatch):
+    db = request.getfixturevalue(db_fixture)
+    scope = ReadScope(db._ws_id, "owner")
+    [kid] = _seed_canonical(db, db._ws_id, [("The queue drains in batches.", "", "fact")])
+    assert ensure_fts(db)
+    assert rebuild_fts(db) == 1
+    if is_postgres(db):
+        assert ensure_pgvector(db)
+    db.get(Knowledge, kid).embedding = "[0.1, 0.9949874371]"
+    db.commit()
+
+    class TestEmbedder:
+        def embed(self, query):
+            return [1.0, 0.0]
+
+    monkeypatch.setattr("brain.embeddings.get_embedder", TestEmbedder)
+
+    def search(query):
+        return mcp_server.search_brain_scoped(query, 10, scope, db=db, activity_context=None)
+
+    [hit] = search("queue").items
+    assert hit.knowledge_id == kid
+    assert 0 < hit.relevance_score <= 1
+    assert search("What is a xylophone?").items == []
+    assert search("What is the?").items == []
+    assert search("").items[0].relevance_score is None
+
+
 class TestPostgresFtsPath:
     """The whole point of v1.1's retrieval work: ranked search on Postgres."""
 
@@ -443,11 +564,13 @@ class TestPostgresFtsPath:
         )
         assert "gin" in ddl.lower()
         assert "to_tsvector" in ddl.lower()
+        assert "search_text" in ddl.lower()
 
     @needs_postgres
     def test_ranked_search_finds_needle(self, pg_db):
         ids = _seed_canonical(pg_db, pg_db._ws_id, ROWS)
         assert ensure_fts(pg_db)
+        rebuild_fts(pg_db)
         hits = search_fts(pg_db, "annual fee churn")
         assert hits, "Postgres ranked search returned nothing for a matching query"
         assert hits[0] == ids[0]
@@ -462,6 +585,7 @@ class TestPostgresFtsPath:
         """
         _seed_canonical(pg_db, pg_db._ws_id, ROWS)
         ensure_fts(pg_db)
+        rebuild_fts(pg_db)
         _seed_canonical(sqlite_db, sqlite_db._ws_id, ROWS)
         ensure_fts(sqlite_db)
         rebuild_fts(sqlite_db)
@@ -478,17 +602,20 @@ class TestPostgresFtsPath:
     def test_service_layer_returns_ranked_items(self, pg_db):
         ids = _seed_canonical(pg_db, pg_db._ws_id, ROWS)
         ensure_fts(pg_db)
+        rebuild_fts(pg_db)
         scope = ReadScope(pg_db._ws_id, "owner")
         items = search_knowledge(pg_db, scope, "annual fee churn")
         assert items and items[0].id == ids[0]
 
     @needs_postgres
-    def test_sync_functions_are_noops_not_errors(self, pg_db):
-        """The GIN index is engine-maintained; sync must not raise or write."""
+    def test_sync_insert_updates_the_gin_index(self, pg_db):
+        """The engine maintains GIN when sync writes the derived search text."""
         ids = _seed_canonical(pg_db, pg_db._ws_id, ROWS[:1])
         assert ensure_fts(pg_db)
         item = pg_db.get(Knowledge, ids[0])
         sync_fts_insert(pg_db, item)  # must not raise
+        assert "annual fee" in item.search_text
+        assert search_fts(pg_db, "annual fee")
         rebuild_fts(pg_db)  # must not raise
         assert search_fts(pg_db, "annual fee")
 
@@ -522,6 +649,7 @@ class TestTransactionNotPoisoned:
     def test_search_after_a_failing_probe_still_works(self, pg_db):
         ids = _seed_canonical(pg_db, pg_db._ws_id, ROWS)
         ensure_fts(pg_db)
+        rebuild_fts(pg_db)
         # Poison attempt: a statement that will fail, exercised through the same
         # session that then has to answer a search.
         with pytest.raises(SQLAlchemyError):
@@ -643,6 +771,7 @@ class TestGinIndexIsActuallyUsed:
                 {"ws": ws_id, "src": src_id, "n": n},
             )
         pg_db.commit()
+        assert rebuild_fts(pg_db) == n
         pg_db.execute(text("ANALYZE knowledge"))
 
         from brain.retrieval import PG_TSV_EXPR

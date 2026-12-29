@@ -24,7 +24,8 @@ from sqlalchemy import delete, exists, func, select
 from sqlalchemy.orm import Session
 
 from .access import SENSITIVITY_RANK, ReadScope, WorkspaceAccess
-from .models import Entity, Knowledge, KnowledgeEntity, new_id
+from .models import Entity, Knowledge, KnowledgeEntity, Source, new_id
+from .retrieval import sync_search_index
 
 ENTITY_KINDS = ("person", "company", "project", "topic")
 MAX_ENTITIES_PER_ITEM = 12
@@ -219,6 +220,7 @@ def link_entities(
             existing.add(entity.id)
         linked.append(entity)
     db.flush()
+    sync_search_index(db, [item])
     return linked
 
 
@@ -257,17 +259,39 @@ def _link_mentions(db: Session, entity: Entity) -> int:
             select(KnowledgeEntity.knowledge_id).where(KnowledgeEntity.entity_id == entity.id)
         )
     )
-    count = 0
-    for item in db.scalars(
-        select(Knowledge).where(
-            Knowledge.workspace_id == entity.workspace_id, Knowledge.status == "canonical"
+    linked = []
+    for item, title in db.execute(
+        select(Knowledge, Source.title)
+        .join(Source, Source.id == Knowledge.source_id)
+        .where(
+            Knowledge.workspace_id == entity.workspace_id,
+            Source.workspace_id == entity.workspace_id,
+            Source.redacted_at.is_(None),
+            Knowledge.status == "canonical",
         )
     ):
-        if item.id not in already and index.pattern.search(item.statement):
+        if item.id not in already and any(
+            index.pattern.search(value) for value in (item.statement, title)
+        ):
             db.add(KnowledgeEntity(knowledge_id=item.id, entity_id=entity.id))
-            count += 1
+            linked.append(item)
     db.flush()
-    return count
+    sync_search_index(db, linked)
+    return len(linked)
+
+
+def _refresh_linked_search(db: Session, entity: Entity) -> None:
+    linked = select(KnowledgeEntity.knowledge_id).where(KnowledgeEntity.entity_id == entity.id)
+    sync_search_index(
+        db,
+        list(
+            db.scalars(
+                select(Knowledge).where(
+                    Knowledge.workspace_id == entity.workspace_id, Knowledge.id.in_(linked)
+                )
+            )
+        ),
+    )
 
 
 def update_entity(
@@ -313,6 +337,8 @@ def update_entity(
         changes.append("aliases updated")
     if changes:
         _audit(db, entity.workspace_id, "entity.updated", entity.id, "; ".join(changes), actor)
+        if name is not None or aliases is not None:
+            _refresh_linked_search(db, entity)
     db.commit()
     db.refresh(entity)
     return entity
@@ -351,6 +377,7 @@ def merge_entities(
         actor,
     )
     db.delete(duplicate)
+    _refresh_linked_search(db, keep)
     db.commit()
     db.refresh(keep)
     return keep

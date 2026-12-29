@@ -274,6 +274,7 @@ export interface JobCanonicalKnowledge {
   as_of: string | null;
   due_for_review: boolean;
   expired: boolean;
+  relevance_score?: number | null;
 }
 
 export interface JobOwnerProfileEntry {

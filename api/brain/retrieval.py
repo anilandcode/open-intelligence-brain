@@ -6,8 +6,8 @@ Two backends behind one interface:
   is a separate structure from `knowledge`, so it must be synced manually after
   every approval, supersession and deletion.
 - **PostgreSQL** uses `to_tsvector` / `plainto_tsquery` over an expression GIN
-  index, ranked by `ts_rank_cd`. The engine maintains that index itself, so the
-  sync functions are no-ops and there is no second copy of the text to drift.
+  index, ranked by `ts_rank_cd`. The engine maintains the index on the search
+  text assembled by the sync functions.
 
 ILIKE remains the last-resort fallback so a read never hard-fails when neither
 backend is available.
@@ -27,13 +27,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import defaultdict
 from datetime import UTC, datetime
+from itertools import batched
 
 from sqlalchemy import bindparam, or_, select, text
 from sqlalchemy.orm import Session
 
-from .extraction import EXTRACTED_RATIONALE
-from .models import Knowledge
+from .extraction import EXTRACTED_RATIONALE, parse_tags
+from .models import Entity, Knowledge, KnowledgeEntity, Source
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +51,8 @@ FTS_TABLE = "knowledge_fts"
 #   1 = original FTS5 table, declared contentless (broken: ids read back NULL)
 #   2 = content-storing FTS5 on SQLite; tsvector GIN index on PostgreSQL
 #   3 = omit the default extraction rationale from searchable text
-SEARCH_INDEX_VERSION = 3
+#   4 = index source titles, tags, and linked entity names and aliases
+SEARCH_INDEX_VERSION = 4
 
 # Single-row bookkeeping table. Created by ensure_fts rather than as a
 # SQLAlchemy model on purpose: it is part of the index lifecycle, so it must not
@@ -60,12 +63,7 @@ INDEX_STATE_TABLE = "search_index_state"
 # DDL and in every query, or the planner will not match the query to the index
 # and every search silently degrades to a sequential scan. Build both from this
 # constant — never retype the expression.
-_RATIONALE_SQL = "NULLIF(knowledge.rationale, '" + EXTRACTED_RATIONALE.replace("'", "''") + "')"
-PG_TSV_EXPR = (
-    "to_tsvector('english', "
-    f"coalesce(statement, '') || ' ' || coalesce({_RATIONALE_SQL}, '') || ' ' || "
-    "coalesce(type, '') || ' ' || coalesce(source_excerpt, ''))"
-)
+PG_TSV_EXPR = "to_tsvector('english', coalesce(search_text, ''))"
 PG_TSV_INDEX = "knowledge_tsv_idx"
 
 
@@ -262,6 +260,9 @@ def _ensure_sqlite_fts5(db: Session) -> bool:
                 rationale,
                 type,
                 source_excerpt,
+                source_title,
+                tags,
+                entities,
                 tokenize='porter unicode61'
             )
         """)
@@ -274,68 +275,107 @@ def _ensure_sqlite_fts5(db: Session) -> bool:
         return False
 
 
-def rebuild_fts(db: Session) -> int:
+def rebuild_fts(db: Session, *, ranked: bool = True) -> int:
     """Full rebuild from the knowledge table. Returns rows indexed.
 
     Called at startup and after a schema migration. Records
     `SEARCH_INDEX_VERSION` on success so the next boot knows the installed index
     matches the code and does not rebuild again.
 
-    On PostgreSQL the GIN index is maintained by the engine, so this only
-    reports how many canonical rows the index covers.
+    Populate search_text even when ranked retrieval is unavailable, since
+    historical search and the fallback use it too.
     """
-    if is_postgres(db):
-        try:
-            count = db.scalar(text("SELECT count(*) FROM knowledge WHERE status = 'canonical'"))
-            db.commit()
-        except Exception as exc:
-            db.rollback()
-            log.warning("PostgreSQL index rowcount unavailable: %s", exc)
-            return 0
-        _write_index_version(db, SEARCH_INDEX_VERSION)
-        return int(count or 0)
-
-    db.execute(text(f"DELETE FROM {FTS_TABLE}"))
-    rows = db.execute(
-        text(f"""
-            INSERT INTO {FTS_TABLE}(knowledge_id, statement, rationale, type, source_excerpt)
-            SELECT knowledge.id, statement, coalesce({_RATIONALE_SQL}, ''), type, source_excerpt
-            FROM knowledge
-            JOIN sources ON sources.id = knowledge.source_id
-            WHERE knowledge.status = 'canonical' AND sources.redacted_at IS NULL
-              AND (sources.expires_at IS NULL OR sources.expires_at > :now)
-        """),
-        {"now": datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ")},
-    )
+    sqlite_fts = ranked and _has_sqlite_index(db)
+    if sqlite_fts:
+        db.execute(text(f"DELETE FROM {FTS_TABLE}"))
+    count = 0
+    last_id = ""
+    while items := list(
+        db.scalars(
+            select(Knowledge).where(Knowledge.id > last_id).order_by(Knowledge.id).limit(500)
+        )
+    ):
+        count += _sync_index_batch(db, items, sqlite_fts=sqlite_fts)
+        db.flush()
+        last_id = items[-1].id
     db.commit()
-    _write_index_version(db, SEARCH_INDEX_VERSION)
-    return rows.rowcount
+    if ranked and (sqlite_fts or is_postgres(db)):
+        _write_index_version(db, SEARCH_INDEX_VERSION)
+    return count
 
 
-# --- sync (SQLite only) ---------------------------------------------------
-#
-# PostgreSQL maintains its expression index automatically, so these are no-ops
-# there. Keeping the signatures stable means services.py calls the same three
-# functions on both dialects and cannot forget one.
+# --- sync -----------------------------------------------------------------
+
+
+def _has_sqlite_index(db: Session) -> bool:
+    # Unlike a failed SELECT on the virtual table, this does not roll back a write
+    # transaction when FTS5 is unavailable.
+    return dialect_name(db) == "sqlite" and bool(
+        db.scalar(
+            text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name"),
+            {"name": FTS_TABLE},
+        )
+    )
+
+
+def _sync_index_batch(db: Session, items: list[Knowledge], *, sqlite_fts: bool) -> int:
+    from .entities import parse_aliases
+
+    sources = {
+        (source.workspace_id, source.id): source
+        for source in db.scalars(
+            select(Source).where(Source.id.in_({item.source_id for item in items}))
+        )
+    }
+    names: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for kid, workspace_id, name, aliases in db.execute(
+        select(KnowledgeEntity.knowledge_id, Entity.workspace_id, Entity.name, Entity.aliases)
+        .join(Entity, Entity.id == KnowledgeEntity.entity_id)
+        .where(KnowledgeEntity.knowledge_id.in_([item.id for item in items]))
+        .order_by(Entity.id)
+    ):
+        names[kid, workspace_id].extend([name, *parse_aliases(aliases)])
+
+    now = datetime.now(UTC)
+    count = 0
+    rows = []
+    for item in items:
+        source = sources.get((item.workspace_id, item.source_id))
+        if source is None or source.redacted_at is not None:
+            item.search_text = ""
+            continue
+        columns = {
+            "statement": item.statement,
+            "rationale": searchable_rationale(item.rationale),
+            "type": item.type,
+            "source_excerpt": item.source_excerpt,
+            "source_title": source.title,
+            "tags": " ".join(parse_tags(item.tags)),
+            "entities": " ".join(dict.fromkeys(names[item.id, item.workspace_id])),
+        }
+        item.search_text = " ".join(filter(None, columns.values()))
+        if item.status == "canonical" and (
+            source.expires_at is None or source.expires_at.replace(tzinfo=UTC) > now
+        ):
+            count += 1
+            if sqlite_fts:
+                rows.append({"kid": item.id, **columns})
+    if rows:
+        db.execute(
+            text(f"""
+                INSERT INTO {FTS_TABLE}
+                    (knowledge_id, statement, rationale, type, source_excerpt, source_title, tags, entities)
+                VALUES (:kid, :statement, :rationale, :type, :source_excerpt, :source_title, :tags, :entities)
+            """),
+            rows,
+        )
+    return count
 
 
 def sync_fts_insert(db: Session, item: Knowledge) -> None:
     """Add one knowledge item to the index after approval."""
-    if is_postgres(db) or not _fts_available(db):
-        return
-    db.execute(
-        text(f"""
-            INSERT INTO {FTS_TABLE}(knowledge_id, statement, rationale, type, source_excerpt)
-            VALUES (:kid, :statement, :rationale, :type, :excerpt)
-        """),
-        {
-            "kid": item.id,
-            "statement": item.statement,
-            "rationale": searchable_rationale(item.rationale),
-            "type": item.type,
-            "excerpt": item.source_excerpt,
-        },
-    )
+    _sync_index_batch(db, [item], sqlite_fts=_has_sqlite_index(db))
+    db.flush()
 
 
 def searchable_rationale(rationale: str) -> str:
@@ -344,18 +384,29 @@ def searchable_rationale(rationale: str) -> str:
 
 def sync_fts_update(db: Session, item: Knowledge) -> None:
     """Update one knowledge item in the index after supersession."""
-    if is_postgres(db) or not _fts_available(db):
+    sync_search_index(db, [item])
+
+
+def sync_search_index(db: Session, items: list[Knowledge]) -> None:
+    """Refresh derived text and replace the SQLite rows for changed knowledge."""
+    if not items:
         return
-    db.execute(
-        text(f"DELETE FROM {FTS_TABLE} WHERE knowledge_id = :kid"),
-        {"kid": item.id},
-    )
-    sync_fts_insert(db, item)
+    sqlite_fts = _has_sqlite_index(db)
+    for batch in batched(items, 500):
+        if sqlite_fts:
+            db.execute(
+                text(f"DELETE FROM {FTS_TABLE} WHERE knowledge_id IN :ids").bindparams(
+                    bindparam("ids", expanding=True)
+                ),
+                {"ids": [item.id for item in batch]},
+            )
+        _sync_index_batch(db, list(batch), sqlite_fts=sqlite_fts)
+        db.flush()
 
 
 def sync_fts_delete(db: Session, knowledge_id: str) -> None:
     """Remove one knowledge item from the index."""
-    if is_postgres(db) or not _fts_available(db):
+    if not _has_sqlite_index(db):
         return
     db.execute(
         text(f"DELETE FROM {FTS_TABLE} WHERE knowledge_id = :kid"),
@@ -365,9 +416,31 @@ def sync_fts_delete(db: Session, knowledge_id: str) -> None:
 
 # --- search ---------------------------------------------------------------
 
+_QUERY_STOP_WORDS = frozenset(
+    "a an and are as at be by can could did do does for from had has have how i in into "
+    "is it me of on or our please should tell that the their this to was we were what when "
+    "where which who why will with would you your about".split()
+)
+MIN_VECTOR_SIMILARITY = 0.25
+
+
+def search_terms(query: str) -> list[str]:
+    """Require some evidence beyond common words in the query's framing."""
+    return list(
+        dict.fromkeys(
+            term for term in re.findall(r"[^\W_]+", query.lower()) if term not in _QUERY_STOP_WORDS
+        )
+    )
+
 
 def search_fts(db: Session, query: str, limit: int = 20, scope=None) -> list[str]:
-    """Ranked knowledge ids for a query, best match first.
+    return [kid for kid, _ in search_fts_scored(db, query, limit, scope)]
+
+
+def search_fts_scored(
+    db: Session, query: str, limit: int = 20, scope=None
+) -> list[tuple[str, float]]:
+    """Ranked knowledge ids and relative lexical scores, best match first.
 
     Pass the caller's `ReadScope`. The scope is applied inside the ranked
     query, before LIMIT: ranking every workspace and filtering afterwards let a
@@ -380,11 +453,20 @@ def search_fts(db: Session, query: str, limit: int = 20, scope=None) -> list[str
     terms, which tells the caller to use the ILIKE fallback. Never raises: a
     search backend problem must not turn a read into a 500.
     """
-    if not query or not query.strip():
+    terms = search_terms(query)
+    if not terms or limit <= 0:
         return []
-    if is_postgres(db):
-        return _search_postgres(db, query, limit, scope)
-    return _search_sqlite_fts5(db, query, limit, scope)
+    postgres = is_postgres(db)
+    backend = _search_postgres if postgres else _search_sqlite_fts5
+    ranked = backend(db, " ".join(terms), limit, scope)
+    if not ranked or ranked[0][1] <= 0:
+        return []
+    if scope is not None and not postgres:
+        # BM25 uses statistics for the entire SQLite index, including unreadable
+        # rows. Expose the scoped ordering rather than the corpus-wide magnitudes.
+        return [(kid, 1.0 / rank) for rank, (kid, _) in enumerate(ranked, start=1)]
+    best = ranked[0][1]
+    return [(kid, score / best) for kid, score in ranked if score > 0]
 
 
 def _scope_clause(scope, knowledge_alias: str) -> tuple[str, dict]:
@@ -410,7 +492,7 @@ def _scope_clause(scope, knowledge_alias: str) -> tuple[str, dict]:
     }
 
 
-def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[str]:
+def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[tuple[str, float]]:
     """ts_rank_cd over the expression GIN index.
 
     Terms are OR'd, matching the SQLite FTS5 path and the ILIKE fallback. This
@@ -430,13 +512,13 @@ def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[st
         return []
     scope_sql, scope_params = _scope_clause(scope, "knowledge")
     statement = text(f"""
-        SELECT id
+        SELECT id, ts_rank_cd({PG_TSV_EXPR}, to_tsquery('english', :tsq)) AS rank
         FROM knowledge
         WHERE status = 'canonical'
           AND (expires_at IS NULL OR expires_at > :now)
           AND {PG_TSV_EXPR} @@ to_tsquery('english', :tsq)
           {scope_sql}
-        ORDER BY ts_rank_cd({PG_TSV_EXPR}, to_tsquery('english', :tsq)) DESC
+        ORDER BY rank DESC, id
         LIMIT :limit
     """)
     if scope_params:
@@ -446,7 +528,7 @@ def _search_postgres(db: Session, query: str, limit: int, scope=None) -> list[st
             statement,
             {"tsq": tsquery, "limit": limit, "now": datetime.now(UTC), **scope_params},
         ).fetchall()
-        return [row[0] for row in rows]
+        return [(kid, float(rank)) for kid, rank in rows]
     except Exception as exc:
         db.rollback()
         log.warning("PostgreSQL tsvector search failed, falling back to ILIKE: %s", exc)
@@ -471,7 +553,7 @@ def _build_or_tsquery(query: str) -> str:
     return " | ".join(f"'{term}'" for term in terms)
 
 
-def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list[str]:
+def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list[tuple[str, float]]:
     """BM25 over the FTS5 virtual table."""
     if not _fts_available(db):
         return []
@@ -525,14 +607,16 @@ def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list
         # ranked path had answered, so the ILIKE fallback — which would have
         # found the row — never ran. Filtering here means no future index
         # misconfiguration can silence search again.
-        ids = [row[0] for row in rows if row[0] is not None]
-        if len(ids) != len(rows):
+        matches = [
+            (kid, -float(rank)) for kid, rank in rows if kid is not None and rank is not None
+        ]
+        if any(kid is None for kid, _ in rows):
             log.warning(
                 "FTS5 returned %d NULL knowledge_id(s); index shape is wrong — "
                 "recreate it with content stored",
-                len(rows) - len(ids),
+                sum(kid is None for kid, _ in rows),
             )
-        return ids
+        return matches
     except Exception as exc:
         db.rollback()
         log.warning("FTS query failed, falling back to ILIKE: %s", exc)
@@ -546,7 +630,13 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 
 def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -> list[str]:
-    """Rank knowledge ids by cosine similarity to query_vec, best first.
+    return [kid for kid, _ in _vector_search_scored(db, query_vec, scope, limit)]
+
+
+def _vector_search_scored(
+    db: Session, query_vec: list[float], scope, limit: int
+) -> list[tuple[str, float]]:
+    """Rank knowledge by cosine similarity to query_vec, best first.
 
     Only rows that carry an embedding, narrowed by the caller's ReadScope. Empty
     when nothing is embedded yet, so the caller keeps the keyword path. Never
@@ -558,9 +648,11 @@ def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -
 
     if pgvector_ready(db):
         scope_sql, scope_params = _scope_clause(scope, "knowledge")
-        ids = pgvector_search(db, query_vec, scope_sql, scope_params, limit)
-        if ids is not None:
-            return ids
+        matches = pgvector_search(
+            db, query_vec, scope_sql, scope_params, limit, MIN_VECTOR_SIMILARITY
+        )
+        if matches is not None:
+            return matches
     try:
         rows = list(
             db.scalars(
@@ -590,13 +682,17 @@ def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -
         except Exception:
             continue
         sim = _cosine(query_vec, vec)
-        if sim > 0:
-            scored.append((sim, item.id))
+        if sim > MIN_VECTOR_SIMILARITY:
+            scored.append((min(1.0, sim), item.id))
     scored.sort(key=lambda row: row[0], reverse=True)
-    return [kid for _, kid in scored[:limit]]
+    return [(kid, score) for score, kid in scored[:limit]]
 
 
 def _rrf(rankings: list[list[str]], limit: int, k: int = 60) -> list[str]:
+    return [kid for kid, _ in _rrf_scored(rankings, limit, k)]
+
+
+def _rrf_scored(rankings: list[list[str]], limit: int, k: int = 60) -> list[tuple[str, float]]:
     """Reciprocal Rank Fusion across result lists.
 
     score(id) = sum(1 / (k + rank)) over every list it appears in. Rank-based, so
@@ -608,10 +704,17 @@ def _rrf(rankings: list[list[str]], limit: int, k: int = 60) -> list[str]:
         for rank, kid in enumerate(ranking, start=1):
             scores[kid] = scores.get(kid, 0.0) + 1.0 / (k + rank)
     ordered = sorted(scores, key=lambda kid: scores[kid], reverse=True)
-    return ordered[:limit]
+    maximum = len(rankings) / (k + 1)
+    return [(kid, scores[kid] / maximum) for kid in ordered[:limit]]
 
 
 def hybrid_search(db: Session, scope, query: str, limit: int = 20) -> list[str]:
+    return [kid for kid, _ in hybrid_search_scored(db, scope, query, limit)]
+
+
+def hybrid_search_scored(
+    db: Session, scope, query: str, limit: int = 20
+) -> list[tuple[str, float]]:
     """Fuse keyword (FTS) and vector rankings with reciprocal-rank fusion.
 
     Falls back to whichever single source answers, and to an empty list when
@@ -619,13 +722,15 @@ def hybrid_search(db: Session, scope, query: str, limit: int = 20) -> list[str]:
     """
     from .embeddings import get_embedder  # local import avoids a settings cycle
 
-    fts_ids = search_fts(db, query, limit=limit, scope=scope)
-    vec_ids: list[str] = []
+    if limit <= 0 or not search_terms(query):
+        return []
+    fts = search_fts_scored(db, query, limit=limit, scope=scope)
+    vectors: list[tuple[str, float]] = []
     embedder = get_embedder()
     if embedder is not None:
         qv = embedder.embed(query)
         if qv:
-            vec_ids = vector_search(db, qv, scope, limit=limit)
-    if fts_ids and vec_ids:
-        return _rrf([fts_ids, vec_ids], limit)
-    return fts_ids or vec_ids
+            vectors = _vector_search_scored(db, qv, scope, limit)
+    if fts and vectors:
+        return _rrf_scored([[kid for kid, _ in fts], [kid for kid, _ in vectors]], limit)
+    return fts or vectors
