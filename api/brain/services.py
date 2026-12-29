@@ -47,6 +47,9 @@ from .entities import (
     visible_entity_ids,
 )
 from .extraction import (
+    EXTRACTED_RATIONALE as _EXTRACTED_RATIONALE,
+)
+from .extraction import (
     candidate_score,
     extract_tags,
     is_low_value_fragment,
@@ -85,6 +88,7 @@ from .redaction import scrub_redacted_source
 from .retrieval import (
     hybrid_search,
     search_fts,
+    searchable_rationale,
     sync_fts_delete,
     sync_fts_insert,
     sync_fts_update,
@@ -100,12 +104,6 @@ from .transcripts import normalize_transcript, transcript_spans
 
 log = logging.getLogger(__name__)
 
-# The rationale every locally extracted proposal starts with, and the prefix of
-# an engine-derived one. Templates, not reasoning: answers ignore them.
-_EXTRACTED_RATIONALE = (
-    "Candidate extracted from an immutable source span. "
-    "Review wording and evidence before approval."
-)
 _MODEL_RATIONALE_PREFIX = "Claim extracted by "
 _TEMPLATED_RATIONALES = (_EXTRACTED_RATIONALE, "Derived by the ", _MODEL_RATIONALE_PREFIX)
 _AUTO_APPROVAL_READ_SENSITIVITIES = frozenset(SENSITIVITY_RANK)
@@ -498,10 +496,7 @@ def add_source_version(
                     statement=statement,
                     kind=kind,
                     confidence=None,
-                    rationale=(
-                        "Candidate extracted from an immutable source span. "
-                        f"Review wording and evidence before approval.{said_suffix}"
-                    ),
+                    rationale=f"{_EXTRACTED_RATIONALE}{said_suffix}",
                     time_sensitive=looks_time_sensitive(statement),
                 )
             )
@@ -1065,10 +1060,14 @@ def record_review_with_engine(proposal: Proposal, action: str, memory_id: str | 
     return engine.review(container_tag_for(proposal.workspace_id), memory_id, action)
 
 
+def _searchable_text(item: Knowledge) -> str:
+    return f"{item.statement} {searchable_rationale(item.rationale)}".rstrip()
+
+
 def _refresh_embedding(item: Knowledge) -> None:
     """A revision without a new vector must fall back to keyword retrieval."""
     embedder = get_embedder()
-    vector = embedder.embed(f"{item.statement} {item.rationale}") if embedder else None
+    vector = embedder.embed(_searchable_text(item)) if embedder else None
     item.embedding = json.dumps(vector) if vector else None
     item.embedding_model = embedder.model if embedder and vector else None
     item.embedding_version = item.version if vector else None
@@ -1141,6 +1140,7 @@ def approve_proposal(
         span = db.get(SourceSpan, evidence.source_span_id)
         if span is None or span.source_version_id != version.id:
             raise ValueError("Proposal evidence points at a source span that is gone")
+    reasoning = rationale if rationale is not None else searchable_rationale(proposal.rationale)
     if (
         update_target is not None
         and proposal.relation in ("update", "contradiction")
@@ -1152,7 +1152,7 @@ def approve_proposal(
             update_target,
             evidence,
             statement,
-            rationale,
+            reasoning,
             tags,
             actor,
             entities,
@@ -1182,7 +1182,7 @@ def approve_proposal(
         source_id=proposal.source_id,
         type=proposal.type,
         statement=statement or proposal.statement,
-        rationale=rationale if rationale is not None else proposal.rationale,
+        rationale=reasoning,
         source_excerpt=proposal.source_excerpt or version.content[:600],
         valid_from=v_from,
         approved_at=now,
@@ -1514,7 +1514,7 @@ def _approve_as_update(
     item: Knowledge,
     evidence: ProposalEvidence,
     statement: str | None,
-    rationale: str | None,
+    rationale: str,
     tags: list[str] | None,
     actor: WorkspaceAccess | None,
     entities: list[EntityRef] | None = None,
@@ -1531,7 +1531,6 @@ def _approve_as_update(
         raise ValueError("Knowledge item has no revision provenance")
     revision = current + 1
     wording = statement or proposal.statement
-    reasoning = rationale if rationale is not None else proposal.rationale
     excerpt = proposal.source_excerpt or ""
     db.add(
         KnowledgeRevision(
@@ -1539,7 +1538,7 @@ def _approve_as_update(
             knowledge_id=item.id,
             revision=revision,
             statement=wording,
-            rationale=reasoning,
+            rationale=rationale,
             source_id=proposal.source_id,
             source_version_id=evidence.source_version_id,
             source_span_id=evidence.source_span_id,
@@ -1551,7 +1550,7 @@ def _approve_as_update(
         [*parse_tags(item.tags), *(tags if tags is not None else parse_tags(proposal.tags))]
     )
     item.statement = wording
-    item.rationale = reasoning
+    item.rationale = rationale
     item.source_id = proposal.source_id
     item.source_excerpt = excerpt
     item.summary = proposal.summary or item.summary
@@ -1891,16 +1890,17 @@ def search_knowledge(
     stmt = base
     if terms:
         filters = []
+        rationale = func.nullif(Knowledge.rationale, _EXTRACTED_RATIONALE)
         for term in terms:
             pattern = f"%{term}%"
-            filters.extend([Knowledge.statement.ilike(pattern), Knowledge.rationale.ilike(pattern)])
+            filters.extend([Knowledge.statement.ilike(pattern), rationale.ilike(pattern)])
         stmt = stmt.where(or_(*filters))
     candidates = list(db.scalars(stmt.limit(max(limit * 3, 20))).all())
     if not terms:
         return _stated_first(candidates[:limit])
     scored = []
     for item in candidates:
-        words = Counter(re.findall(r"[a-z0-9]+", f"{item.statement} {item.rationale}".lower()))
+        words = Counter(re.findall(r"[a-z0-9]+", _searchable_text(item).lower()))
         scored.append((sum(words[term] for term in terms), item.approved_at, item))
     return _stated_first(
         [
@@ -1965,17 +1965,18 @@ def _search_known_knowledge(
         stmt = stmt.where(or_(replacement.c.id.is_(None), ~replaced))
     else:
         stmt = stmt.where(
-            Knowledge.valid_from <= as_of,
+            or_(Knowledge.valid_from.is_(None), Knowledge.valid_from <= as_of),
             or_(replacement.c.id.is_(None), ~replaced, Knowledge.valid_to > as_of),
         )
     terms = _query_terms(query)
     if terms:
+        rationale = func.nullif(revision.rationale, _EXTRACTED_RATIONALE)
         stmt = stmt.where(
             or_(
                 *(
                     field.ilike(f"%{term}%")
                     for term in terms
-                    for field in (revision.statement, revision.rationale)
+                    for field in (revision.statement, rationale)
                 )
             )
         )
@@ -2000,9 +2001,7 @@ def _search_known_knowledge(
             summary="",
             tags="[]",
         )
-        words = Counter(
-            re.findall(r"[a-z0-9]+", f"{wording.statement} {wording.rationale}".lower())
-        )
+        words = Counter(re.findall(r"[a-z0-9]+", _searchable_text(snapshot).lower()))
         scored.append(
             (
                 not item.inferred,
@@ -3782,7 +3781,7 @@ def reindex_knowledge_embeddings(
             if not force and item.current_embedding:
                 skipped_count += 1
                 continue
-            pending.append((item.id, item.version, f"{item.statement} {item.rationale}"))
+            pending.append((item.id, item.version, _searchable_text(item)))
         # Provider calls are slow. End the read before making them and write
         # afterwards so SQLite's single writer lock is held only briefly.
         db.commit()

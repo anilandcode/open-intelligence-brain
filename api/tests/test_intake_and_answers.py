@@ -6,17 +6,20 @@ cites approved knowledge that actually addresses the question.
 """
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from brain.access import grant_workspace
 from brain.database import engine
 from brain.extraction import (
+    EXTRACTED_RATIONALE,
     candidate_score,
     is_low_value_fragment,
     is_near_duplicate,
     normalize_tags,
     statement_terms,
 )
+from brain.models import KnowledgeRevision
 
 
 def _capture(client, headers, content, title="Note", sensitivity="internal"):
@@ -53,6 +56,26 @@ def _approve_all(client, headers):
 
 
 # --- intake ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rationale", [None, "The rollout follows the agreed maintenance window."])
+def test_approval_does_not_copy_default_extraction_rationale(client, headers, rationale):
+    _capture(client, headers, "The Quartz rollout uses the amber deployment ring.")
+    [proposal] = _pending(client, headers)
+    assert proposal["rationale"] == EXTRACTED_RATIONALE
+    response = client.post(
+        f"/api/v1/proposals/{proposal['id']}/approve",
+        headers=headers,
+        json={"rationale": rationale} if rationale is not None else {},
+    )
+    assert response.status_code == 200, response.text
+    item = response.json()
+    assert item["rationale"] == (rationale or "")
+    with Session(engine) as db:
+        revision = db.scalars(
+            select(KnowledgeRevision).where(KnowledgeRevision.knowledge_id == item["id"])
+        ).one()
+        assert revision.rationale == (rationale or "")
 
 
 class TestLowValueSpans:

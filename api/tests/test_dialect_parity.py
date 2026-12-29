@@ -31,6 +31,7 @@ from sqlalchemy.orm import sessionmaker
 from brain import mcp_server
 from brain.access import ReadScope, WorkspaceAccess, ensure_default_workspace, grant_workspace
 from brain.database import Base
+from brain.extraction import EXTRACTED_RATIONALE
 from brain.jobs import (
     ArtifactCreate,
     CheckpointCreate,
@@ -42,6 +43,7 @@ from brain.jobs import (
 )
 from brain.models import EpisodicEvent, Knowledge, Proposal, Source, SourceVersion, new_id
 from brain.retrieval import (
+    INDEX_STATE_TABLE,
     PG_TSV_INDEX,
     _build_or_tsquery,
     dialect_name,
@@ -50,10 +52,17 @@ from brain.retrieval import (
     rebuild_fts,
     search_fts,
     sync_fts_insert,
+    vector_search,
 )
 from brain.schemas import SourceCreate
-from brain.services import approve_proposal, create_source_with_proposals, search_knowledge
+from brain.services import (
+    approve_proposal,
+    create_source_with_proposals,
+    reindex_knowledge_embeddings,
+    search_knowledge,
+)
 from brain.usage import UsageEvent
+from brain.vectors import ensure_pgvector
 
 PG_URL = os.environ.get("BRAIN_TEST_POSTGRES_URL", "")
 # CI sets this so a missing/broken Postgres service fails loudly instead of
@@ -350,6 +359,69 @@ class TestSqliteFtsPath:
         ensure_fts(sqlite_db)
         rebuild_fts(sqlite_db)
         assert search_fts(sqlite_db, "zzzznomatchzzz") == []
+
+
+@pytest.mark.parametrize("db_fixture", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_legacy_extraction_rationale_is_excluded_from_retrieval(request, db_fixture, monkeypatch):
+    db = request.getfixturevalue(db_fixture)
+    if is_postgres(db):
+        ensure_pgvector(db)
+    [legacy_id, custom_id] = _seed_canonical(
+        db,
+        db._ws_id,
+        [
+            ("Quartz rollout uses the amber deployment ring", EXTRACTED_RATIONALE, "fact"),
+            ("The vendor will ship by rail", "Immutable packaging is required", "fact"),
+        ],
+    )
+    legacy = db.get(Knowledge, legacy_id)
+    statement = legacy.statement
+    assert ensure_fts(db)
+    assert rebuild_fts(db) == 2
+    legacy.embedding = "[0.0, 1.0]"
+    legacy.embedding_model = "test-legacy"
+    db.execute(text(f"UPDATE {INDEX_STATE_TABLE} SET version = 2"))
+    if is_postgres(db):
+        db.execute(text(f"DROP INDEX {PG_TSV_INDEX}"))
+        db.execute(
+            text(
+                f"CREATE INDEX {PG_TSV_INDEX} ON knowledge "
+                "USING gin (to_tsvector('english', rationale))"
+            )
+        )
+    db.commit()
+
+    scope = ReadScope(db._ws_id, "owner")
+    assert vector_search(db, [0.0, 1.0], scope) == [legacy_id]
+    assert ensure_fts(db)
+    assert rebuild_fts(db) == 2
+    if is_postgres(db):
+        ddl = db.scalar(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname = :n"), {"n": PG_TSV_INDEX}
+        )
+        assert "NULLIF" in ddl.upper()
+    else:
+        assert search_fts(db, "immutable") == [custom_id]
+        db.execute(text("DELETE FROM knowledge_fts WHERE knowledge_id = :id"), {"id": legacy_id})
+        sync_fts_insert(db, legacy)
+
+    assert search_fts(db, "immutable") == [custom_id]
+    assert search_fts(db, "wording") == []
+    assert search_fts(db, "quartz") == [legacy_id]
+    assert search_knowledge(db, scope, "wording", lexical_only=True) == []
+    assert db.get(Knowledge, legacy_id).rationale == EXTRACTED_RATIONALE
+    assert vector_search(db, [0.0, 1.0], scope) == []
+
+    class TestEmbedder:
+        model = "test"
+
+        def embed(self, text):
+            return [0.0, 1.0] if "wording" in text else [1.0, 0.0]
+
+    monkeypatch.setattr("brain.services.get_embedder", TestEmbedder)
+    assert reindex_knowledge_embeddings(db, db._ws_id)["embedded"] == 2
+    assert vector_search(db, [0.0, 1.0], scope) == []
+    assert legacy_id in vector_search(db, TestEmbedder().embed(statement), scope)
 
 
 class TestPostgresFtsPath:

@@ -29,6 +29,10 @@ from datetime import UTC, date, datetime, timedelta
 # code-chunk defaults ~1500 bytes per chunk; prose reads better a little smaller.
 MAX_CHUNK = 600
 OVERLAP = 80
+EXTRACTED_RATIONALE = (
+    "Candidate extracted from an immutable source span. "
+    "Review wording and evidence before approval."
+)
 
 _STOPWORDS = frozenset(
     """

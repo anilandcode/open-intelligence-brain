@@ -8,9 +8,10 @@ silent cross-tenant leak would ship.
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from brain.access import ensure_default_workspace, grant_workspace
+from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.database import engine
-from brain.models import DEFAULT_WORKSPACE_ID, Knowledge, Proposal, Source, Workspace
+from brain.mcp_server import brain_status_scoped
+from brain.models import DEFAULT_WORKSPACE_ID, Knowledge, Proposal, Source, Workspace, new_id
 
 FIRM_A = {"X-Brain-Token": "token-a", "X-Brain-Workspace": "acme"}
 FIRM_B = {"X-Brain-Token": "token-b", "X-Brain-Workspace": "globex"}
@@ -200,6 +201,83 @@ def test_overview_counts_are_per_workspace(client):
     # Each workspace only sees its own audit trail.
     for event in globex["recent_activity"]:
         assert "Acme" not in event["detail"]
+
+
+def test_overview_and_mcp_show_scoped_status_breakdowns(client):
+    _seed_workspaces()
+    with Session(engine) as db:
+        for workspace_id, sensitivity, statuses, knowledge_statuses in (
+            ("ws_acme", "internal", ("proposed", "rejected"), ()),
+            (
+                "ws_acme",
+                "internal",
+                ("approved", "approved", "approved"),
+                ("canonical", "superseded", "retired"),
+            ),
+            ("ws_acme", "private", ("approved", "rejected"), ("canonical",)),
+            ("ws_globex", "internal", ("approved",), ("canonical",)),
+        ):
+            source = Source(
+                id=new_id("src"),
+                title="Scoped counts",
+                content="Synthetic status fixtures.",
+                workspace_id=workspace_id,
+                sensitivity=sensitivity,
+            )
+            db.add(source)
+            db.flush()
+            for index, status in enumerate(statuses):
+                proposal = Proposal(
+                    id=new_id("prop"),
+                    workspace_id=workspace_id,
+                    source_id=source.id,
+                    type="fact",
+                    statement="Synthetic count fixture.",
+                    rationale="",
+                    source_excerpt=source.content,
+                    status=status,
+                )
+                db.add(proposal)
+                db.flush()
+                if index < len(knowledge_statuses):
+                    db.add(
+                        Knowledge(
+                            id=new_id("know"),
+                            workspace_id=workspace_id,
+                            source_id=source.id,
+                            proposal_id=proposal.id,
+                            type=proposal.type,
+                            statement=proposal.statement,
+                            rationale="",
+                            source_excerpt=proposal.source_excerpt,
+                            status=knowledge_statuses[index],
+                        )
+                    )
+        db.commit()
+
+    cases = (
+        (FIRM_A, ReadScope("ws_acme", "owner"), 3, 7, 4, 2, (1, 4, 2)),
+        (FIRM_B, ReadScope("ws_globex", "owner"), 1, 1, 1, 1, (0, 1, 0)),
+        (None, ReadScope("ws_acme", "owner", "internal"), 2, 5, 3, 1, (1, 3, 1)),
+        (None, ReadScope(DEFAULT_WORKSPACE_ID, "owner"), 0, 0, 0, 0, (0, 0, 0)),
+    )
+    for headers, scope, sources, proposals, canonical, active, statuses in cases:
+        expected = {
+            "sources": sources,
+            "proposals": proposals,
+            "canonical": canonical,
+            "pending_reviews": statuses[0],
+            "active_canonical": active,
+            "proposals_by_status": dict(
+                zip(("proposed", "approved", "rejected"), statuses, strict=True)
+            ),
+        }
+        assert brain_status_scoped(scope).model_dump() == expected
+        if headers:
+            response = client.get("/api/v1/overview", headers=headers)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert {key: data[key] for key in expected} == expected
 
 
 def test_integrity_scan_is_scoped_to_one_workspace(client):

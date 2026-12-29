@@ -2097,7 +2097,8 @@ export function AnalyticsPreview({ overview, knowledge, integrity }: { overview:
   const attentionCount = (integrity?.stale_count ?? 0) + (integrity?.conflict_count ?? 0);
   const revisionTotal = knowledge.reduce((total, item) => total + (item.revision_count ?? 0), 0);
   const revisionDepth = knowledge.length ? revisionTotal / knowledge.length : 0;
-  const canon = overview?.canonical ?? 0;
+  const canon = overview?.active_canonical ?? overview?.canonical ?? 0;
+  const proposalStatus = overview?.proposals_by_status;
 
   const byType = Object.entries(
     knowledge.reduce<Record<string, number>>((counts, item) => {
@@ -2109,7 +2110,11 @@ export function AnalyticsPreview({ overview, knowledge, integrity }: { overview:
 
   const stages = [
     { label: "Sources captured", value: overview?.sources ?? 0, tone: "", note: "Immutable originals" },
-    { label: "Waiting for review", value: overview?.pending_reviews ?? 0, tone: "bar--attention", note: "Needs judgement" },
+    { label: "Waiting for review", value: proposalStatus?.proposed ?? overview?.pending_reviews ?? 0, tone: "bar--attention", note: "Needs judgement" },
+    ...(proposalStatus ? [
+      { label: "Approved proposals", value: proposalStatus.approved, tone: "bar--accent", note: "Accepted by review" },
+      { label: "Rejected proposals", value: proposalStatus.rejected, tone: "", note: "Declined by review" },
+    ] : []),
     { label: "Canonical atoms", value: canon, tone: "bar--accent", note: "Approved and reusable" },
     { label: "Integrity signals", value: attentionCount, tone: "bar--attention", note: "Stale or conflicting" },
   ];

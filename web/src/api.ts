@@ -122,6 +122,8 @@ export type Overview = {
   proposals: number;
   canonical: number;
   pending_reviews: number;
+  active_canonical: number;
+  proposals_by_status: Record<"proposed" | "approved" | "rejected", number>;
   legacy_read_access_count?: number | null;
   recent_activity: Array<{ id: string; action: string; detail: string; created_at: string }>;
   engine: Engine;

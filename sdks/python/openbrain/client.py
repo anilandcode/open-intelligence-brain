@@ -13,7 +13,28 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional, Self
+from typing import Any, NotRequired, Optional, Self, TypedDict
+
+
+class ProposalStatusCounts(TypedDict):
+    proposed: int
+    approved: int
+    rejected: int
+
+
+class BrainStatus(TypedDict):
+    sources: int
+    proposals: int
+    canonical: int
+    pending_reviews: int
+    active_canonical: int
+    proposals_by_status: ProposalStatusCounts
+
+
+class Overview(BrainStatus):
+    recent_activity: list[dict[str, Any]]
+    engine: dict[str, Any]
+    legacy_read_access_count: NotRequired[int | None]
 
 
 class BrainError(Exception):
@@ -209,6 +230,10 @@ class Brain:
     def health(self) -> dict[str, Any]:
         """Check Brain service health and status."""
         return self._request("GET", "/health/live")
+
+    def overview(self) -> Overview:
+        """Return workspace counts and activity visible to this client."""
+        return self._request("GET", "/api/v1/overview")
 
     def add(
         self,

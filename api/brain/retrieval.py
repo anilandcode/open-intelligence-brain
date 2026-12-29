@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from sqlalchemy import bindparam, or_, select, text
 from sqlalchemy.orm import Session
 
+from .extraction import EXTRACTED_RATIONALE
 from .models import Knowledge
 
 log = logging.getLogger(__name__)
@@ -47,7 +48,8 @@ FTS_TABLE = "knowledge_fts"
 #
 #   1 = original FTS5 table, declared contentless (broken: ids read back NULL)
 #   2 = content-storing FTS5 on SQLite; tsvector GIN index on PostgreSQL
-SEARCH_INDEX_VERSION = 2
+#   3 = omit the default extraction rationale from searchable text
+SEARCH_INDEX_VERSION = 3
 
 # Single-row bookkeeping table. Created by ensure_fts rather than as a
 # SQLAlchemy model on purpose: it is part of the index lifecycle, so it must not
@@ -58,9 +60,10 @@ INDEX_STATE_TABLE = "search_index_state"
 # DDL and in every query, or the planner will not match the query to the index
 # and every search silently degrades to a sequential scan. Build both from this
 # constant — never retype the expression.
+_RATIONALE_SQL = "NULLIF(knowledge.rationale, '" + EXTRACTED_RATIONALE.replace("'", "''") + "')"
 PG_TSV_EXPR = (
     "to_tsvector('english', "
-    "coalesce(statement, '') || ' ' || coalesce(rationale, '') || ' ' || "
+    f"coalesce(statement, '') || ' ' || coalesce({_RATIONALE_SQL}, '') || ' ' || "
     "coalesce(type, '') || ' ' || coalesce(source_excerpt, ''))"
 )
 PG_TSV_INDEX = "knowledge_tsv_idx"
@@ -114,15 +117,15 @@ def ensure_fts(db: Session) -> bool:
     once the index actually holds data. Recording it in `ensure_fts` would mark
     a schema as current while its contents were still empty.
     """
-    stale = index_is_stale(db)
-    if stale:
-        installed = _read_index_version(db)
+    installed = _read_index_version(db)
+    if installed != SEARCH_INDEX_VERSION:
         log.info(
             "Search index is stale (installed=%s, code=%d); rebuilding",
             installed,
             SEARCH_INDEX_VERSION,
         )
-        _drop_stale_indexes(db)
+        if not _drop_stale_indexes(db, installed):
+            return False
     if is_postgres(db):
         return _ensure_postgres_index(db)
     return _ensure_sqlite_fts5(db)
@@ -184,22 +187,27 @@ def index_is_stale(db: Session) -> bool:
     return installed != SEARCH_INDEX_VERSION
 
 
-def _drop_stale_indexes(db: Session) -> None:
-    """Drop an index whose recorded (or unrecorded) version is behind.
-
-    Both shapes have to go: a contentless FTS5 table from v1, and any SQLite
-    table left over from a version whose shape we no longer build. PostgreSQL's
-    GIN index is re-asserted by CREATE INDEX IF NOT EXISTS, so only the SQLite
-    virtual table is dropped here.
-    """
-    if is_postgres(db):
-        return
+def _drop_stale_indexes(db: Session, installed: int | None) -> bool:
+    """Discard outdated derived search data before rebuilding the index."""
     try:
-        db.execute(text(f"DROP TABLE IF EXISTS {FTS_TABLE}"))
+        if is_postgres(db):
+            db.execute(text(f"DROP INDEX IF EXISTS {PG_TSV_INDEX}"))
+        else:
+            db.execute(text(f"DROP TABLE IF EXISTS {FTS_TABLE}"))
+        if installed is None or installed < 3:
+            db.execute(
+                text(
+                    "UPDATE knowledge SET embedding = NULL, embedding_model = NULL, "
+                    "embedding_version = NULL WHERE rationale = :rationale AND embedding IS NOT NULL"
+                ),
+                {"rationale": EXTRACTED_RATIONALE},
+            )
         db.commit()
+        return True
     except Exception as exc:
         db.rollback()
-        log.warning("Could not drop stale FTS table: %s", exc)
+        log.warning("Could not drop stale search data: %s", exc)
+        return False
 
 
 def _fts_is_contentless(db: Session) -> bool:
@@ -291,7 +299,7 @@ def rebuild_fts(db: Session) -> int:
     rows = db.execute(
         text(f"""
             INSERT INTO {FTS_TABLE}(knowledge_id, statement, rationale, type, source_excerpt)
-            SELECT knowledge.id, statement, rationale, type, source_excerpt
+            SELECT knowledge.id, statement, coalesce({_RATIONALE_SQL}, ''), type, source_excerpt
             FROM knowledge
             JOIN sources ON sources.id = knowledge.source_id
             WHERE knowledge.status = 'canonical' AND sources.redacted_at IS NULL
@@ -323,11 +331,15 @@ def sync_fts_insert(db: Session, item: Knowledge) -> None:
         {
             "kid": item.id,
             "statement": item.statement,
-            "rationale": item.rationale,
+            "rationale": searchable_rationale(item.rationale),
             "type": item.type,
             "excerpt": item.source_excerpt,
         },
     )
+
+
+def searchable_rationale(rationale: str) -> str:
+    return "" if rationale == EXTRACTED_RATIONALE else rationale
 
 
 def sync_fts_update(db: Session, item: Knowledge) -> None:

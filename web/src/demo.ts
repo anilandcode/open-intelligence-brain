@@ -708,7 +708,23 @@ export function createDemoClient(): BrainClient {
         ]),
       };
     },
-    overview: async () => ({ sources: sources.length, proposals: proposals.length, canonical: knowledge.filter(k => k.status === "canonical").length, pending_reviews: proposals.filter(p => p.status === "proposed").length, recent_activity: copy(events), engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false } }),
+    overview: async () => {
+      const proposalsByStatus = {
+        proposed: proposals.filter(p => p.status === "proposed").length,
+        approved: proposals.filter(p => p.status === "approved").length,
+        rejected: proposals.filter(p => p.status === "rejected").length,
+      };
+      return {
+        sources: sources.length,
+        proposals: proposals.length,
+        canonical: allKnowledge().length,
+        pending_reviews: proposalsByStatus.proposed,
+        active_canonical: knowledge.filter(k => k.status === "canonical").length,
+        proposals_by_status: proposalsByStatus,
+        recent_activity: copy(events),
+        engine: { name: "Synthetic demo", available: false, detail: "Local examples only. No model or API is connected.", container_tag: "sample", degraded: false },
+      };
+    },
     sources: async () => copy(sources),
     proposals: async () => copy(proposals.filter(p => p.status === "proposed")),
     dreaming: async () => [],

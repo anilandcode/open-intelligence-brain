@@ -26,6 +26,35 @@ def _query(call):
     return url.path, parse_qs(url.query)
 
 
+def test_overview_client(monkeypatch):
+    overview = {
+        "sources": 1,
+        "proposals": 2,
+        "canonical": 1,
+        "pending_reviews": 1,
+        "active_canonical": 0,
+        "proposals_by_status": {"proposed": 1, "approved": 1, "rejected": 0},
+        "recent_activity": [],
+        "engine": {
+            "name": "local",
+            "available": True,
+            "detail": "",
+            "container_tag": "",
+            "degraded": False,
+        },
+    }
+    calls = _mock_requests(
+        monkeypatch, [(200, overview), (403, {"detail": "Forbidden"})]
+    )
+    client = Brain(base_url=ROOT)
+    assert client.overview() == overview
+    with pytest.raises(BrainError, match="HTTP 403"):
+        client.overview()
+    assert all(
+        call[0] == "GET" and _query(call) == ("/api/v1/overview", {}) for call in calls
+    )
+
+
 def test_timeline_client_and_cli(monkeypatch, capsys):
     calls = _mock_requests(
         monkeypatch, [(200, []), (200, [EVENT]), (200, [EVENT]), (200, [])]

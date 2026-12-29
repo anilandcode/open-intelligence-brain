@@ -578,22 +578,38 @@ def audit_access(db: Session, access: WorkspaceAccess, action: str, detail: str 
     )
 
 
-def workspace_counts(db: Session, scope: ReadScope) -> dict[str, int]:
+def workspace_counts(db: Session, scope: ReadScope) -> dict[str, int | dict[str, int]]:
     """Per-workspace totals, filtered by what this scope may read.
 
     Every count is scoped, never global, and a member's totals exclude private
     material — a count is a read, and leaking the existence of private rows
     through the number alone would defeat the check.
     """
-    return {
-        "sources": db.scalar(scope.apply(select(func.count(Source.id)), Source)) or 0,
-        "proposals": db.scalar(scope.apply(select(func.count(Proposal.id)), Proposal)) or 0,
-        "canonical": db.scalar(scope.apply(select(func.count(Knowledge.id)), Knowledge)) or 0,
-        "pending_reviews": db.scalar(
+    proposals = {
+        status: count
+        for status, count in db.execute(
             scope.apply(
-                select(func.count(Proposal.id)).where(Proposal.status == "proposed"),
+                select(Proposal.status, func.count(Proposal.id)).group_by(Proposal.status),
                 Proposal,
             )
         )
-        or 0,
+    }
+    knowledge = {
+        status: count
+        for status, count in db.execute(
+            scope.apply(
+                select(Knowledge.status, func.count(Knowledge.id)).group_by(Knowledge.status),
+                Knowledge,
+            )
+        )
+    }
+    return {
+        "sources": db.scalar(scope.apply(select(func.count(Source.id)), Source)) or 0,
+        "proposals": sum(proposals.values()),
+        "canonical": sum(knowledge.values()),
+        "pending_reviews": proposals.get("proposed", 0),
+        "active_canonical": knowledge.get("canonical", 0),
+        "proposals_by_status": {
+            status: proposals.get(status, 0) for status in ("proposed", "approved", "rejected")
+        },
     }

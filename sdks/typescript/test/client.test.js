@@ -101,6 +101,28 @@ describe("@openbrain/sdk BrainClient", () => {
     assert.equal(new URL(capturedUrl).searchParams.get("known_at"), "2024-06-03T12:00:00.000Z");
   });
 
+  it("reads scoped overview counts and propagates API errors", async () => {
+    const overview = {
+      sources: 1, proposals: 2, canonical: 1, pending_reviews: 1, active_canonical: 0,
+      proposals_by_status: { proposed: 1, approved: 1, rejected: 0 },
+      recent_activity: [],
+      engine: { name: "local", available: true, detail: "", container_tag: "", degraded: false },
+    };
+    const calls = [];
+    const client = new BrainClient({
+      baseUrl: "https://brain.example",
+      fetch: async (url, options) => {
+        calls.push([options.method, new URL(url).pathname]);
+        return calls.length === 1
+          ? { ok: true, status: 200, json: async () => overview }
+          : { ok: false, status: 403, text: async () => "Forbidden" };
+      },
+    });
+    assert.deepEqual(await client.overview(), overview);
+    await assert.rejects(client.overview(), /\(403\): Forbidden/);
+    assert.deepEqual(calls, [["GET", "/api/v1/overview"], ["GET", "/api/v1/overview"]]);
+  });
+
   it("reads workspace and job timelines with the live filters", async () => {
     const event = { id: "ep_1", job_id: "job_1", event_type: "source", summary: "Rollout notes" };
     const calls = [];

@@ -6,7 +6,7 @@
     "pass_rate": 0.747,
     "answerable": 104,
     "recall_at_8": 0.846,
-    "mrr": 0.758,
+    "mrr": 0.757,
     "answered_correctly": 75,
     "abstain_questions": 50,
     "abstained_correctly": 40,
@@ -190,7 +190,7 @@
       "kind": "paraphrase",
       "question": "Who needs to sign off before I spend a lot on a purchase?",
       "reason": "Abstained; an expected item was retrieved but not used",
-      "hit_rank": 3
+      "hit_rank": 4
     },
     {
       "kind": "paraphrase",
