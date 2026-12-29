@@ -484,7 +484,7 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
             query,
             limit,
             scope,
-            as_of=as_of.isoformat() if as_of else None,
+            as_of=as_of,
             known_at=known_at,
             knowledge_type=type,
             tag=tag,

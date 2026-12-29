@@ -2,10 +2,12 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
+from brain.access import ReadScope
 from brain.database import SessionLocal
-from brain.models import Knowledge, KnowledgeRevision, Source, SourceVersion
+from brain.mcp_server import search_brain_scoped
+from brain.models import DEFAULT_WORKSPACE_ID, Knowledge, KnowledgeRevision, Source, SourceVersion
 from brain.services import propose_knowledge_update
 
 SEARCH = "/api/v1/knowledge/search"
@@ -82,6 +84,59 @@ def assert_evidence(hit, source_id, excerpt):
         assert version.content[hit["span_start"] : hit["span_end"]] == excerpt
 
 
+@pytest.mark.parametrize("field", ["as_of", "known_at"])
+def test_mcp_rejects_invalid_dates(client, headers, field):
+    params = {"query": "Quartz rollout", field: "not-a-date"}
+    with pytest.raises(ValueError, match=f"{field} must be an ISO-8601 date or datetime"):
+        search_brain_scoped(limit=10, scope=ReadScope(DEFAULT_WORKSPACE_ID, "owner"), **params)
+    response = client.post(
+        "/api/v1/mcp/call", headers=headers, json={"tool": "search_brain", "params": params}
+    )
+    assert response.json() == {
+        "tool": "search_brain",
+        "error": f"{field} must be an ISO-8601 date or datetime",
+    }
+    hosted = client.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {headers['X-Brain-Token']}",
+            "Accept": "application/json, text/event-stream",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "search_brain", "arguments": params},
+        },
+    )
+    assert hosted.status_code == 200, hosted.text
+    assert hosted.json()["result"]["isError"]
+
+
+def test_null_valid_from_matches_in_both_temporal_searches(client, headers):
+    item = approve(client, headers, capture(client, headers, FIRST))
+    with SessionLocal() as db:
+        # Legacy schemas added valid_from as a nullable column.
+        db.execute(text("CREATE TEMP TABLE knowledge AS SELECT * FROM main.knowledge"))
+        try:
+            db.execute(text("UPDATE temp.knowledge SET valid_from = NULL"))
+            args = {
+                "query": "Quartz rollout",
+                "limit": 10,
+                "scope": ReadScope(DEFAULT_WORKSPACE_ID, "owner"),
+                "as_of": "2024-01-01T00:00:00Z",
+                "activity_context": None,
+                "db": db,
+            }
+            live = search_brain_scoped(**args)
+            historical = search_brain_scoped(**args, known_at=item["approved_at"])
+            assert [hit.knowledge_id for hit in live.items] == [item["id"]]
+            assert [hit.knowledge_id for hit in historical.items] == [item["id"]]
+        finally:
+            db.execute(text("DROP TABLE temp.knowledge"))
+            db.commit()
+
+
 def test_late_correction_exit_gate(client, headers):
     original_source = capture(client, headers, FIRST)
     original = approve(client, headers, original_source, valid_from="2024-01-01T00:00:00Z")
@@ -106,6 +161,15 @@ def test_late_correction_exit_gate(client, headers):
     assert search(client, headers, as_of=between, known_at=between)[0]["id"] == original["id"]
     assert search(client, headers, known_at=corrected["approved_at"])[0]["id"] == corrected["id"]
     mcp = hosted_tool(client, headers, "search_brain", query="Quartz rollout", known_at=between)
+    legacy_mcp = client.post(
+        "/api/v1/mcp/call",
+        headers=headers,
+        json={
+            "tool": "search_brain",
+            "params": {"query": "Quartz rollout", "known_at": between},
+        },
+    )
+    assert legacy_mcp.json()["result"]["items"][0]["knowledge_id"] == original["id"]
     assert_evidence(mcp["items"][0], original_source, FIRST)
     assert client.get(SEARCH, headers=headers, params={"known_at": "not-a-date"}).status_code == 422
 

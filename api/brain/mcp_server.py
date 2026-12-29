@@ -38,7 +38,7 @@ from .extraction import parse_tags, statement_terms
 from .jobs_mcp import register_job_tools
 from .models import DEFAULT_WORKSPACE_ID, Knowledge, KnowledgeRevision, Proposal, Source, Workspace
 from .profile import get_owner_profile
-from .schemas import SourceCreate
+from .schemas import SourceCreate, WorkspaceCounts
 from .scratchpad import (
     ScratchpadError,
     list_notes,
@@ -173,11 +173,8 @@ class ReviewQueue(BaseModel):
     items: list[ReviewItem]
 
 
-class BrainStatus(BaseModel):
-    sources: int
-    proposals: int
-    canonical: int
-    pending_reviews: int
+class BrainStatus(WorkspaceCounts):
+    pass
 
 
 class IntegrityIssueResult(BaseModel):
@@ -288,6 +285,7 @@ class RelatedEntity(BaseModel):
 class EntityProfile(BaseModel):
     """Everything approved about one person, company, project or topic."""
 
+    found: bool = True
     name: str
     kind: str
     aliases: list[str]
@@ -431,29 +429,36 @@ def brain_status_scoped(scope: ReadScope) -> BrainStatus:
         return BrainStatus.model_validate(overview(db, scope))
 
 
+def _parse_search_time(value: datetime | str | None, field: str) -> datetime | None:
+    if value is None or isinstance(value, datetime):
+        return value
+    if field == "as_of" and value == "":
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise ValueError(f"{field} must be an ISO-8601 date or datetime") from None
+
+
 def search_brain_scoped(
     query: str,
     limit: int,
     scope: ReadScope,
-    as_of: str | None = None,
+    as_of: datetime | str | None = None,
     include_superseded: bool = False,
     knowledge_type: str | None = None,
     tag: str | None = None,
     about: str | None = None,
     actor: str = "local-mcp",
     activity_context: str | None = "search",
-    known_at: datetime | None = None,
+    known_at: datetime | str | None = None,
     *,
     db: Session | None = None,
 ) -> BrainSearchResult:
     scope.require_any_scope("brain:read")
     limit = _bounded_limit(limit, SEARCH_LIMIT_MAX)
-    as_of_dt: datetime | None = None
-    if as_of:
-        try:
-            as_of_dt = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
-        except (ValueError, TypeError):
-            as_of_dt = None
+    as_of_dt = _parse_search_time(as_of, "as_of")
+    known_at_dt = _parse_search_time(known_at, "known_at")
 
     with SessionLocal() if db is None else nullcontext(db) as db:
         entity_id = None
@@ -468,7 +473,7 @@ def search_brain_scoped(
             query,
             limit=limit,
             as_of=as_of_dt,
-            known_at=known_at,
+            known_at=known_at_dt,
             include_superseded=include_superseded,
             knowledge_type=knowledge_type,
             tag=tag,
@@ -610,7 +615,9 @@ def entity_profile_scoped(
         entity = find_readable(db, scope, name)
         if entity is None:
             # Same answer for "unknown" and "not yours to read".
-            raise ValueError("Entity not found")
+            return EntityProfile(
+                found=False, name=name, kind="unknown", aliases=[], count=0, items=[], related=[]
+            )
         matches = entity_items(db, scope, entity.id, limit=limit)
         related = co_mentioned(db, scope, entity.id, [match.id for match in matches])
         items = _hits(db, scope, matches)

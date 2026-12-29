@@ -4,13 +4,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { Gardening, Integrity, Knowledge, Overview, Proposal, Source } from "./api";
 import { BrainClientContext } from "./client";
 import { createDemoClient } from "./demo";
-import { OverviewView } from "./LivePages";
+import { AnalyticsPreview, OverviewView } from "./LivePages";
 
 const overview: Overview = {
   sources: 1,
   proposals: 2,
   canonical: 1,
   pending_reviews: 1,
+  active_canonical: 1,
+  proposals_by_status: { proposed: 1, approved: 1, rejected: 0 },
   recent_activity: [],
   engine: { name: "local", available: true, detail: "Local engine", container_tag: "", degraded: false },
 };
@@ -85,6 +87,36 @@ function gardeningReport(total: number): Gardening {
 }
 
 type HomeProps = Parameters<typeof OverviewView>[0];
+
+describe("Intelligence analytics", () => {
+  it("shows the proposal breakdown separately from active canonical knowledge", () => {
+    render(<AnalyticsPreview overview={{
+      ...overview,
+      canonical: 8,
+      active_canonical: 4,
+      pending_reviews: 2,
+      proposals: 9,
+      proposals_by_status: { proposed: 2, approved: 7, rejected: 0 },
+    }} knowledge={[]} integrity={null}/>);
+    const coverage = within(screen.getByRole("heading", { name: "Knowledge coverage" }).closest("article")!);
+    for (const [label, value] of [
+      ["Waiting for review", "2"],
+      ["Approved proposals", "7"],
+      ["Rejected proposals", "0"],
+      ["Canonical atoms", "4"],
+    ]) {
+      const row = coverage.getByRole("row", { name: new RegExp(label) });
+      expect(within(row).getAllByRole("cell")[1]).toHaveTextContent(value);
+    }
+  });
+
+  it("handles an unavailable overview without presenting a proposal breakdown", () => {
+    render(<AnalyticsPreview overview={null} knowledge={[]} integrity={null}/>);
+    expect(screen.queryByText("Approved proposals")).not.toBeInTheDocument();
+    expect(screen.queryByText("Rejected proposals")).not.toBeInTheDocument();
+    expect(screen.getByText("No approved knowledge yet.", { exact: false })).toBeInTheDocument();
+  });
+});
 
 function renderHome(overrides: Partial<HomeProps> = {}, client = createDemoClient()) {
   const props: HomeProps = {

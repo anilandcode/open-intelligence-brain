@@ -11,6 +11,8 @@ const overview = {
   proposals: 2,
   canonical: 1,
   pending_reviews: 1,
+  active_canonical: 1,
+  proposals_by_status: { proposed: 1, approved: 1, rejected: 0 },
   recent_activity: [],
   // The Overview reads this to show which engine produced the proposals, so a
   // fixture without it would crash the whole app rather than one pill.

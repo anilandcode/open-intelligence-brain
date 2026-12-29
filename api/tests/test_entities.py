@@ -7,11 +7,11 @@ import pytest
 from mcp import Client
 from sqlalchemy.orm import Session
 
-from brain.access import ensure_default_workspace, grant_workspace
+from brain.access import ReadScope, ensure_default_workspace, grant_workspace
 from brain.database import Base, engine
 from brain.entities import EntityIndex, EntityRef, clean_refs, entity_key
 from brain.llm import reset_chat_model, set_chat_model
-from brain.mcp_server import mcp
+from brain.mcp_server import entity_profile_scoped, mcp
 from brain.models import DEFAULT_WORKSPACE_ID, Entity, Workspace
 
 MEMBER = {"X-Brain-Token": "member-token"}
@@ -352,6 +352,7 @@ async def test_agents_can_look_up_an_entity(client, headers):
         assert listed["items"][0]["item_count"] == 2
 
         profile = (await agent.call_tool("entity_profile", {"name": "acme"})).structured_content
+        assert profile["found"] is True
         assert profile["name"] == "Acme"
         assert {i["knowledge_id"] for i in profile["items"]} == {item["id"], other["id"]}
         assert profile["related"] == [{"name": "Dana Lee", "kind": "person", "shared_items": 1}]
@@ -368,7 +369,16 @@ async def test_agents_can_look_up_an_entity(client, headers):
         assert nobody["count"] == 0
 
         missing = await agent.call_tool("entity_profile", {"name": "Nobody"})
-        assert missing.is_error is True
+        assert not missing.is_error
+        assert missing.structured_content == {
+            "found": False,
+            "name": "Nobody",
+            "kind": "unknown",
+            "aliases": [],
+            "count": 0,
+            "items": [],
+            "related": [],
+        }
 
         detail = (
             await agent.call_tool("get_knowledge", {"knowledge_id": item["id"]})
@@ -377,6 +387,19 @@ async def test_agents_can_look_up_an_entity(client, headers):
 
 
 # --- backup --------------------------------------------------------------------
+
+
+def test_unreadable_entity_profile_is_indistinguishable_from_missing(client, headers):
+    scope = ReadScope(DEFAULT_WORKSPACE_ID, "owner", max_sensitivity="internal")
+    name = "Secret Star"
+    missing = entity_profile_scoped(name, 10, scope)
+    source = _capture(
+        client, headers, "Secret Star leads our renewals program.", sensitivity="private"
+    )
+    proposal = next(p for p in _pending(client, headers) if p["source_id"] == source["id"])
+    _approve(client, headers, proposal["id"], entities=[{"name": name, "kind": "person"}])
+    assert entity_profile_scoped(name, 10, ReadScope(DEFAULT_WORKSPACE_ID, "owner")).found
+    assert entity_profile_scoped(name, 10, scope) == missing
 
 
 def test_backup_carries_entities_and_links(client, headers):

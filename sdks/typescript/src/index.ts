@@ -236,6 +236,21 @@ export interface TranscriptCapture extends JobCaptureOptions {
   retention_days?: number;
 }
 
+export interface BrainStatus {
+  sources: number;
+  proposals: number;
+  canonical: number;
+  pending_reviews: number;
+  active_canonical: number;
+  proposals_by_status: Record<"proposed" | "approved" | "rejected", number>;
+}
+
+export interface Overview extends BrainStatus {
+  recent_activity: Array<{ id: string; action: string; detail: string; created_at: string }>;
+  engine: { name: string; available: boolean; detail: string; container_tag: string; degraded: boolean };
+  legacy_read_access_count?: number | null;
+}
+
 export interface CapturedSource {
   source_id: string;
 }
@@ -855,6 +870,11 @@ export class BrainClient {
 
     if (res.status === 204) return null as T;
     return res.json() as Promise<T>;
+  }
+
+  /** Return workspace counts and activity visible to this client. */
+  async overview(): Promise<Overview> {
+    return this.request<Overview>("GET", "/api/v1/overview");
   }
 
   /** Ingest raw content into Brain as an immutable source. */

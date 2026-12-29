@@ -577,11 +577,22 @@ class EngineRead(BaseModel):
     degraded: bool = False
 
 
-class OverviewRead(BaseModel):
+class ProposalStatusCounts(BaseModel):
+    proposed: int
+    approved: int
+    rejected: int
+
+
+class WorkspaceCounts(BaseModel):
     sources: int
     proposals: int
     canonical: int
     pending_reviews: int
+    active_canonical: int
+    proposals_by_status: ProposalStatusCounts
+
+
+class OverviewRead(WorkspaceCounts):
     recent_activity: list[dict]
     engine: EngineRead
     legacy_read_access_count: int | None = None

@@ -74,6 +74,11 @@ TOOL_DEFS = [
                 "description": "Optional ISO-8601 timestamp for bi-temporal time-travel retrieval (e.g. 2024-01-01T00:00:00Z)",
                 "required": False,
             },
+            "known_at": {
+                "type": "string",
+                "description": "Optional ISO-8601 system-time snapshot",
+                "required": False,
+            },
             "include_superseded": {
                 "type": "boolean",
                 "description": "Whether to include superseded knowledge items in search results (default false)",
@@ -141,6 +146,7 @@ def _call_tool(
             limit=params.get("limit", 10),
             scope=scope,
             as_of=params.get("as_of"),
+            known_at=params.get("known_at"),
             include_superseded=params.get("include_superseded", False),
             actor=actor,
         ).model_dump()
