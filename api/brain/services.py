@@ -29,7 +29,6 @@ from .answers import write_answer
 from .claims import CanonIndex, extract_claims
 from .config import get_settings
 from .critic import assess_proposal
-from .database import SessionLocal
 from .embeddings import get_embedder
 from .engine import (
     ContainerTagRejected,
@@ -86,12 +85,13 @@ from .models import (
 )
 from .redaction import scrub_redacted_source
 from .retrieval import (
-    hybrid_search,
-    search_fts,
+    hybrid_search_scored,
+    search_fts_scored,
+    search_terms,
     searchable_rationale,
     sync_fts_delete,
-    sync_fts_insert,
     sync_fts_update,
+    sync_search_index,
 )
 from .schemas import (
     AnswerSentence,
@@ -1284,13 +1284,6 @@ def approve_proposal(
     )
     db.commit()
     db.refresh(canonical)
-    # Keep FTS index in sync
-    try:
-        with SessionLocal() as fts_db:
-            sync_fts_insert(fts_db, canonical)
-            fts_db.commit()
-    except Exception:
-        pass  # FTS sync is best-effort; the knowledge row is the source of truth
     return canonical
 
 
@@ -1578,12 +1571,6 @@ def _approve_as_update(
     )
     db.commit()
     db.refresh(item)
-    try:
-        with SessionLocal() as fts_db:
-            sync_fts_update(fts_db, item)
-            fts_db.commit()
-    except Exception:
-        pass  # FTS sync is best-effort; the knowledge row is the source of truth
     return item
 
 
@@ -1662,15 +1649,9 @@ def supersede_knowledge(
         f"Created revision {revision}",
         actor=actor,
     )
+    sync_fts_update(db, item)
     db.commit()
     db.refresh(item)
-    # Keep FTS index in sync
-    try:
-        with SessionLocal() as fts_db:
-            sync_fts_update(fts_db, item)
-            fts_db.commit()
-    except Exception:
-        pass  # FTS sync is best-effort; the knowledge row is the source of truth
     return item
 
 
@@ -1817,18 +1798,55 @@ def search_knowledge(
     entity_id: str | None = None,
     lexical_only: bool = False,
 ) -> list[Knowledge]:
+    return [
+        item
+        for item, _ in search_knowledge_scored(
+            db,
+            scope,
+            query,
+            limit,
+            as_of,
+            include_superseded,
+            known_at=known_at,
+            knowledge_type=knowledge_type,
+            tag=tag,
+            entity_id=entity_id,
+            lexical_only=lexical_only,
+        )
+    ]
+
+
+def search_knowledge_scored(
+    db: Session,
+    scope: ReadScope,
+    query: str,
+    limit: int = 20,
+    as_of: datetime | None = None,
+    include_superseded: bool = False,
+    *,
+    known_at: datetime | None = None,
+    knowledge_type: str | None = None,
+    tag: str | None = None,
+    entity_id: str | None = None,
+    lexical_only: bool = False,
+) -> list[tuple[Knowledge, float | None]]:
     """Search canonical knowledge, optionally narrowed by type, tag and entity.
 
     Uses FTS5 BM25 ranking when available, falls back to ILIKE. Both paths
     respect workspace and sensitivity scoping through the same ReadScope,
     with valid-time filtering via as_of and system-time reconstruction via known_at.
     """
+    if limit <= 0:
+        return []
     as_of = aware_utc(as_of)
     known_at = aware_utc(known_at)
     if known_at is not None:
-        return _search_known_knowledge(
-            db, scope, query, limit, as_of, known_at, knowledge_type, tag, entity_id
-        )
+        return [
+            (item, None)
+            for item in _search_known_knowledge(
+                db, scope, query, limit, as_of, known_at, knowledge_type, tag, entity_id
+            )
+        ]
     valid_statuses = (
         ["canonical", "superseded"] if (as_of is not None or include_superseded) else ["canonical"]
     )
@@ -1852,9 +1870,12 @@ def search_knowledge(
         base = base.where(Knowledge.valid_to.is_(None))
 
     if not query.strip():
-        return _stated_first(
-            list(db.scalars(base.order_by(Knowledge.approved_at.desc()).limit(limit)).all())
-        )
+        items = list(db.scalars(base.order_by(Knowledge.approved_at.desc()).limit(limit)))
+        return [(item, None) for item in _stated_first(items)]
+
+    terms = search_terms(query)
+    if not terms:
+        return []
 
     # Try hybrid retrieval first for live canonical search: reciprocal-rank
     # fusion of the dialect's keyword index (FTS5/BM25 or ts_rank_cd) with the
@@ -1864,50 +1885,50 @@ def search_knowledge(
     # Filters apply after ranking, so rank a wider pool when they are set.
     pool = min(limit * 5, 200) if filters else limit
     if as_of is None and not include_superseded:
-        ranked_ids = (
-            search_fts(db, query, limit=pool, scope=scope)
+        ranked = (
+            search_fts_scored(db, query, limit=pool, scope=scope)
             if lexical_only
-            else hybrid_search(db, scope, query, limit=pool)
+            else hybrid_search_scored(db, scope, query, limit=pool)
         )
-        if ranked_ids:
+        if ranked:
             items_stmt = scope.apply(
                 select(Knowledge).where(
-                    Knowledge.id.in_(ranked_ids),
+                    Knowledge.id.in_([kid for kid, _ in ranked]),
                     Knowledge.status.in_(valid_statuses),
                     Knowledge.valid_to.is_(None),
                     *filters,
                 ),
                 Knowledge,
             )
-            items = list(db.scalars(items_stmt).all())
-            id_order = {kid: i for i, kid in enumerate(ranked_ids)}
-            items.sort(key=lambda item: id_order.get(item.id, 999))
-            if items:
-                return _stated_first(items)[:limit]
+            by_id = {item.id: item for item in db.scalars(items_stmt)}
+            if by_id:
+                return sorted(
+                    ((by_id[kid], score) for kid, score in ranked if kid in by_id),
+                    key=lambda hit: hit[0].inferred,
+                )[:limit]
 
     # ILIKE fallback (and historical / include_superseded path)
-    terms = _query_terms(query)
-    stmt = base
-    if terms:
-        filters = []
-        rationale = func.nullif(Knowledge.rationale, _EXTRACTED_RATIONALE)
-        for term in terms:
-            pattern = f"%{term}%"
-            filters.extend([Knowledge.statement.ilike(pattern), rationale.ilike(pattern)])
-        stmt = stmt.where(or_(*filters))
+    rationale = func.nullif(Knowledge.rationale, _EXTRACTED_RATIONALE)
+    stmt = base.where(
+        or_(
+            *(
+                field.ilike(f"%{term}%")
+                for term in terms
+                for field in (Knowledge.search_text, Knowledge.statement, rationale)
+            )
+        )
+    )
     candidates = list(db.scalars(stmt.limit(max(limit * 3, 20))).all())
-    if not terms:
-        return _stated_first(candidates[:limit])
     scored = []
     for item in candidates:
-        words = Counter(re.findall(r"[a-z0-9]+", _searchable_text(item).lower()))
-        scored.append((sum(words[term] for term in terms), item.approved_at, item))
-    return _stated_first(
-        [
-            item
-            for _, _, item in sorted(scored, key=lambda row: (row[0], row[1]), reverse=True)[:limit]
-        ]
-    )
+        words = Counter(
+            re.findall(r"[^\W_]+", (item.search_text or _searchable_text(item)).lower())
+        )
+        if score := sum(words[term] for term in terms):
+            scored.append((item, score))
+    best = max((score for _, score in scored), default=1)
+    top = sorted(scored, key=lambda hit: (hit[1], hit[0].approved_at), reverse=True)[:limit]
+    return sorted(((item, score / best) for item, score in top), key=lambda hit: hit[0].inferred)
 
 
 def _search_known_knowledge(
@@ -3307,7 +3328,8 @@ def _write_restore(db: Session, backup: dict, workspace_id: str) -> None:
         k_data = {
             key: value
             for key, value in row.items()
-            if key not in ("approved_at", "workspace_id", "valid_from", "valid_to", *dated)
+            if key
+            not in ("approved_at", "workspace_id", "valid_from", "valid_to", "search_text", *dated)
         }
         if "valid_from" in row and row["valid_from"]:
             k_data["valid_from"] = _parse_timestamp(row["valid_from"])
@@ -3387,6 +3409,9 @@ def _write_restore(db: Session, backup: dict, workspace_id: str) -> None:
                 created_at=_parse_timestamp(row["created_at"]),
             )
         )
+    sync_search_index(
+        db, list(db.scalars(select(Knowledge).where(Knowledge.workspace_id == workspace_id)))
+    )
     db.commit()
 
 
@@ -3412,7 +3437,9 @@ _TRANSFER_COLLECTIONS = (
 )
 # Row fields that name the source deployment's principals or services. They
 # mean nothing (or too much) in the receiving workspace.
-_TRANSFER_DROPPED_FIELDS = frozenset({"workspace_id", "actor_kind", "actor_id", "engine_memory_id"})
+_TRANSFER_DROPPED_FIELDS = frozenset(
+    {"workspace_id", "actor_kind", "actor_id", "engine_memory_id", "search_text"}
+)
 _CREDENTIAL_MARKERS = ("token", "secret", "password", "credential", "api_key", "grant", "session")
 # (collection, field, target collection, required)
 _TRANSFER_REFERENCES = (
@@ -3746,12 +3773,8 @@ def transfer_workspace(
         f"Imported a backup of workspace {preview['source_workspace_id']}",
         actor=actor,
     )
+    sync_search_index(db, imported)
     db.commit()
-    with SessionLocal() as fts_db:
-        for item in imported:
-            if item.status == "canonical":
-                sync_fts_insert(fts_db, item)
-        fts_db.commit()
     return {**preview, "remapped_ids": len(id_map)}
 
 
@@ -3885,6 +3908,7 @@ def redact_source(db: Session, source: Source, actor: WorkspaceAccess) -> None:
         item.embedding = None
         item.embedding_version = None
         item.embedding_model = None
+        item.search_text = ""
         sync_fts_delete(db, item.id)
     scrub_redacted_source(db, source)
     audit(db, source.workspace_id, "source.redacted", "source", source.id, actor=actor)

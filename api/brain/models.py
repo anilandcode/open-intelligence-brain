@@ -301,6 +301,7 @@ class Knowledge(Base):
     statement: Mapped[str] = mapped_column(Text)
     rationale: Mapped[str] = mapped_column(Text, default="")
     source_excerpt: Mapped[str] = mapped_column(Text)
+    search_text: Mapped[str] = mapped_column(Text, default="", server_default="")
     status: Mapped[str] = mapped_column(String(30), default="canonical", index=True)
     # Vector embedding of the statement (+ rationale) for hybrid retrieval, stored
     # as a JSON list of floats. Nullable: rows approved before embeddings existed

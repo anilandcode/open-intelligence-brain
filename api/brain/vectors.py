@@ -25,8 +25,6 @@ log = logging.getLogger(__name__)
 
 COLUMN = "embedding_vec"
 MAX_INDEXED_DIMENSIONS = 4
-# Distance below 1 means cosine similarity above 0, the same cut the Python path uses.
-MAX_DISTANCE = 1.0
 
 _ready: dict[str, bool] = {}
 
@@ -158,15 +156,20 @@ def forget(db: Session | None = None) -> None:
 
 
 def pgvector_search(
-    db: Session, query_vec: list[float], scope_sql: str, scope_params: dict, limit: int
-) -> list[str] | None:
-    """Knowledge ids by cosine distance, nearest first; None when the query fails."""
+    db: Session,
+    query_vec: list[float],
+    scope_sql: str,
+    scope_params: dict,
+    limit: int,
+    min_similarity: float,
+) -> list[tuple[str, float]] | None:
+    """Knowledge ids and cosine similarities, nearest first; None on failure."""
     dim = len(query_vec)
     if not dim:
         return []
     literal = "[" + ",".join(repr(float(x)) for x in query_vec) + "]"
     statement = text(f"""
-        SELECT knowledge.id
+        SELECT knowledge.id, knowledge.{COLUMN}::vector({dim}) <=> CAST(:query AS vector({dim})) AS distance
         FROM knowledge
         WHERE knowledge.status = 'canonical'
           AND (knowledge.expires_at IS NULL OR knowledge.expires_at > :now)
@@ -188,7 +191,7 @@ def pgvector_search(
                 {
                     "query": literal,
                     "limit": limit,
-                    "max_distance": MAX_DISTANCE,
+                    "max_distance": 1.0 - min_similarity,
                     "now": datetime.now(UTC),
                     **scope_params,
                 },
@@ -197,4 +200,4 @@ def pgvector_search(
         _ready[_key(db)] = False
         log.warning("pgvector search failed, using in-process vector search: %s", exc)
         return None
-    return [row[0] for row in rows]
+    return [(kid, min(1.0, 1.0 - distance)) for kid, distance in rows]

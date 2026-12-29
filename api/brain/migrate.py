@@ -288,6 +288,18 @@ def add_knowledge_summary_tags() -> list[str]:
     return added
 
 
+def add_knowledge_search_text() -> list[str]:
+    """Add derived search text; the search index rebuild backfills it."""
+    columns = _existing_columns(engine)
+    if "knowledge" not in columns or "search_text" in columns["knowledge"]:
+        return []
+    with engine.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE knowledge ADD COLUMN search_text TEXT NOT NULL DEFAULT ''")
+        )
+    return ["knowledge.search_text"]
+
+
 def add_proposal_relation() -> list[str]:
     """Store how a proposal relates to approved knowledge, model confidence and
     suggested entities.
