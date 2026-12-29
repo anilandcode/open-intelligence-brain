@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from itertools import combinations
 from typing import Protocol
 
 from fastapi import HTTPException
@@ -42,6 +43,7 @@ from .entities import (
     EntityRef,
     clean_refs,
     link_entities,
+    parse_aliases,
     refs_json,
     visible_entity_ids,
 )
@@ -2291,6 +2293,8 @@ _SUFFIXES = ("ations", "ation", "ings", "ing", "ed", "es", "s", "ly", "e", "y")
 # rare words for more than common ones. Chosen on eval_sets/baseline.json and
 # checked on the held-out eval_sets/studio.json.
 ANSWER_COVERAGE = 0.5
+# Most items `_combined_support` may stitch into one answer.
+COMBINED_ITEMS = 3
 
 
 def _stem(word: str) -> str:
@@ -2515,6 +2519,73 @@ def grounded_candidates(
     return candidates, answering
 
 
+def _combined_support(
+    db: Session, scope: ReadScope, question: str, candidates: list[Knowledge]
+) -> list[Knowledge]:
+    """The fewest candidates that together cover every topic term of the question.
+
+    Stricter than the single-item floor, because stitching facts together is how
+    a false premise gets answered: no term or number may be left over, every
+    item must be about one same named subject, and each must add a term of its
+    own besides names. A name (capitalised in the question, or a known person,
+    company or project) may come from the item's source title or entities;
+    every other term must come from its wording.
+    """
+    terms = set(_answer_terms(question))
+    if not terms or not candidates:
+        return []
+    ids = [item.id for item in candidates]
+    titles = dict(
+        db.execute(
+            scope.apply(
+                select(Source.id, Source.title).where(
+                    Source.id.in_({item.source_id for item in candidates})
+                ),
+                Source,
+            )
+        ).all()
+    )
+    subjects: dict[str, set[str]] = {item.id: set() for item in candidates}
+    known: set[str] = set()
+    for knowledge_id, kind, name, aliases in db.execute(
+        select(KnowledgeEntity.knowledge_id, Entity.kind, Entity.name, Entity.aliases)
+        .join(Entity, Entity.id == KnowledgeEntity.entity_id)
+        .where(Entity.workspace_id == scope.workspace_id, KnowledgeEntity.knowledge_id.in_(ids))
+    ):
+        words = set(_answer_terms(" ".join([name, *parse_aliases(aliases)])))
+        subjects[knowledge_id] |= words
+        if kind != "topic":
+            known |= words
+    # The first word is capitalised whether or not it is a name.
+    capitalised = [word for word in re.findall(r"[^\W_]+", question)[1:] if word[0].isupper()]
+    names = terms & (known | set(_answer_terms(" ".join(capitalised))))
+
+    covers: list[tuple[Knowledge, set[str], set[str]]] = []
+    for item in candidates:
+        wording = terms & _answer_evidence(item)[1]
+        subject = subjects[item.id] | set(_answer_terms(titles.get(item.source_id, "")))
+        named = names & (wording | subject)
+        if named and wording - names:
+            covers.append((item, wording | named, named))
+
+    numbers = set(_ANSWER_NUMBER.findall(question))
+    for size in range(1, COMBINED_ITEMS + 1):
+        for group in combinations(covers, size):
+            if set().union(*(words for _, words, _ in group)) != terms:
+                continue
+            if not set.intersection(*(named for _, _, named in group)):
+                continue
+            stated = " ".join(item.statement for item, _, _ in group)
+            if not numbers <= set(_ANSWER_NUMBER.findall(stated)):
+                continue
+            if all(
+                words - names - set().union(*(other for o, other, _ in group if o is not item))
+                for item, words, _ in group
+            ):
+                return [item for item, _, _ in group]
+    return []
+
+
 def answer_question(
     db: Session, scope: ReadScope, question: str, *, write: bool = True
 ) -> ChatResponse:
@@ -2528,8 +2599,9 @@ def answer_question(
     be semantically close) before it is cited as an answer. If neither check
     admits an item, conservative equivalents can supplement exact statement
     matches at the same coverage floor, or a unique fact may supply the
-    requested kind of value with a matching topic. Matches that fall
-    short are returned as `near_matches`, never as citations.
+    requested kind of value with a matching topic. A few items that only
+    together cover the whole question are cited too (`_combined_support`).
+    Matches that fall short are returned as `near_matches`, never as citations.
 
     With a chat model configured (and `write`), the answer is written in the
     model's words from the matching items and checked sentence by sentence
@@ -2537,7 +2609,9 @@ def answer_question(
     so separate facts are never run together as if they were one answer.
     """
     candidates, answering = grounded_candidates(db, scope, question)
-    matches = answering[:5]
+    combined = _combined_support(db, scope, question, candidates)
+    extra = [item for item in combined if item not in answering]
+    matches = _stated_first(answering[: 5 - len(extra)] + extra)
     near = [item for item in candidates if item not in matches][:3]
     source_ids = {item.source_id for item in [*matches, *near]}
     # Scoped by the same permission as the matches, so a citation can never
