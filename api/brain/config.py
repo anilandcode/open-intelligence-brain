@@ -6,6 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/brain.db"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
     owner_token: str = "local-dev-token"
     seed_demo: bool = True
     cors_origins: str = (
@@ -115,9 +117,8 @@ class Settings(BaseSettings):
     mcp_oauth_trusted_redirects_only: bool = False
 
     # Embeddings for hybrid (vector + keyword) retrieval. When `embedding_base_url`
-    # is set, neural embeddings give real semantic search; otherwise a built-in
-    # lexical (hashing) embedder keeps the vector channel live at zero cost. The
-    # vector path fuses with full-text via reciprocal-rank fusion either way.
+    # is set, neural embeddings give semantic search. Otherwise the vector
+    # channel is disabled and retrieval uses full-text and concept matching.
     embedding_base_url: str = ""  # e.g. https://api.openai.com — any /v1/embeddings
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"

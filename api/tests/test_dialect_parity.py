@@ -28,7 +28,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from brain import mcp_server, migrate
+from brain import embeddings, mcp_server, migrate
 from brain.access import ReadScope, WorkspaceAccess, ensure_default_workspace, grant_workspace
 from brain.checkup import build_cleanup_report
 from brain.database import Base
@@ -240,6 +240,39 @@ def pg_db():
     with admin.connect() as conn:
         conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     admin.dispose()
+
+
+@pytest.mark.parametrize("backend", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_offline_paraphrase_search_respects_scope_and_lexical_rank(backend, request, monkeypatch):
+    db = request.getfixturevalue(backend)
+    monkeypatch.setattr(embeddings, "get_embedder", lambda: None)
+    workspace_id = ensure_default_workspace(db).id
+    alternate = Workspace(id=new_id("ws"), slug="other", name="Other")
+    db.add(alternate)
+    db.commit()
+    (paraphrase,) = _seed_canonical(db, workspace_id, [("Rollout occurs Friday.", "", "fact")])
+    (private,) = _seed_canonical(db, workspace_id, [("Remuneration increases.", "", "fact")])
+    _seed_canonical(db, alternate.id, [("Remuneration doubles.", "", "fact")])
+    db.get(Source, db.get(Knowledge, private).source_id).sensitivity = "private"
+    db.commit()
+    assert ensure_fts(db)
+    rebuild_fts(db)
+
+    scope = ReadScope(workspace_id, "member")
+    assert search_fts(db, "deploy", scope=scope) == []
+    result = mcp_server.search_brain_scoped("When do we deploy?", 5, scope, db=db)
+    assert [hit.knowledge_id for hit in result.items] == [paraphrase]
+    for query in ("What is the salary?", "How much is the luminosity?", "What is it?"):
+        assert mcp_server.search_brain_scoped(query, 5, scope, db=db).count == 0
+    owner = ReadScope(workspace_id, "owner")
+    result = mcp_server.search_brain_scoped("salary", 5, owner, db=db)
+    assert [hit.knowledge_id for hit in result.items] == [private]
+
+    (exact,) = _seed_canonical(db, workspace_id, [("Deploy happens Saturday.", "", "fact")])
+    rebuild_fts(db)
+    result = mcp_server.search_brain_scoped("deploy", 5, scope, db=db)
+    assert [hit.knowledge_id for hit in result.items] == [exact, paraphrase]
+    assert result.items[0].relevance_score > result.items[1].relevance_score
 
 
 @pytest.mark.parametrize("backend", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])

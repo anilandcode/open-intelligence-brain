@@ -26,12 +26,17 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
+from functools import lru_cache
 from itertools import batched
+from threading import Lock
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import bindparam, or_, select, text
+from sqlalchemy import bindparam, func, or_, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from .extraction import EXTRACTED_RATIONALE, parse_tags
@@ -66,6 +71,9 @@ INDEX_STATE_TABLE = "search_index_state"
 PG_TSV_EXPR = "to_tsvector('english', coalesce(search_text, ''))"
 PG_TSV_INDEX = "knowledge_tsv_idx"
 
+_fts_ready: WeakKeyDictionary[Engine, bool] = WeakKeyDictionary()
+_fts_lock = Lock()
+
 
 def dialect_name(db: Session) -> str:
     """The SQLAlchemy dialect in use: 'sqlite', 'postgresql', ..."""
@@ -94,9 +102,28 @@ def _probe(db: Session, sql: str) -> bool:
 
 def _fts_available(db: Session) -> bool:
     """Whether the dialect's ranked index exists and is queryable."""
-    if is_postgres(db):
-        return _probe(db, "SELECT to_tsvector('english', '') @@ plainto_tsquery('english', '')")
-    return _probe(db, f"SELECT * FROM {FTS_TABLE} LIMIT 0")
+    bind = db.get_bind()
+    engine = bind.engine
+    with _fts_lock:
+        cached = _fts_ready.get(engine)
+    if cached is not None:
+        return cached
+    sql = (
+        "SELECT to_tsvector('english', '') @@ plainto_tsquery('english', '')"
+        if bind.dialect.name == "postgresql"
+        else f"SELECT * FROM {FTS_TABLE} LIMIT 0"
+    )
+    available = _probe(db, sql)
+    with _fts_lock:
+        return _fts_ready.setdefault(engine, available)
+
+
+def forget_fts_cache(db: Session | None = None) -> None:
+    with _fts_lock:
+        if db is None:
+            _fts_ready.clear()
+        else:
+            _fts_ready.pop(db.get_bind().engine, None)
 
 
 # --- schema ---------------------------------------------------------------
@@ -115,6 +142,7 @@ def ensure_fts(db: Session) -> bool:
     once the index actually holds data. Recording it in `ensure_fts` would mark
     a schema as current while its contents were still empty.
     """
+    forget_fts_cache(db)
     installed = _read_index_version(db)
     if installed != SEARCH_INDEX_VERSION:
         log.info(
@@ -206,6 +234,8 @@ def _drop_stale_indexes(db: Session, installed: int | None) -> bool:
         db.rollback()
         log.warning("Could not drop stale search data: %s", exc)
         return False
+    finally:
+        forget_fts_cache(db)
 
 
 def _fts_is_contentless(db: Session) -> bool:
@@ -285,6 +315,7 @@ def rebuild_fts(db: Session, *, ranked: bool = True) -> int:
     Populate search_text even when ranked retrieval is unavailable, since
     historical search and the fallback use it too.
     """
+    forget_fts_cache(db)
     sqlite_fts = ranked and _has_sqlite_index(db)
     if sqlite_fts:
         db.execute(text(f"DELETE FROM {FTS_TABLE}"))
@@ -421,6 +452,24 @@ _QUERY_STOP_WORDS = frozenset(
     "is it me of on or our please should tell that the their this to was we were what when "
     "where which who why will with would you your about".split()
 )
+_CONCEPT_GROUPS = (
+    "deploy deployment release rollout ship shipping",
+    "reside resides residence hometown",
+    "salary salaries compensation wage wages paycheck remuneration",
+    "prefer prefers preferred preference favorite favourite",
+    "deadline deadlines timeline",
+    "auth authentication login signin credentials",
+    "database databases postgres postgresql sqlite",
+    "budget budgeting expenditure spending affordability cost price pricing",
+    "allergy allergies allergic allergen allergens",
+    "architecture architectural framework frameworks",
+    "vacation holidays pto",
+    "refund refunds reimburse reimbursement",
+    "churn attrition retention",
+)
+_QUERY_CONCEPTS = {
+    term: group for concept in _CONCEPT_GROUPS for group in [concept.split()] for term in group
+}
 MIN_VECTOR_SIMILARITY = 0.25
 
 
@@ -429,6 +478,19 @@ def search_terms(query: str) -> list[str]:
     return list(
         dict.fromkeys(
             term for term in re.findall(r"[^\W_]+", query.lower()) if term not in _QUERY_STOP_WORDS
+        )
+    )
+
+
+def expand_query_terms(terms: list[str]) -> list[str]:
+    exact = set(terms)
+    return list(
+        dict.fromkeys(
+            synonym
+            for term in terms
+            if term not in _QUERY_STOP_WORDS
+            for synonym in _QUERY_CONCEPTS.get(term, ())
+            if synonym not in exact
         )
     )
 
@@ -619,11 +681,25 @@ def _search_sqlite_fts5(db: Session, query: str, limit: int, scope=None) -> list
         return matches
     except Exception as exc:
         db.rollback()
+        forget_fts_cache(db)
         log.warning("FTS query failed, falling back to ILIKE: %s", exc)
         return []
 
 
-def _cosine(a: list[float], b: list[float]) -> float:
+@lru_cache(maxsize=2048)
+def _parsed_embedding(knowledge_id: str, version: int, embedding: str) -> tuple[float, ...]:
+    try:
+        values = json.loads(embedding)
+        if not isinstance(values, list) or not all(
+            type(value) in (int, float) and math.isfinite(value) for value in values
+        ):
+            return ()
+    except (ValueError, OverflowError, RecursionError):
+        return ()
+    return tuple(values)
+
+
+def _cosine(a: list[float], b: tuple[float, ...]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
     return sum(x * y for x, y in zip(a, b, strict=True))  # L2-normalised, so dot == cosine
@@ -654,36 +730,30 @@ def _vector_search_scored(
         if matches is not None:
             return matches
     try:
-        rows = list(
-            db.scalars(
-                scope.apply(
-                    select(Knowledge).where(
-                        Knowledge.status == "canonical",
-                        or_(
-                            Knowledge.expires_at.is_(None),
-                            Knowledge.expires_at > datetime.now(UTC),
-                        ),
+        rows = db.execute(
+            scope.apply(
+                select(Knowledge.id, Knowledge.embedding, Knowledge.version).where(
+                    Knowledge.status == "canonical",
+                    Knowledge.embedding.is_not(None),
+                    func.coalesce(Knowledge.embedding_version, 1) == Knowledge.version,
+                    or_(
+                        Knowledge.expires_at.is_(None),
+                        Knowledge.expires_at > datetime.now(UTC),
                     ),
-                    Knowledge,
-                )
-            ).all()
-        )
+                ),
+                Knowledge,
+            )
+        ).all()
     except Exception as exc:
         db.rollback()
         log.warning("vector candidate load failed: %s", exc)
         return []
     scored: list[tuple[float, str]] = []
-    for item in rows:
-        embedding = item.current_embedding
-        if not embedding:
-            continue
-        try:
-            vec = json.loads(embedding)
-        except Exception:
-            continue
+    for knowledge_id, embedding, version in rows:
+        vec = _parsed_embedding(knowledge_id, version, embedding)
         sim = _cosine(query_vec, vec)
         if sim > MIN_VECTOR_SIMILARITY:
-            scored.append((min(1.0, sim), item.id))
+            scored.append((min(1.0, sim), knowledge_id))
     scored.sort(key=lambda row: row[0], reverse=True)
     return [(kid, score) for score, kid in scored[:limit]]
 
@@ -692,19 +762,26 @@ def _rrf(rankings: list[list[str]], limit: int, k: int = 60) -> list[str]:
     return [kid for kid, _ in _rrf_scored(rankings, limit, k)]
 
 
-def _rrf_scored(rankings: list[list[str]], limit: int, k: int = 60) -> list[tuple[str, float]]:
+def _rrf_scored(
+    rankings: list[list[str]],
+    limit: int,
+    k: int = 60,
+    *,
+    weights: list[float] | None = None,
+) -> list[tuple[str, float]]:
     """Reciprocal Rank Fusion across result lists.
 
     score(id) = sum(1 / (k + rank)) over every list it appears in. Rank-based, so
     it needs no score calibration between BM25 and cosine — the standard fusion
     for hybrid retrieval.
     """
+    weights = weights if weights is not None else [1.0] * len(rankings)
     scores: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights, strict=True):
         for rank, kid in enumerate(ranking, start=1):
-            scores[kid] = scores.get(kid, 0.0) + 1.0 / (k + rank)
+            scores[kid] = scores.get(kid, 0.0) + weight / (k + rank)
     ordered = sorted(scores, key=lambda kid: scores[kid], reverse=True)
-    maximum = len(rankings) / (k + 1)
+    maximum = sum(weights) / (k + 1)
     return [(kid, scores[kid] / maximum) for kid in ordered[:limit]]
 
 
@@ -715,22 +792,49 @@ def hybrid_search(db: Session, scope, query: str, limit: int = 20) -> list[str]:
 def hybrid_search_scored(
     db: Session, scope, query: str, limit: int = 20
 ) -> list[tuple[str, float]]:
-    """Fuse keyword (FTS) and vector rankings with reciprocal-rank fusion.
+    """Fuse exact FTS, related concepts, and optional vectors by rank.
 
     Falls back to whichever single source answers, and to an empty list when
     neither does (sending the caller to the ILIKE fallback). Never raises.
     """
     from .embeddings import get_embedder  # local import avoids a settings cycle
 
-    if limit <= 0 or not search_terms(query):
+    terms = search_terms(query)
+    if limit <= 0 or not terms:
         return []
-    fts = search_fts_scored(db, query, limit=limit, scope=scope)
     vectors: list[tuple[str, float]] = []
     embedder = get_embedder()
     if embedder is not None:
         qv = embedder.embed(query)
         if qv:
             vectors = _vector_search_scored(db, qv, scope, limit)
-    if fts and vectors:
-        return _rrf_scored([[kid for kid, _ in fts], [kid for kid, _ in vectors]], limit)
-    return fts or vectors
+    fts = search_fts_scored(db, query, limit=limit, scope=scope)
+    expanded = []
+    if len(fts) < limit and (synonyms := expand_query_terms(terms)):
+        exact_ids = {kid for kid, _ in fts}
+        expanded = [
+            kid
+            for kid, _ in search_fts_scored(
+                db, " ".join(synonyms), limit=limit + len(fts), scope=scope
+            )
+            if kid not in exact_ids
+        ]
+    if not expanded and not (fts and vectors):
+        return fts or vectors
+    rankings = [
+        (ranking, weight)
+        for ranking, weight in (
+            ([kid for kid, _ in fts], 1.0),
+            ([kid for kid, _ in vectors], 1.0),
+            (expanded, 0.5),
+        )
+        if ranking
+    ]
+    if not fts and not vectors:
+        return [(kid, score * 0.5) for kid, score in _rrf_scored([expanded], limit)]
+    return _rrf_scored(
+        [ranking for ranking, _ in rankings],
+        limit,
+        k=max(60, limit) if expanded else 60,
+        weights=[weight for _, weight in rankings],
+    )
