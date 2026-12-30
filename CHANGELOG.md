@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.19.0] - 2026-12-30
+
+- Add a read-only legacy data cleanup report for reviewing existing knowledge without changing it (#123).
+- Improve scoped semantic retrieval and run search stages concurrently to reduce latency (#124).
+- Fix Antigravity MCP error messages and list response shapes, and update the onboarding docs (#125).
+
 ## 2.18.0 — Evaluation fixes for search, answers, intake and owner profiles (2026-12-30)
 
 - Report active canonical knowledge and proposal counts by status, return clean misses for scoped entity lookups, and validate temporal filters. Keep extraction rationale out of canonical rationale and search indexing (#117).
