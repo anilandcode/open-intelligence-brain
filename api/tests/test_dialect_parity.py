@@ -374,9 +374,17 @@ def test_job_resume_context_pack_parity(backend, request, monkeypatch):
     assert ensure_fts(db)
     expected = {}
     for title, sensitivity, statement in (
-        ("Deployment rings", "internal", "The Quartz rollout uses the violet deployment ring."),
-        ("Operator handbook", "public", "The Quartz handbook documents emergency rollback steps."),
-        ("Private plan", "private", "The Quartz wolfram contract requires controller approval."),
+        ("Deployment rings", "internal", "I use the violet deployment ring for Quartz rollouts."),
+        (
+            "Operator handbook",
+            "public",
+            "I document emergency rollback steps in the Quartz handbook.",
+        ),
+        (
+            "Private plan",
+            "private",
+            "I require controller approval for the Quartz wolfram contract.",
+        ),
     ):
         source = create_source_with_proposals(
             db,

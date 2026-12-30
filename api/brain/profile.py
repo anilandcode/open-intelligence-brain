@@ -32,7 +32,13 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .access import ReadScope
 from .database import Base
-from .extraction import is_low_value_fragment, is_non_claim_fragment, looks_time_sensitive
+from .extraction import (
+    has_url_cutoff,
+    is_low_value_fragment,
+    is_non_claim_fragment,
+    looks_time_sensitive,
+    readable_statement,
+)
 from .llm import get_chat_model
 from .models import (
     DEFAULT_WORKSPACE_ID,
@@ -54,7 +60,6 @@ MAX_STORED_PER_SECTION = 100
 
 _DYNAMIC_TYPES = frozenset({"goal", "task", "plan", "project", "status", "update"})
 _STATIC_TYPES = frozenset({"preference", "belief", "principle", "lesson", "procedure", "rule"})
-_OWNER_TYPES = frozenset({"preference", "principle", "goal"})
 
 _STATIC_TYPE_PRIORITY = {
     "preference": 0,
@@ -97,27 +102,34 @@ _PROFILE_PROMPT_INSTRUCTION = re.compile(
     re.IGNORECASE,
 )
 
-_FIRST_PERSON_UPPER_I = re.compile(r"\bI\b")
-_FIRST_PERSON_SIGNAL = re.compile(
-    r"\b(?:i'm|i've|i'd|i'll|my|mine|myself|(?:for|to|about|with)\s+me)\b",
+_TEMPLATE_SOURCE_TITLE = re.compile(
+    r"\bprompts?\s+(?:templates?|inputs?|personas?|library)\b"
+    r"|\bprompts?\s*(?:$|[:(—–-])"
+    r"|\b(?:outreach|lead[ -]magnet|copy)\s+(?:templates?|scripts?)\b",
     re.IGNORECASE,
 )
-_OWNER_IDENTITY_OR_PREF_SIGNAL = re.compile(
-    r"\b(?:prefers?|preference|favou?rite|dislikes?|avoids?|personal|"
-    r"founder|co-founder|creator|based in|lives? in|located in|time\s?zone|"
-    r"native language|speaks|top priority|main priority|primary focus|"
-    r"current (?:priority|focus)|brain owner|workspace owner)\b",
-    re.IGNORECASE,
+_TEMPLATE_SLOT = re.compile(
+    r"\[(?:[A-Za-z]|[a-z][a-z_ -]{1,40}|[A-Z][A-Z_ -]{1,40})\](?!\s*[(:\[])"
+    r"|\{\{\s*[\w -]+\s*\}\}"
 )
-_IMPLIED_OWNER_ACTION_SIGNAL = re.compile(
-    r"^(?:currently\s+(?:building|working|shipping|focusing|negotiating|preparing|"
+_TRUNCATED_TEXT = re.compile(
+    r"^(?:\.{3}|…)|(?:\.{3}|…)$|(?:https?://|www\.)[\w-]+\.$", re.IGNORECASE
+)
+_EXPLICIT_OWNER_SUBJECT = re.compile(r"^(?:I\b|(?i:my|(?:the )?(?:brain|workspace) owner)\b)")
+_IMPLIED_OWNER_SIGNAL = re.compile(
+    r"^(?:(?:prefers|dislikes|avoids)(?![\w-])|based in\b|"
+    r"currently\s+(?:building|working|shipping|focusing|negotiating|preparing|"
     r"debugging|evaluating|migrating|launching|planning|learning|writing|exploring)\b|"
     r"(?:working on|focusing on|planning to)\b)",
     re.IGNORECASE,
 )
-_NAMED_PERSON_HABIT_SIGNAL = re.compile(
-    r"^(?!The\b|This\b|That\b|A\b|An\b|Every\b|Each\b|It\b|Our\b)[A-Z][a-z]+\s+"
-    r"(?:(?:always|never)\s+(?:uses?|writes?|keeps?|runs?|chooses?)|works?\s+(?:on|at|for))\b"
+_NAMED_PERSON_SIGNAL = re.compile(
+    r"^(?!The\b|This\b|That\b|A\b|An\b|Every\b|Each\b|It\b|Our\b)"
+    r"[A-Z][a-z]+(?:[ -][A-Z][a-z]+){0,2}\s+"
+    r"(?:(?:always|never)\s+(?:uses?|writes?|keeps?|runs?|chooses?)\b|"
+    r"(?:prefers|dislikes|avoids)(?![\w-])|works\s+(?:on|at|for)\b|"
+    r"(?:is\s+)?(?:based|located) in\b|lives in\b|speaks\b|"
+    r"is\s+(?:the |a )?(?:founder|co-founder|creator)\b|keeps personal\b)"
 )
 _OWNER_SOURCE_TITLE_SIGNAL = re.compile(
     r"\b(?:bio|owner\s+profile|about\s+me|my\s+profile|preferences?|personal)\b",
@@ -195,16 +207,25 @@ def is_active_canonical(item: Knowledge, now: datetime | None = None) -> bool:
     return True
 
 
-def is_profile_eligible(item: Knowledge) -> bool:
-    """Exclude questions, prompt instructions, and low-value fragments from owner profiles."""
+def _has_invalid_profile_text(text: str) -> bool:
+    prose = re.sub(r"`[^`\n]+`", "", text)
+    return bool(
+        _PROFILE_PROMPT_INSTRUCTION.match(readable_statement(text))
+        or _TEMPLATE_SLOT.search(text)
+        or has_url_cutoff(text, "", "")
+        or _TRUNCATED_TEXT.search(text)
+        or prose.count("(") > prose.count(")")
+    )
+
+
+def is_profile_eligible(item: Knowledge, source: Source) -> bool:
+    """Exclude questions, templates, and low-value or broken fragments."""
     if (item.type or "").strip().lower() == "question":
         return False
+    if source.kind == "prompt" or _TEMPLATE_SOURCE_TITLE.search(source.title or ""):
+        return False
     statement = (item.statement or "").strip()
-    if not statement:
-        return False
-    if is_low_value_fragment(statement):
-        return False
-    return not _PROFILE_PROMPT_INSTRUCTION.match(statement)
+    return not is_low_value_fragment(statement) and not _has_invalid_profile_text(statement)
 
 
 def _add_name_tokens(names: set[str], display_name: str) -> None:
@@ -238,32 +259,18 @@ def _load_owner_names(db: Session, workspace_id: str, user_id: str | None = None
     return frozenset(names)
 
 
-def _mentions_owner_name(statement: str, owner_names: frozenset[str]) -> bool:
-    lowered = statement.lower()
-    return any(re.search(rf"\b{re.escape(name)}\b", lowered) for name in owner_names)
-
-
 def is_owner_relevant(
     item: Knowledge,
     source: Source,
     owner_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True when a canonical item describes the owner's identity, preferences, or focus."""
-    kind = (item.type or "").strip().lower()
-    if kind in _OWNER_TYPES:
+    statement = readable_statement(item.statement or "")
+    if _EXPLICIT_OWNER_SUBJECT.match(statement) or _IMPLIED_OWNER_SIGNAL.match(statement):
         return True
-    statement = (item.statement or "").strip()
-    if not statement:
-        return False
-    if owner_names and _mentions_owner_name(statement, owner_names):
+    if any(re.match(rf"{re.escape(name)}(?:['’]s)?\s+", statement, re.I) for name in owner_names):
         return True
-    if _FIRST_PERSON_UPPER_I.search(statement) or _FIRST_PERSON_SIGNAL.search(statement):
-        return True
-    if _OWNER_IDENTITY_OR_PREF_SIGNAL.search(statement):
-        return True
-    if _IMPLIED_OWNER_ACTION_SIGNAL.search(statement):
-        return True
-    if _NAMED_PERSON_HABIT_SIGNAL.match(statement):
+    if not owner_names and _NAMED_PERSON_SIGNAL.match(statement):
         return True
     return bool(_OWNER_SOURCE_TITLE_SIGNAL.search(source.title or ""))
 
@@ -272,14 +279,12 @@ def _select_profile_rows(
     rows: list[tuple[Knowledge, Source]],
     owner_names: frozenset[str] = frozenset(),
 ) -> list[tuple[Knowledge, Source]]:
-    """Filter to eligible items and prefer owner-relevant facts when any exist."""
-    eligible = [(item, source) for item, source in rows if is_profile_eligible(item)]
-    if not eligible:
-        return []
-    owner_rows = [
-        (item, source) for item, source in eligible if is_owner_relevant(item, source, owner_names)
+    """Select eligible items about the owner, even if the result is empty."""
+    return [
+        (item, source)
+        for item, source in rows
+        if is_profile_eligible(item, source) and is_owner_relevant(item, source, owner_names)
     ]
-    return owner_rows if owner_rows else eligible
 
 
 def classify_section(item: Knowledge) -> Literal["static", "dynamic"]:
@@ -408,9 +413,11 @@ def _build_with_model(
                 continue
             if not isinstance(text, str) or not text.strip():
                 continue
-            cleaned_text = text.strip()[:400]
-            if is_non_claim_fragment(cleaned_text) or _PROFILE_PROMPT_INSTRUCTION.match(
-                cleaned_text
+            cleaned_text = text.strip()
+            if (
+                len(cleaned_text) > 400
+                or is_non_claim_fragment(cleaned_text)
+                or _has_invalid_profile_text(cleaned_text)
             ):
                 continue
             seen.add(kid)
@@ -546,6 +553,8 @@ def _filter_entries_for_scope(
     raw_dynamic: list[dict[str, Any]],
     limit: int,
     now: datetime,
+    *,
+    user_id: str | None,
 ) -> tuple[list[OwnerProfileEntry], list[OwnerProfileEntry]]:
     all_ids = {
         entry["knowledge_id"]
@@ -563,12 +572,14 @@ def _filter_entries_for_scope(
             Knowledge,
         )
     ).all()
+    owner_names = _load_owner_names(db, scope.workspace_id, user_id=user_id)
     live_map: dict[str, tuple[Knowledge, Source]] = {
         item.id: (item, source)
         for item, source in live_rows
         if is_active_canonical(item, now)
-        and is_profile_eligible(item)
         and scope.may_read(source.sensitivity)
+        and is_profile_eligible(item, source)
+        and is_owner_relevant(item, source, owner_names)
     }
 
     def _hydrate(raw_entries: list[dict[str, Any]]) -> list[OwnerProfileEntry]:
@@ -580,7 +591,12 @@ def _filter_entries_for_scope(
                 continue
             item, source = live_map[kid]
             text = entry.get("text")
-            if not isinstance(text, str) or not text.strip():
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or is_non_claim_fragment(text)
+                or _has_invalid_profile_text(text.strip())
+            ):
                 text = item.statement
             seen.add(kid)
             result.append(
@@ -636,6 +652,7 @@ def get_owner_profile(
         _parse_entries(profile.dynamic_json),
         limit=max(1, min(limit, MAX_STORED_PER_SECTION)),
         now=now,
+        user_id=user_id,
     )
     return OwnerProfileRead(
         workspace_id=scope.workspace_id,
