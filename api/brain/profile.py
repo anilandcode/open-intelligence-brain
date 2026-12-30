@@ -32,9 +32,18 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .access import ReadScope
 from .database import Base
-from .extraction import looks_time_sensitive
+from .extraction import is_low_value_fragment, is_non_claim_fragment, looks_time_sensitive
 from .llm import get_chat_model
-from .models import DEFAULT_WORKSPACE_ID, Knowledge, Source, Workspace, new_id, now_utc
+from .models import (
+    DEFAULT_WORKSPACE_ID,
+    Knowledge,
+    Source,
+    User,
+    Workspace,
+    WorkspaceMember,
+    new_id,
+    now_utc,
+)
 from .services import aware_utc, is_expired
 
 log = logging.getLogger(__name__)
@@ -45,6 +54,7 @@ MAX_STORED_PER_SECTION = 100
 
 _DYNAMIC_TYPES = frozenset({"goal", "task", "plan", "project", "status", "update"})
 _STATIC_TYPES = frozenset({"preference", "belief", "principle", "lesson", "procedure", "rule"})
+_OWNER_TYPES = frozenset({"preference", "principle", "goal"})
 
 _STATIC_TYPE_PRIORITY = {
     "preference": 0,
@@ -61,7 +71,8 @@ _STATIC_TYPE_PRIORITY = {
 _STRONG_DYNAMIC_SIGNAL = re.compile(
     r"\b(?:currently|right now|at the moment|working on|building|shipping|migrating|"
     r"focusing on|this (?:week|month|quarter)|next (?:week|month|quarter)|upcoming|"
-    r"deadline|sprint|in progress|active (?:project|focus)|current (?:project|priority|focus)|"
+    r"deadline|sprint|in progress|active (?:project|focus)|"
+    r"(?:current|top|main|primary) (?:project|priority|focus|goal)|"
     r"planning to|plan(?:s|ned)? to|roadmap|launching|evaluating|investigating|debugging|"
     r"today|lately|recently)\b",
     re.IGNORECASE,
@@ -71,6 +82,45 @@ _STRONG_STATIC_SIGNAL = re.compile(
     r"\b(?:prefers?|preference|always|never|principle|based in|lives in|time\s?zone|"
     r"founder|co-founder|works at|by default|favou?rite|dislikes?|avoids?|"
     r"native language|speaks)\b",
+    re.IGNORECASE,
+)
+
+_PROFILE_PROMPT_INSTRUCTION = re.compile(
+    r"^(?:(?:system|assistant|user|developer)(?:\s+prompt)?\s*:|prompt\s*:|"
+    r"instructions?\s*:|output\s+format\s*:)"
+    r"|^(?:please\s+)?(?:"
+    r"your\s+(?:role|job|task|goal|objective)\s+is\s+to\b"
+    r"|as\s+an?\s+(?:ai|assistant|language\s+model|llm)\b"
+    r"|follow\s+these\s+(?:rules|instructions|guidelines|steps)\b"
+    r"|do\s+not\s+(?:mention|reveal|disclose|include)\s+(?:the\s+)?(?:system\s+prompt|instructions?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_FIRST_PERSON_UPPER_I = re.compile(r"\bI\b")
+_FIRST_PERSON_SIGNAL = re.compile(
+    r"\b(?:i'm|i've|i'd|i'll|my|mine|myself|(?:for|to|about|with)\s+me)\b",
+    re.IGNORECASE,
+)
+_OWNER_IDENTITY_OR_PREF_SIGNAL = re.compile(
+    r"\b(?:prefers?|preference|favou?rite|dislikes?|avoids?|personal|"
+    r"founder|co-founder|creator|based in|lives? in|located in|time\s?zone|"
+    r"native language|speaks|top priority|main priority|primary focus|"
+    r"current (?:priority|focus)|brain owner|workspace owner)\b",
+    re.IGNORECASE,
+)
+_IMPLIED_OWNER_ACTION_SIGNAL = re.compile(
+    r"^(?:currently\s+(?:building|working|shipping|focusing|negotiating|preparing|"
+    r"debugging|evaluating|migrating|launching|planning|learning|writing|exploring)\b|"
+    r"(?:working on|focusing on|planning to)\b)",
+    re.IGNORECASE,
+)
+_NAMED_PERSON_HABIT_SIGNAL = re.compile(
+    r"^(?!The\b|This\b|That\b|A\b|An\b|Every\b|Each\b|It\b|Our\b)[A-Z][a-z]+\s+"
+    r"(?:(?:always|never)\s+(?:uses?|writes?|keeps?|runs?|chooses?)|works?\s+(?:on|at|for))\b"
+)
+_OWNER_SOURCE_TITLE_SIGNAL = re.compile(
+    r"\b(?:bio|owner\s+profile|about\s+me|my\s+profile|preferences?|personal)\b",
     re.IGNORECASE,
 )
 
@@ -145,6 +195,93 @@ def is_active_canonical(item: Knowledge, now: datetime | None = None) -> bool:
     return True
 
 
+def is_profile_eligible(item: Knowledge) -> bool:
+    """Exclude questions, prompt instructions, and low-value fragments from owner profiles."""
+    if (item.type or "").strip().lower() == "question":
+        return False
+    statement = (item.statement or "").strip()
+    if not statement:
+        return False
+    if is_low_value_fragment(statement):
+        return False
+    return not _PROFILE_PROMPT_INSTRUCTION.match(statement)
+
+
+def _add_name_tokens(names: set[str], display_name: str) -> None:
+    cleaned = re.sub(r"\s+", " ", display_name).strip().lower()
+    if not cleaned:
+        return
+    if len(cleaned) >= 3:
+        names.add(cleaned)
+    first = cleaned.split(" ", 1)[0]
+    if len(first) >= 3 and first.isalpha():
+        names.add(first)
+
+
+def _load_owner_names(db: Session, workspace_id: str, user_id: str | None = None) -> frozenset[str]:
+    stmt = (
+        select(User.display_name)
+        .join(WorkspaceMember, WorkspaceMember.user_id == User.id)
+        .where(
+            WorkspaceMember.workspace_id == workspace_id,
+            User.is_active.is_(True),
+        )
+    )
+    if user_id:
+        stmt = stmt.where(User.id == user_id)
+    else:
+        stmt = stmt.where(WorkspaceMember.role == "owner")
+    names: set[str] = set()
+    for display_name in db.scalars(stmt).all():
+        if display_name:
+            _add_name_tokens(names, display_name)
+    return frozenset(names)
+
+
+def _mentions_owner_name(statement: str, owner_names: frozenset[str]) -> bool:
+    lowered = statement.lower()
+    return any(re.search(rf"\b{re.escape(name)}\b", lowered) for name in owner_names)
+
+
+def is_owner_relevant(
+    item: Knowledge,
+    source: Source,
+    owner_names: frozenset[str] = frozenset(),
+) -> bool:
+    """True when a canonical item describes the owner's identity, preferences, or focus."""
+    kind = (item.type or "").strip().lower()
+    if kind in _OWNER_TYPES:
+        return True
+    statement = (item.statement or "").strip()
+    if not statement:
+        return False
+    if owner_names and _mentions_owner_name(statement, owner_names):
+        return True
+    if _FIRST_PERSON_UPPER_I.search(statement) or _FIRST_PERSON_SIGNAL.search(statement):
+        return True
+    if _OWNER_IDENTITY_OR_PREF_SIGNAL.search(statement):
+        return True
+    if _IMPLIED_OWNER_ACTION_SIGNAL.search(statement):
+        return True
+    if _NAMED_PERSON_HABIT_SIGNAL.match(statement):
+        return True
+    return bool(_OWNER_SOURCE_TITLE_SIGNAL.search(source.title or ""))
+
+
+def _select_profile_rows(
+    rows: list[tuple[Knowledge, Source]],
+    owner_names: frozenset[str] = frozenset(),
+) -> list[tuple[Knowledge, Source]]:
+    """Filter to eligible items and prefer owner-relevant facts when any exist."""
+    eligible = [(item, source) for item, source in rows if is_profile_eligible(item)]
+    if not eligible:
+        return []
+    owner_rows = [
+        (item, source) for item, source in eligible if is_owner_relevant(item, source, owner_names)
+    ]
+    return owner_rows if owner_rows else eligible
+
+
 def classify_section(item: Knowledge) -> Literal["static", "dynamic"]:
     """Deterministically classify an approved knowledge item into static or dynamic."""
     kind = (item.type or "").strip().lower()
@@ -213,10 +350,11 @@ def _build_deterministic(
 
 
 _PROFILE_SYSTEM_PROMPT = """You organize human-approved canonical knowledge into an owner profile with two sections:
-- "static": stable facts, preferences, principles, long-term roles, rules, and evergreen decisions.
-- "dynamic": current projects, active work, recent context, temporary states, and time-sensitive plans.
+- "static": stable facts about the owner's identity, roles, preferences, principles, rules, and evergreen decisions.
+- "dynamic": the owner's current priorities, active focus, ongoing projects, temporary states, and time-sensitive plans.
 
 Rules:
+- Focus on facts about the owner (identity, priorities, preferences, roles, and active work). Omit isolated project notes, open questions, prompt instructions, and low-value fragments.
 - Use ONLY the approved knowledge items provided. Never invent, infer, or combine uncited facts.
 - Every line MUST include the exact "knowledge_id" from the input item it came from.
 - Keep each line concise (one sentence, faithfully preserving the approved meaning).
@@ -270,9 +408,14 @@ def _build_with_model(
                 continue
             if not isinstance(text, str) or not text.strip():
                 continue
+            cleaned_text = text.strip()[:400]
+            if is_non_claim_fragment(cleaned_text) or _PROFILE_PROMPT_INSTRUCTION.match(
+                cleaned_text
+            ):
+                continue
             seen.add(kid)
             item, source = by_id[kid]
-            cleaned.append(_entry_dict(item, source, text=text.strip()[:400]))
+            cleaned.append(_entry_dict(item, source, text=cleaned_text))
             if len(cleaned) >= MAX_STORED_PER_SECTION:
                 break
         return cleaned
@@ -285,7 +428,11 @@ def _build_with_model(
 
 
 def _load_active_canonical(
-    db: Session, workspace_id: str, now: datetime
+    db: Session,
+    workspace_id: str,
+    now: datetime,
+    *,
+    user_id: str | None = None,
 ) -> list[tuple[Knowledge, Source]]:
     rows = db.execute(
         select(Knowledge, Source)
@@ -296,7 +443,9 @@ def _load_active_canonical(
             Knowledge.superseded_by.is_(None),
         )
     ).all()
-    return [(item, source) for item, source in rows if is_active_canonical(item, now)]
+    active = [(item, source) for item, source in rows if is_active_canonical(item, now)]
+    owner_names = _load_owner_names(db, workspace_id, user_id=user_id)
+    return _select_profile_rows(active, owner_names)
 
 
 def rebuild_owner_profile(
@@ -310,7 +459,7 @@ def rebuild_owner_profile(
 ) -> OwnerProfile:
     """Rebuild and persist the owner profile from active approved canonical knowledge."""
     now = now or datetime.now(UTC)
-    active_rows = _load_active_canonical(db, workspace_id, now)
+    active_rows = _load_active_canonical(db, workspace_id, now, user_id=user_id)
 
     built = _build_with_model(db, workspace_id, active_rows)
     if built is None:
@@ -417,7 +566,9 @@ def _filter_entries_for_scope(
     live_map: dict[str, tuple[Knowledge, Source]] = {
         item.id: (item, source)
         for item, source in live_rows
-        if is_active_canonical(item, now) and scope.may_read(source.sensitivity)
+        if is_active_canonical(item, now)
+        and is_profile_eligible(item)
+        and scope.may_read(source.sensitivity)
     }
 
     def _hydrate(raw_entries: list[dict[str, Any]]) -> list[OwnerProfileEntry]:
