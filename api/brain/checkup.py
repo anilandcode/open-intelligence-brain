@@ -45,6 +45,7 @@ SHORT = "short"
 _NON_REPLACEABLE = frozenset({"open_question", "prompt_instruction", "link_only", "task_fragment"})
 _REPAIRABLE = frozenset({"url_cutoff", CUT_OFF, FORMATTING})
 _TERMINAL = re.compile(r"""[.!]["'”’)]*$""")
+_CLOSING_QUOTES = re.compile(r"""["'”’]+""")
 _RAW_MARKS = re.compile(r"`{2,}|~~")
 _TODO_LINE = re.compile(r"^\s*(?:[-*+]\s+)?to[ -]?do\s*:", re.I)
 
@@ -102,9 +103,25 @@ def wording_problems(statement: str, before: str, after: str) -> list[str]:
 
 
 def _suggest(content: str, start: int, statement: str) -> str | None:
+    continuation = None
     for begin, end, text in sentence_spans(content):
         if begin <= start < end:
+            suffix = content[start:end]
+            if (
+                begin < start
+                and content[start - 1] in ".!?"
+                and _CLOSING_QUOTES.fullmatch(suffix)
+                and statement.startswith(suffix)
+            ):
+                continuation = readable_statement(statement[len(suffix) :])
+                if not continuation:
+                    return None
+                tail = content[end:]
+                start = end + len(tail) - len(tail.lstrip())
+                continue
             wording = readable_statement(text)
+            if continuation is not None and not wording.startswith(continuation):
+                return None
             return wording if wording != statement and 3 <= len(wording) <= 5_000 else None
     return None
 
