@@ -749,6 +749,10 @@ def cleanup_report_scoped(
         )
 
 
+class KnowledgeNotFound(ValueError):
+    pass
+
+
 def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
     item = db.scalar(
         scope.apply(
@@ -758,7 +762,7 @@ def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
     )
     if item is None:
         # Same answer for "missing" and "not yours to read", like the REST API.
-        raise ValueError("Knowledge not found")
+        raise KnowledgeNotFound("Knowledge not found")
     return item
 
 

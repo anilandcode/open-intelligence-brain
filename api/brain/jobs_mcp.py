@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field, JsonValue, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from sqlalchemy.orm import Session
 
 from .access import AccessDenied, WorkspaceAccess, set_workspace_context
@@ -37,6 +37,10 @@ from .jobs import (
     resume_job,
 )
 from .timeline import EventType, TimelineClock, TimelineEvent, TimelineQuery, query_timeline
+
+
+class TimelineResult(BaseModel):
+    events: list[TimelineEvent]
 
 
 def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], WorkspaceAccess]):
@@ -106,7 +110,7 @@ def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], Wo
         until: datetime | None = None,
         clock: TimelineClock = "occurred_at",
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
-    ) -> list[TimelineEvent]:
+    ) -> TimelineResult:
         """Read authorized history by occurrence time or recording time."""
         try:
             query = TimelineQuery(
@@ -114,7 +118,7 @@ def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], Wo
             )
         except ValidationError as exc:
             raise ToolError("since must precede until") from exc
-        return run(query_timeline, query, job_id)
+        return TimelineResult(events=run(query_timeline, query, job_id))
 
     @server.tool(title="Checkpoint a shared-context job", annotations=write)
     def job_checkpoint(

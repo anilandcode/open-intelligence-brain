@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .access import AccessDenied, WorkspaceAccess, set_workspace_context
@@ -42,6 +42,14 @@ from .work import (
 )
 
 
+class AgentList(BaseModel):
+    agents: list[AgentRead]
+
+
+class PersonaList(BaseModel):
+    personas: list[PersonaSummaryRead]
+
+
 def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], WorkspaceAccess]):
     read_only = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     write = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -61,18 +69,18 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
                 raise ToolError(str(detail)) from exc
 
     @server.tool(title="List built-in agents", annotations=read_only)
-    def agent_list() -> list[AgentRead]:
+    def agent_list() -> AgentList:
         """List the agents a run can use and what each is allowed to do."""
-        return run(list_agents)
+        return AgentList(agents=run(list_agents))
 
     @server.tool(title="List specialist personas", annotations=read_only)
     def persona_list(
         query: str | None = None,
         division: str | None = None,
         limit: Annotated[int, Field(ge=1, le=100)] = 30,
-    ) -> list[PersonaSummaryRead]:
+    ) -> PersonaList:
         """Browse specialist prompt templates without running an agent."""
-        return run(lambda _db, _access: list_personas(query, division, limit))
+        return PersonaList(personas=run(lambda _db, _access: list_personas(query, division, limit)))
 
     @server.tool(title="Get a specialist persona", annotations=read_only)
     def persona_get(
