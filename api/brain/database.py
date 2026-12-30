@@ -2,6 +2,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import get_settings
@@ -11,14 +12,37 @@ class Base(DeclarativeBase):
     pass
 
 
+def _configure_sqlite_connection(dbapi_connection, connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+    finally:
+        cursor.close()
+
+
 def _create_engine():
-    database_url = get_settings().database_url
-    if database_url.startswith("sqlite"):
-        path = database_url.removeprefix("sqlite:///")
-        if path and path != ":memory:":
+    settings = get_settings()
+    url = make_url(settings.database_url)
+    if url.get_backend_name() == "sqlite":
+        path = url.database
+        file_backed = bool(
+            path and path not in {":memory:", "file::memory:"} and url.query.get("mode") != "memory"
+        )
+        if file_backed and not (path.startswith("file:") and url.query.get("uri") == "true"):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        return create_engine(database_url, connect_args={"check_same_thread": False})
-    return create_engine(database_url, pool_pre_ping=True)
+        sqlite_engine = create_engine(url, connect_args={"check_same_thread": False})
+        if file_backed:
+            event.listen(sqlite_engine, "connect", _configure_sqlite_connection)
+        return sqlite_engine
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
 
 
 engine = _create_engine()

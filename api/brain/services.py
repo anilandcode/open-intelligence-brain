@@ -1888,7 +1888,8 @@ def search_knowledge_scored(
     # historical/time-travel queries (as_of / include_superseded) use the
     # full-status scored query below so superseded items are never omitted.
     # Filters apply after ranking, so rank a wider pool when they are set.
-    pool = min(limit * 5, 200) if filters else limit
+    has_user_filters = bool(knowledge_type or tag or entity_id)
+    pool = min(limit * 5, 200) if has_user_filters else limit
     if as_of is None and not include_superseded:
         ranked = (
             search_fts_scored(db, query, limit=pool, scope=scope)
