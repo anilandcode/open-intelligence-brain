@@ -13,6 +13,7 @@ Install the API package (`open-intelligence-brain`, Python 3.12 or later) from a
 | `open-brain mcp` | Starts the stdio MCP server with the personal data directory and credential. |
 | `open-brain mcp-config` | Prints a client configuration for that personal stdio server. |
 | `open-brain profile` | Prints the maintained profile. `--limit` defaults to 25 entries per section; `--rebuild` refreshes it and `--json` emits JSON. |
+| `open-brain cleanup-report` | Audits an existing local database without changing it. Use `--data-dir` to select the database directory, `--workspace` for a workspace slug or ID, `--unreviewed-only` to skip reviewed items, and `--json` for JSON output. `--limit` defaults to 100 (1–500). |
 | `open-brain vault rotate` | Rewraps vault entries under the active key using the configured backend database. Use `--dry-run` to count candidates without changing them. See [vault operations](security-hardening-ops.md). |
 | `open-brain-mcp` | Runs the stdio MCP server directly using the API package's environment/configuration. No local personal-server wrapper. |
 

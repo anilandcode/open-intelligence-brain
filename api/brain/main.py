@@ -49,7 +49,14 @@ from .chat_imports import (
     conversation_title,
     read_export,
 )
-from .checkup import build_checkup, list_retired, restore_knowledge, retire_knowledge
+from .checkup import (
+    build_checkup,
+    build_cleanup_report,
+    cleanup_report_view,
+    list_retired,
+    restore_knowledge,
+    retire_knowledge,
+)
 from .config import get_settings
 from .connections_api import router as connections_router
 from .connectors import ConnectorError, ingest_fetched
@@ -189,6 +196,7 @@ from .schemas import (
     ChatResponse,
     CheckupItemRead,
     CheckupRead,
+    CleanupReportRead,
     ConnectorIngestRequest,
     DeletionPreview,
     DeletionResult,
@@ -2423,6 +2431,21 @@ def knowledge_checkup(
             CheckupItemRead(knowledge=view, problems=row.problems, suggestion=row.suggestion)
             for view, row in zip(views, report.items, strict=True)
         ],
+    )
+
+
+@app.get("/api/v1/knowledge/cleanup-report", response_model=CleanupReportRead)
+def knowledge_cleanup_report(
+    limit: int = Query(default=100, ge=1, le=500),
+    include_reviewed: bool = Query(default=True),
+    access: WorkspaceAccess = Depends(resolve_access),
+    scope: ReadScope = Depends(read_scope),
+    db: Session = Depends(get_db),
+):
+    """Report legacy cleanup candidates for human review without making changes."""
+    require_any_scope(access, "brain:read")
+    return cleanup_report_view(
+        build_cleanup_report(db, scope, limit, include_reviewed=include_reviewed)
     )
 
 

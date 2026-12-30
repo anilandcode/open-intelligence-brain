@@ -394,6 +394,22 @@ class CheckupRead(BaseModel):
     items: list[CheckupItemRead] = Field(default_factory=list)
 
 
+class CleanupItemRead(BaseModel):
+    knowledge_id: str
+    source_id: str
+    statement: str
+    reasons: list[str]
+    recommended_action: Literal["retire", "supersede"]
+    suggestion: str | None
+
+
+class CleanupReportRead(BaseModel):
+    scanned: int
+    flagged: int
+    by_reason: dict[str, int]
+    items: list[CleanupItemRead]
+
+
 class RetireRequest(BaseModel):
     reason: str = Field(default="", max_length=1_000)
 
