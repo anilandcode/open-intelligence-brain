@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.19.1] - 2026-12-30
+
+- Fix cleanup report sentence matching when a stored fragment starts with the previous sentence's closing quote (#130).
+- Skip PostgreSQL parity for version-only release PRs and split other PostgreSQL parity runs across eight CI jobs (#127, #128).
+
 ## [2.19.0] - 2026-12-30
 
 - Add a read-only legacy data cleanup report for reviewing existing knowledge without changing it (#123).
