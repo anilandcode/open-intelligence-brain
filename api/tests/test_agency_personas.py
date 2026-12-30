@@ -1,3 +1,4 @@
+import json
 from importlib.resources import files
 
 import pytest
@@ -92,10 +93,16 @@ def test_persona_tools_on_hosted_mcp(client, headers):
     tools = {row["name"]: row for row in _rpc(client, principal).json()["result"]["tools"]}
     for name in ("persona_list", "persona_get"):
         assert tools[name]["annotations"]["readOnlyHint"] is True
-    matches = _mcp_result(
-        _rpc(client, principal, "persona_list", query=SLUG, division="product", limit=1)
-    )
-    assert [row["slug"] for row in matches["result"]] == [SLUG]
+    response = _rpc(client, principal, "persona_list", query=SLUG, division="product", limit=1)
+    matches = _mcp_result(response)
+    assert [row["slug"] for row in matches["personas"]] == [SLUG]
+    for params in ({"division": "product", "limit": 2}, {"query": "No such persona"}):
+        response = _rpc(client, principal, "persona_list", **params)
+        personas = _mcp_result(response)
+        assert len(personas["personas"]) == params.get("limit", 0)
+        [block] = response.json()["result"]["content"]
+        assert block["type"] == "text"
+        assert json.loads(block["text"]) == personas
     row = _mcp_result(_rpc(client, principal, "persona_get", slug=SLUG, job_id="job_123"))
     assert row["rendered_prompt"].endswith("Job ID: job_123")
     error = _rpc(client, principal, "persona_get", slug="missing").json()["result"]

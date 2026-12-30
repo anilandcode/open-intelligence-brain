@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from mcp import Client
 from sqlalchemy import func, select
@@ -5,6 +7,21 @@ from sqlalchemy import func, select
 from brain.database import SessionLocal
 from brain.mcp_server import mcp
 from brain.models import Knowledge, Proposal
+
+
+@pytest.mark.asyncio
+async def test_agent_list_mcp_returns_one_json_object(client):
+    async with Client(mcp, raise_exceptions=True) as mcp_client:
+        result = await mcp_client.call_tool("agent_list", {})
+    assert not result.is_error
+    [block] = result.content
+    assert block.type == "text"
+    assert json.loads(block.text) == result.structured_content
+    assert {agent["key"] for agent in result.structured_content["agents"]} == {
+        "researcher",
+        "summarizer",
+        "verifier",
+    }
 
 
 @pytest.mark.asyncio

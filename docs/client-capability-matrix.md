@@ -29,7 +29,7 @@ real; a model-initiated `tools/call` from inside each product is not shown.
 | Gemini CLI 0.74.1 | Yes | Not tested | Through its shell | Bearer header; OAuth | Driven (bearer); OAuth replayed |
 | Grok Build 1.0.116 | Yes | Yes | Through its shell | Bearer header; OAuth | Driven (bearer, stdio); OAuth replayed |
 | Hermes Agent 0.19.0 | Yes, needs the `mcp` extra | Not tested | Through its shell | Bearer header with `${ENV}`; OAuth | Driven (bearer); OAuth replayed |
-| Antigravity | Yes per docs | Yes per docs | Through its shell | Bearer header; OAuth | Replayed + documented. Not driven: needs a Google sign-in |
+| Antigravity | Yes | Yes per docs | Through its shell | Bearer header; OAuth | Hosted Bearer tested live; OAuth replayed |
 | ChatGPT | Yes per docs, public HTTPS only | No | No | OAuth only | Replayed + documented. Not driven: needs a ChatGPT account |
 | Google Gemini app | Yes per docs, public HTTPS only | No | No | OAuth only | Replayed + documented. Not driven: needs a US personal Google account |
 | grok.com | Yes per docs, public HTTPS only | No | No | OAuth | Replayed + documented. Not driven: needs an xAI account |
@@ -181,8 +181,10 @@ still works but is no longer needed. Evidence: [`hermes.txt`](eval/client-matrix
 
 ### Antigravity
 
-Not driven: the app needs a Google sign-in. From
-[Antigravity's MCP docs](https://antigravity.google/docs/mcp/), add this to
+For the verified App and IDE setup and the Open Brain key scopes, see
+[Antigravity onboarding](agent-integrations.md#antigravity). To configure
+direct Bearer auth manually, follow [Antigravity's MCP docs](https://antigravity.google/docs/mcp/)
+and add this to
 `~/.gemini/config/mcp_config.json` (or `<workspace>/.agents/mcp_config.json`):
 
 ```json
@@ -196,12 +198,12 @@ Not driven: the app needs a Google sign-in. From
 }
 ```
 
-Or in the app: MCP Servers, Add MCP Server, Custom, enter the URL, leave OAuth client
-on Automatic, then Authenticate. Antigravity requires Streamable HTTP (which `/mcp`
-is), finds the server through `/.well-known/oauth-protected-resource`, and registers
-dynamically with redirect URI `https://antigravity.google/oauth-callback`. The probe
-replays that exact registration and it passes. Header values are static; `${VAR}`
-expansion is not documented for this file.
+Either `serverUrl` or `url` works. Header values are static; `${VAR}` expansion
+is not documented for this file. Antigravity requires Streamable HTTP (which
+`/mcp` is). To use OAuth instead of a Bearer header, leave the OAuth client on
+**Automatic** and choose **Authenticate**. Antigravity discovers the server through
+`/.well-known/oauth-protected-resource` and registers with redirect URI
+`https://antigravity.google/oauth-callback`. The probe replays that registration.
 
 ### ChatGPT
 

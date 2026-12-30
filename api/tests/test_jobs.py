@@ -116,6 +116,35 @@ def _mcp_result(response):
     return result["structuredContent"]
 
 
+def test_timeline_mcp_returns_one_json_object(client, headers):
+    key, _ = _mint(client, headers)
+    token = key["principal"]
+    job = _create(client, headers)
+    assert _checkpoint(client, headers, job["id"]).status_code == 200
+    response = _rpc(client, token, "timeline_query", job_id=job["id"])
+    timeline = _mcp_result(response)
+    assert len(timeline["events"]) == 2
+    assert {event["event_type"] for event in timeline["events"]} == {"job_created", "checkpoint"}
+    [block] = response.json()["result"]["content"]
+    assert block["type"] == "text"
+    assert json.loads(block["text"]) == timeline
+
+    response = _rpc(client, token, "timeline_query", job_id=job["id"], event_type="transcript")
+    assert _mcp_result(response) == {"events": []}
+    [block] = response.json()["result"]["content"]
+    assert json.loads(block["text"]) == {"events": []}
+
+    error = _rpc(
+        client,
+        token,
+        "timeline_query",
+        since="2026-03-02T00:00:00Z",
+        until="2026-03-01T00:00:00Z",
+    ).json()["result"]
+    assert error["isError"]
+    assert "since must precede until" in error["content"][0]["text"]
+
+
 def test_cross_client_exit_gate(client, headers):
     _, claude = _mint(client, headers, name="Claude Code")
     _, codex = _mint(client, headers, name="Codex")

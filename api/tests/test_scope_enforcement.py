@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import func, select
 
 from brain import __version__
@@ -614,7 +615,7 @@ def test_hosted_mcp_read_tools_require_operation_scopes(client, headers, hosted_
     hosted_caller(_scoped_key(client, headers, ["sources:write"]))
 
     with pytest.raises(
-        PermissionError,
+        ToolError if tool_name == "get_knowledge" else PermissionError,
         match=re.escape(f"This credential lacks scope {_READ_TOOL_SCOPES[tool_name]}"),
     ):
         _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])

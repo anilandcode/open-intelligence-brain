@@ -81,6 +81,39 @@ GET /.well-known/oauth-authorization-server
 GET /.well-known/oauth-protected-resource/mcp
 ```
 
+#### Antigravity
+
+Use the hosted Streamable HTTP URL (`https://brain.trulyagentic.io/mcp` for
+Open Brain's hosted instance). For direct Bearer auth, create a workspace
+`brn_live_...` key under **API Keys** in the Open Brain console and select
+the scopes for the flows you want:
+
+| Flow | Key scopes |
+| --- | --- |
+| Two-way knowledge and source capture | `brain:read` to search and retrieve approved knowledge, `brain:ask` for grounded answers, and `sources:write` for `capture_source`. Add `sources:read` to search raw source text. |
+| Shared jobs and timeline | `memory:read` to list, inspect, resume, and query history; `memory:write` to create jobs. Checkpointing needs both. Add `brain:read` for approved knowledge on resume and approval events in the timeline, and `sources:read` for source and transcript events. |
+| Scratchpad | `memory:read` to read notes and `memory:write` to write them. Add `sources:write` to promote a note for human review. |
+| External worker | `memory:read` and `work:execute` to list, claim, heartbeat, submit, and release work. On the dispatcher's key, use `memory:read` and `turns:execute` to dispatch and `turns:read` to list agent definitions and read runs. |
+
+Choose an **Internal** or **Private** sensitivity ceiling for capture and
+scratchpad use; a public-only key cannot write them. If you pass a sensitivity
+to `capture_source`, it must match the key's effective ceiling. To discover
+provider tools with `find_tools`, also enable `tools:run`; only tools granted
+to the key are visible.
+
+- **Antigravity App:** Go to **Plugins → Installed → MCP Servers**, click
+  **+** and choose **Custom**. Paste the **Server URL** and click **Continue**.
+  Confirm the **Name** is `open-brain` and leave **OAuth client** on
+  **Automatic**. Under **Other options → + Add extra header**, add
+  `Authorization` with the value `Bearer YOUR_BRAIN_KEY`, then click **Add**.
+- **Layout gotcha:** **Settings → General → Interface Layout → Knowledge Work**
+  hides **MCP Servers** under **Plugins → Installed**. Switch to
+  **Software Engineering**, or use `agy mcp add` or edit `mcp_config.json`.
+- **Antigravity IDE:** Open the **…** menu at the top of the agent side panel,
+  then **MCP Servers → Manage MCP Servers → View raw config**. Both
+  `serverUrl` and `url` work in the server entry. You can also use
+  `agy mcp add`. See the [Antigravity config example](client-capability-matrix.md#antigravity).
+
 Feature flags / env:
 
 | Env | Default | Purpose |

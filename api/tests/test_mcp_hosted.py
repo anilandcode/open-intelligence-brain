@@ -13,6 +13,7 @@ from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
+from test_jobs import _approved, _mint, _rpc
 
 from brain import mcp_hosted
 from brain.access import ReadScope
@@ -268,6 +269,90 @@ class TestHostedMcpToolsWithBearer:
             _caller_scope()
 
 
+def _tool_reply(client, token, name, **arguments):
+    response = _rpc(client, token, name, **arguments)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]
+
+
+def _tool_json(reply):
+    assert not reply.get("isError"), reply
+    [block] = reply["content"]
+    assert block["type"] == "text"
+    return json.loads(block["text"])
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "scope"),
+    [
+        ("find_tools", {}, "tools:run"),
+        ("scratch_write", {"content": "A working note."}, "memory:write"),
+        (
+            "capture_source",
+            {"title": "Capture notes", "content": "This source has enough content for capture."},
+            "sources:write",
+        ),
+        ("get_knowledge", {"knowledge_id": "missing"}, "brain:read"),
+    ],
+)
+def test_hosted_tool_scope_error_is_informative(client, headers, name, arguments, scope):
+    key, _ = _mint(client, headers, scopes=["memory:read"])
+    reply = _tool_reply(client, key["principal"], name, **arguments)
+    assert reply["isError"]
+    [block] = reply["content"]
+    assert block["type"] == "text"
+    assert f"This credential lacks scope {scope}" in block["text"]
+
+
+def test_hosted_intake_success_and_ceiling_errors(client, headers):
+    key, _ = _mint(
+        client, headers, scopes=["memory:write", "sources:write"], max_sensitivity="internal"
+    )
+    token = key["principal"]
+    content = "We decided to file this source for human review."
+    arguments = {"title": "Capture notes", "content": content}
+    refused = _tool_reply(client, token, "capture_source", **arguments, sensitivity="private")
+    assert refused["isError"]
+    assert (
+        "Capture sensitivity must match the caller's read ceiling" in refused["content"][0]["text"]
+    )
+    capture = _tool_json(_tool_reply(client, token, "capture_source", **arguments))
+    assert capture["status"] == "awaiting_review"
+    note = _tool_json(_tool_reply(client, token, "scratch_write", content=content))
+    assert note["content"] == content
+
+    public_key, _ = _mint(client, headers, scopes=["memory:write"], max_sensitivity="public")
+    refused = _tool_reply(client, public_key["principal"], "scratch_write", content=content)
+    assert refused["isError"]
+    assert "Scratch notes need at least an internal ceiling" in refused["content"][0]["text"]
+
+
+def test_hosted_knowledge_lookup_hides_missing_and_unreadable_ids(client, headers):
+    knowledge_id = _approved(
+        client, headers, "private", "We decided to use synthetic notes for this test."
+    )
+    reader, _ = _mint(client, headers, scopes=["brain:read"])
+    visible = _tool_json(
+        _tool_reply(client, reader["principal"], "get_knowledge", knowledge_id=knowledge_id)
+    )
+    assert visible["knowledge_id"] == knowledge_id
+
+    limited, _ = _mint(client, headers, scopes=["brain:read"], max_sensitivity="internal")
+    with SessionLocal() as db:
+        workspace = Workspace(id=new_id("ws"), slug="isolated", name="Isolated workspace")
+        db.add(workspace)
+        db.flush()
+        other_token, _ = create_api_credential(db, workspace, role="admin", scopes=["brain:read"])
+        db.commit()
+    for token, lookup_id in (
+        (reader["principal"], "missing"),
+        (limited["principal"], knowledge_id),
+        (other_token, knowledge_id),
+    ):
+        reply = _tool_reply(client, token, "get_knowledge", knowledge_id=lookup_id)
+        assert _tool_json(reply) == {"found": False, "knowledge_id": lookup_id}
+
+
 def _hosted_tool(name, **arguments):
     tool = build_hosted_mcp()._tool_manager.get_tool(name)
     assert tool is not None
@@ -469,6 +554,11 @@ class TestHostedMcpProviderTools:
         tools = _hosted_tool("find_tools", query="gmail", plugin="google")
         names = {tool["name"] for tool in tools}
         assert names == {"GOOGLE_GMAIL_SEARCH", "GOOGLE_GMAIL_CREATE_DRAFT"}
+        reply = _tool_reply(
+            client, hosted_tool_access["raw_key"], "find_tools", query="gmail", plugin="google"
+        )
+        assert not reply.get("isError"), reply
+        assert {json.loads(block["text"])["name"] for block in reply["content"]} == names
         schema = _hosted_tool("get_tool_schema", tool_name="GOOGLE_GMAIL_SEARCH")
         assert schema["input_schema"]["type"] == "object"
 
@@ -558,8 +648,11 @@ class TestHostedMcpProviderTools:
                 )
             )
             db.commit()
-        with pytest.raises(ValueError, match="not_found"):
-            _hosted_tool("action_status", staged_action_id="sta_other_caller")
+        for lookup_id in ("sta_other_caller", "sta_missing"):
+            reply = _tool_reply(
+                client, hosted_tool_access["raw_key"], "action_status", staged_action_id=lookup_id
+            )
+            assert _tool_json(reply) == {"found": False, "staged_action_id": lookup_id}
 
 
 class TestOAuthConsentFlow:
