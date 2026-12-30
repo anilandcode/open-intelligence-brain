@@ -143,6 +143,40 @@ def test_model_claims_become_proposals_pinned_to_exact_quotes(client, headers):
     assert revisions[0]["source_excerpt"] == billing["source_excerpt"]
 
 
+def test_model_intake_filters_check_claim_type_wording_and_evidence(client, headers):
+    fact = "The billing team publishes its runbook at https://example.com/runbook."
+    question = "When will the billing migration start?"
+    prompt = "Please summarize the migration plan for the billing team."
+    link = "[Detailed documentation about the migration](https://example.com/docs)"
+    set_chat_model(
+        ScriptedModel(
+            [
+                {
+                    "claims": [
+                        {"statement": fact, "type": "fact", "quote": fact},
+                        {
+                            "statement": "The billing migration has an open date",
+                            "type": "question",
+                            "quote": fact,
+                        },
+                        {"statement": question, "type": "fact", "quote": fact},
+                        {"statement": prompt, "type": "fact", "quote": fact},
+                        {"statement": link, "type": "fact", "quote": fact},
+                        {"statement": "The first phase starts next month.", "quote": question},
+                        {"statement": "The plan is ready for the billing team.", "quote": prompt},
+                        {"statement": "The migration documentation is approved.", "quote": link},
+                    ]
+                }
+            ]
+        )
+    )
+    source = _capture(client, headers, "\n".join([question, prompt, link, fact]))
+    assert source["proposal_count"] == 1
+    [proposal] = _pending(client, headers)
+    assert proposal["statement"] == proposal["source_excerpt"] == fact
+    assert proposal["rationale"].startswith("Claim extracted by scripted-test-model")
+
+
 def test_model_failure_falls_back_to_deterministic_extraction(client, headers):
     set_chat_model(ScriptedModel([None]))
     source = _capture(client, headers, NOTE)

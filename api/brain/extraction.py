@@ -209,7 +209,25 @@ def parse_tags(raw: str | None) -> list[str]:
 # and an unreviewable queue defeats the approval gate it exists to feed.
 
 _HEADING = re.compile(r"^\s*#{1,6}\s")
-_URL = re.compile(r"https?://\S+")
+_URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_LINK_ONLY = re.compile(
+    r"""!?\[[^\]\n]*\]\(\s*(?:<[^>\n]+>|[^()\s]+(?:\([^()\s]*\)[^()\s]*)*)"""
+    r"""(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)[\s`*_~"'“”‘’\]})>.,;:!?]*"""
+)
+_PROMPT_DIRECTIVE = re.compile(
+    r"^(?:(?:system|assistant|user|developer)(?: prompt)?\s*:\s*)?(?:please\s+)?(?:"
+    r"you are (?:an?|the|now)\b|act as\b|pretend (?:to be|you are)\b"
+    r"|(?:ignore|disregard|forget)\s+(?:(?:all|the|any|your)\s+)*"
+    r"(?:previous|prior|above|earlier|system)\s+(?:instructions?|prompts?|messages?)\b"
+    r"|(?:respond|reply|answer)\s+(?:only\s+)?(?:in|with|as)\s+(?:a\s+)?(?:valid\s+)?"
+    r"(?:json|xml|yaml|markdown|plain text|bullet points|one sentence|short paragraph)\b"
+    r"|(?:return|output)\s+(?:only\s+)?(?:valid\s+)?(?:json|xml|yaml|markdown)\b"
+    r"|(?:summari[sz]e|rewrite|translate)\s+\w"
+    r"|(?:write|draft|generate|create)\s+(?:me\s+)?(?:an?|the)\s+"
+    r"(?:summary|response|reply|email|essay|paragraph|story|poem|report|prompt|script)\b"
+    r")",
+    re.IGNORECASE,
+)
 _CLAIM_SIGNAL = re.compile(
     r"\b(?:because|decided|decision|chose|learned|lesson|realized|should|must|"
     r"always|never|prefer|believe|means|principle|rule|policy|costs?|price|"
@@ -217,19 +235,26 @@ _CLAIM_SIGNAL = re.compile(
 )
 
 
-def is_low_value_fragment(text: str) -> bool:
-    """Spans that are note structure rather than a statement of knowledge.
+def is_non_claim_fragment(text: str) -> bool:
+    """Whether a fragment is a question, prompt directive or link without prose."""
+    fragment = _LEADING_MARKS.sub("", text.strip()).lstrip(" \t`*_~\"'“”‘’({<")
+    prose = fragment.lstrip("[")
+    trailing = " \t`*_~\"'“”‘’]})>"
+    if _LINK_ONLY.fullmatch(fragment):
+        return True
+    if _URL.fullmatch(prose.rstrip(trailing + ".,;:!?")):
+        return True
+    return prose.rstrip(trailing).endswith("?") or bool(_PROMPT_DIRECTIVE.match(prose))
 
-    Markdown headings, lead-in lines ending in a colon, table rows, bare links
-    and lines that are mostly symbols or numbers. Like task lines they remain
-    evidence spans; they just never become proposals.
-    """
+
+def is_low_value_fragment(text: str) -> bool:
+    """Spans that remain evidence but are not useful standalone proposals."""
     stripped = text.strip()
     if not stripped or is_task_fragment(stripped):
         return True
     if _HEADING.match(stripped) or stripped.endswith(":"):
         return True
-    if stripped.count("|") >= 2:
+    if stripped.count("|") >= 2 or is_non_claim_fragment(stripped):
         return True
     without_urls = _URL.sub("", stripped).strip()
     if len(without_urls) < 20:

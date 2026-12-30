@@ -214,7 +214,8 @@ def extract_candidates(content: str) -> list[tuple[str, str]]:
         if 35 <= len(text) <= 600 and not is_low_value_fragment(text)
     ]
     unique = list(dict.fromkeys(candidates))
-    return [(classify_statement(text), text) for text in unique[:8]]
+    typed = [(classify_statement(text), text) for text in unique]
+    return [(kind, text) for kind, text in typed if kind != "question"][:8]
 
 
 def _conflict_key(statement: str) -> tuple[set[str], bool, str]:
@@ -489,6 +490,8 @@ def add_source_version(
                 continue
             statement = readable_statement(text)
             kind = classify_statement(statement)
+            if kind == "question":
+                continue
             said_suffix = f" Said by {span.speaker} in the transcript." if span.speaker else ""
             candidates.append(
                 _Candidate(

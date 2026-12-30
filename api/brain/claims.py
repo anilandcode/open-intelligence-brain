@@ -25,7 +25,12 @@ from sqlalchemy.orm import Session
 from .access import ReadScope
 from .config import get_settings
 from .entities import EntityRef, clean_refs
-from .extraction import is_near_duplicate, looks_time_sensitive, statement_terms
+from .extraction import (
+    is_near_duplicate,
+    is_non_claim_fragment,
+    looks_time_sensitive,
+    statement_terms,
+)
 from .llm import ChatModel
 from .models import Knowledge
 
@@ -63,7 +68,8 @@ claim is about, each with "kind" one of: person, company, project, topic. Use th
 fullest name the passage gives. Leave it empty when the claim names none.
 - "time_sensitive" is true when the claim is likely to change: prices, amounts, \
 roles and owners, plans, dates, or the current state of something.
-- Skip headings, to-do items, greetings, boilerplate and anything trivial or temporary.
+- Skip headings, to-do items, greetings, boilerplate, open questions, prompt instructions, \
+standalone links and anything trivial or temporary.
 - Return {"claims": []} when nothing is worth keeping."""
 
 
@@ -159,14 +165,19 @@ def extract_claims(content: str, model: ChatModel | None) -> list[Claim] | None:
             statement = re.sub(r"\s+", " ", str(raw.get("statement", ""))).strip()
             if not 12 <= len(statement) <= 1_000:
                 continue
+            kind = _clean_type(raw.get("type"), statement)
+            if kind == "question" or is_non_claim_fragment(statement):
+                continue
             located = locate_quote(text, str(raw.get("quote", "")))
             if located is None:
                 log.info("dropped a model claim whose quote is not in the source")
                 continue
+            if is_non_claim_fragment(text[located[0] : located[1]]):
+                continue
             claims.append(
                 Claim(
                     statement=statement,
-                    type=_clean_type(raw.get("type"), statement),
+                    type=kind,
                     start=offset + located[0],
                     end=offset + located[1],
                     confidence=_confidence(raw.get("confidence")),
