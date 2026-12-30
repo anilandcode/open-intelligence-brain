@@ -214,6 +214,9 @@ _LINK_ONLY = re.compile(
     r"""!?\[[^\]\n]*\]\(\s*(?:<[^>\n]+>|[^()\s]+(?:\([^()\s]*\)[^()\s]*)*)"""
     r"""(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)[\s`*_~"'“”‘’\]})>.,;:!?]*"""
 )
+_LINK_OPEN = re.compile(r"!?\[[^\]\n]*\]\(")
+_URL_END = re.compile(r"(?:https?:/{0,2}|www\.)$|(?:https?://|www\.)\S*(?:…|\.{3})$", re.I)
+_DOMAIN_CONTINUATION = re.compile(r"^[a-z0-9-]+(?::\d+)?/", re.I)
 _PROMPT_DIRECTIVE = re.compile(
     r"^(?:(?:system|assistant|user|developer)(?: prompt)?\s*:\s*)?(?:please\s+)?(?:"
     r"you are (?:an?|the|now)\b|act as\b|pretend (?:to be|you are)\b"
@@ -237,14 +240,41 @@ _CLAIM_SIGNAL = re.compile(
 
 def is_non_claim_fragment(text: str) -> bool:
     """Whether a fragment is a question, prompt directive or link without prose."""
+    return bool(non_claim_reasons(text))
+
+
+def non_claim_reasons(text: str) -> list[str]:
     fragment = _LEADING_MARKS.sub("", text.strip()).lstrip(" \t`*_~\"'“”‘’({<")
     prose = fragment.lstrip("[")
     trailing = " \t`*_~\"'“”‘’]})>"
-    if _LINK_ONLY.fullmatch(fragment):
+    if _LINK_ONLY.fullmatch(fragment) or _URL.fullmatch(prose.rstrip(trailing + ".,;:!?")):
+        return ["link_only"]
+    reasons = []
+    if prose.rstrip(trailing).endswith("?"):
+        reasons.append("open_question")
+    if _PROMPT_DIRECTIVE.match(prose):
+        reasons.append("prompt_instruction")
+    return reasons
+
+
+def is_heading_or_label(text: str) -> bool:
+    return bool(_HEADING.match(text) or text.rstrip().endswith(":"))
+
+
+def has_url_cutoff(text: str, before: str, after: str) -> bool:
+    text = text.strip()
+    if _LINK_OPEN.search(_MARKDOWN_LINK.sub("", text)):
+        # The general link matcher also accepts a Markdown title and angle brackets.
+        if any(not _LINK_ONLY.match(text, match.start()) for match in _LINK_OPEN.finditer(text)):
+            return True
+    if _URL_END.search(text):
         return True
-    if _URL.fullmatch(prose.rstrip(trailing + ".,;:!?")):
+    last_word = text.split()[-1] if text else ""
+    if re.match(r"[\w/.?#&=-]", after) and _URL.match(last_word.lstrip("([<")):
         return True
-    return prose.rstrip(trailing).endswith("?") or bool(_PROMPT_DIRECTIVE.match(prose))
+    if re.search(r"[\w-]+\.$", text) and _DOMAIN_CONTINUATION.match(after):
+        return True
+    return before in (".", "/") and bool(_DOMAIN_CONTINUATION.match(text))
 
 
 def is_low_value_fragment(text: str) -> bool:
@@ -252,7 +282,7 @@ def is_low_value_fragment(text: str) -> bool:
     stripped = text.strip()
     if not stripped or is_task_fragment(stripped):
         return True
-    if _HEADING.match(stripped) or stripped.endswith(":"):
+    if is_heading_or_label(stripped):
         return True
     if stripped.count("|") >= 2 or is_non_claim_fragment(stripped):
         return True

@@ -46,6 +46,7 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
             "ask_brain",
             "brain_status",
             "capture_source",
+            "cleanup_report",
             "context_pack",
             "entity_profile",
             "get_knowledge",
@@ -74,6 +75,7 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
         for read_only_name in (
             "ask_brain",
             "brain_status",
+            "cleanup_report",
             "context_pack",
             "entity_profile",
             "get_knowledge",

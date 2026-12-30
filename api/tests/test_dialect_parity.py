@@ -30,6 +30,7 @@ from sqlalchemy.orm import sessionmaker
 
 from brain import mcp_server, migrate
 from brain.access import ReadScope, WorkspaceAccess, ensure_default_workspace, grant_workspace
+from brain.checkup import build_cleanup_report
 from brain.database import Base
 from brain.entities import create_entity, merge_entities, update_entity
 from brain.extraction import EXTRACTED_RATIONALE
@@ -45,8 +46,10 @@ from brain.jobs import (
 from brain.models import (
     EpisodicEvent,
     Knowledge,
+    KnowledgeRevision,
     Proposal,
     Source,
+    SourceSpan,
     SourceVersion,
     Workspace,
     new_id,
@@ -68,6 +71,7 @@ from brain.retrieval import (
 from brain.schemas import SourceCreate
 from brain.services import (
     approve_proposal,
+    content_hash,
     create_source_with_proposals,
     reindex_knowledge_embeddings,
     search_knowledge,
@@ -236,6 +240,87 @@ def pg_db():
     with admin.connect() as conn:
         conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
     admin.dispose()
+
+
+@pytest.mark.parametrize("backend", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])
+def test_cleanup_report_uses_current_revision_and_source_boundaries(backend, request):
+    db = request.getfixturevalue(backend)
+    workspace_id = ensure_default_workspace(db).id
+    cut = "The team published the café schedule at northwind."
+    sentence = cut + "example/shipping before the spring fair."
+    formatting = "The **team publishes** the cafe schedule each Monday."
+    content = "Background notes. " + sentence + "\n" + formatting
+    cut_id, bad_id, formatted_id, repaired_id = _seed_canonical(
+        db,
+        workspace_id,
+        [
+            (cut, "", "fact"),
+            ("Monday | Shipping | Alice", "", "fact"),
+            (formatting, "", "fact"),
+            (sentence, "", "fact"),
+        ],
+    )
+    (clean_id,) = _seed_canonical(db, workspace_id, [("The harbour opens at noon.", "", "fact")])
+    item = db.get(Knowledge, cut_id)
+    item.version = 2
+    repaired = db.get(Knowledge, repaired_id)
+    repaired.version = 2
+    repaired.source_excerpt = cut
+    repaired.last_reviewed_at = repaired.approved_at
+    source_id = item.source_id
+    version = SourceVersion(
+        id=new_id("srcv"),
+        source_id=source_id,
+        version=1,
+        content_hash=content_hash(content),
+        content=content,
+    )
+    db.add(version)
+    db.flush()
+
+    def cite(knowledge_id, revision, excerpt, start):
+        span = SourceSpan(
+            id=new_id("span"),
+            source_version_id=version.id,
+            start_offset=start,
+            end_offset=start + len(excerpt),
+            text=excerpt,
+            span_hash=content_hash(excerpt),
+        )
+        db.add(span)
+        db.flush()
+        db.add(
+            KnowledgeRevision(
+                id=new_id("rev"),
+                knowledge_id=knowledge_id,
+                revision=revision,
+                statement=excerpt,
+                source_id=source_id,
+                source_version_id=version.id,
+                source_span_id=span.id,
+                source_excerpt=excerpt,
+            )
+        )
+
+    cite(cut_id, 1, "Background notes.", 0)
+    cite(cut_id, 2, cut, content.index(cut))
+    cite(formatted_id, 1, formatting, content.index(formatting))
+    cite(repaired_id, 2, cut, content.index(cut))
+    cite(clean_id, 1, cut, content.index(cut))
+    db.commit()
+
+    report = build_cleanup_report(db, ReadScope(workspace_id, "owner"))
+    assert (report.scanned, report.flagged) == (5, 3)
+    assert report.by_reason == {"url_cutoff": 1, "cut_off": 1, "formatting": 2}
+    first = report.items[0]
+    assert first.item.id == cut_id
+    assert first.recommended_action == "supersede"
+    assert first.suggestion == sentence
+    rest = {row.item.id: (row.recommended_action, row.suggestion) for row in report.items[1:]}
+    assert rest == {
+        bad_id: ("retire", None),
+        formatted_id: ("supersede", "The team publishes the cafe schedule each Monday."),
+    }
 
 
 @pytest.mark.parametrize("backend", ["sqlite_db", pytest.param("pg_db", marks=needs_postgres)])

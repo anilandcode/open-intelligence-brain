@@ -242,6 +242,13 @@ def _parser() -> argparse.ArgumentParser:
     profile.add_argument("--rebuild", action="store_true", help="Rebuild before printing")
     profile.add_argument("--json", action="store_true", help="Print JSON output")
 
+    cleanup = commands.add_parser("cleanup-report", help="Audit approved knowledge without changes")
+    _add_data_dir(cleanup)
+    cleanup.add_argument("--workspace", help="Workspace slug or ID (default: local workspace)")
+    cleanup.add_argument("--limit", type=int, default=100, help="Max candidates to print (1–500)")
+    cleanup.add_argument("--unreviewed-only", action="store_true", help="Skip reviewed knowledge")
+    cleanup.add_argument("--json", action="store_true", help="Print JSON output")
+
     vault = commands.add_parser("vault", help="Manage encrypted provider credentials")
     vault_commands = vault.add_subparsers(dest="vault_command", required=True)
     rotate = vault_commands.add_parser("rotate", help="Rewrap vault entries with the active key")
@@ -380,6 +387,73 @@ def _profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cleanup_report(args: argparse.Namespace) -> int:
+    if not 1 <= args.limit <= 500:
+        print("Error: --limit must be between 1 and 500", file=sys.stderr)
+        return 2
+    try:
+        data_dir = _resolve_data_dir(args.data_dir or default_data_dir())
+        _check_data_dir_permissions(data_dir)
+        path = data_dir / "brain.db"
+        if not path.is_file():
+            raise OSError(f"No existing Brain database at {path}")
+    except (OSError, InvalidDataDirPathError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    from sqlalchemy import URL, create_engine, select
+    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy.orm import Session
+
+    from .access import ReadScope
+    from .checkup import build_cleanup_report, cleanup_report_view
+    from .models import DEFAULT_WORKSPACE_ID, Workspace
+
+    url = URL.create("sqlite", database=path.as_uri(), query={"mode": "ro", "uri": "true"})
+    engine = create_engine(url)
+    try:
+        with Session(engine) as db:
+            workspace = db.get(Workspace, args.workspace or DEFAULT_WORKSPACE_ID)
+            if workspace is None and args.workspace:
+                workspace = db.scalar(select(Workspace).where(Workspace.slug == args.workspace))
+            if workspace is None:
+                print("Error: workspace not found", file=sys.stderr)
+                return 1
+            report = cleanup_report_view(
+                build_cleanup_report(
+                    db,
+                    ReadScope(workspace.id, "owner"),
+                    args.limit,
+                    include_reviewed=not args.unreviewed_only,
+                )
+            )
+    except SQLAlchemyError as exc:
+        print(f"Could not read the Brain database: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        engine.dispose()
+
+    if args.json:
+        print(report.model_dump_json(indent=2))
+        return 0
+
+    print(f"Legacy cleanup report: {report.flagged} flagged of {report.scanned} scanned")
+    if not report.items:
+        print("  No cleanup candidates.")
+    else:
+        print(
+            "  Reasons: " + ", ".join(f"{reason} ({n})" for reason, n in report.by_reason.items())
+        )
+        for item in report.items:
+            print(f"  - {item.recommended_action} [{item.knowledge_id}]: {item.statement}")
+            print(f"    {', '.join(item.reasons)}")
+            if item.suggestion:
+                print(f"    Suggested wording: {item.suggestion}")
+        if len(report.items) < report.flagged:
+            print(f"  Showing {len(report.items)} of {report.flagged} candidates.")
+    return 0
+
+
 def _vault_rotate(dry_run: bool) -> int:
     from .database import SessionLocal
     from .plugins.vault import rewrap_all
@@ -407,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_mcp(args)
         if args.command == "profile":
             return _profile(args)
+        if args.command == "cleanup-report":
+            return _cleanup_report(args)
         if args.command == "vault":
             return _vault_rotate(args.dry_run)
 

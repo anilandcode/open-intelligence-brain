@@ -114,6 +114,7 @@ The tables list all **173 paths and 204 operations** published by `brain.main:ap
 | `GET` | `/api/v1/search` | 200 | List or search canonical knowledge visible to the caller |
 | `GET` | `/api/v1/knowledge` | 200 | List or search canonical knowledge visible to the caller |
 | `GET` | `/api/v1/knowledge/checkup` | 200 | Knowledge checkup |
+| `GET` | `/api/v1/knowledge/cleanup-report` | 200 | Read-only audit of active canonical knowledge; requires `brain:read`. `include_reviewed` defaults to true and `limit` defaults to 100 (1–500). Counts cover all matching items before the limit. |
 | `GET` | `/api/v1/knowledge/retired` | 200 | Retired knowledge |
 | `GET` | `/api/v1/knowledge/{knowledge_id}` | 200 | Get knowledge record |
 | `GET` | `/api/v1/knowledge/{knowledge_id}/revisions` | 200 | List knowledge revisions |
