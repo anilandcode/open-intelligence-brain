@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import event, text
 
-from brain import embeddings, retrieval
+from brain import embeddings, retrieval, vectors
 from brain.access import ReadScope, ensure_default_workspace
 from brain.client_matrix import MCP_PROTOCOL_VERSION, PROFILES, _rpc, _tool, oauth_exchange
 from brain.database import SessionLocal, engine
@@ -81,7 +81,8 @@ def test_openai_provider_reuses_client_caches_success_and_retries_errors(monkeyp
         clients[0].close()
 
 
-def test_vector_fallback_projects_current_scoped_embeddings(client, headers):
+def test_vector_fallback_projects_current_scoped_embeddings(client, headers, monkeypatch):
+    monkeypatch.setattr(vectors, "pgvector_ready", lambda db: False)
     visible = approve(client, headers, ROLLOUT)
     private = approve(
         client, headers, "We decided that payroll is processed on Tuesday afternoons.", "private"
@@ -131,6 +132,7 @@ def test_vector_fallback_projects_current_scoped_embeddings(client, headers):
         assert retrieval.vector_search(db, [0, 1], scope) == [visible]
 
 
+@pytest.mark.skipif(engine.dialect.name != "sqlite", reason="SQLite FTS5 capability probe")
 def test_fts_probe_cached_and_invalidated(client):
     probes = []
 
@@ -165,14 +167,15 @@ def test_fts_probe_cached_and_invalidated(client):
         retrieval.forget_fts_cache()
 
 
-def test_concurrent_searches_on_file_backed_sqlite(client, headers):
+def test_concurrent_searches(client, headers):
     visible = approve(client, headers, ROLLOUT)
     with SessionLocal() as db:
         scope = ReadScope(ensure_default_workspace(db).id, "owner")
-        assert db.scalar(text("PRAGMA journal_mode")) == "wal"
-        assert db.scalar(text("PRAGMA busy_timeout")) == 5000
-        assert db.scalar(text("PRAGMA synchronous")) == 1
-        assert db.scalar(text("PRAGMA temp_store")) == 2
+        if engine.dialect.name == "sqlite":
+            assert db.scalar(text("PRAGMA journal_mode")) == "wal"
+            assert db.scalar(text("PRAGMA busy_timeout")) == 5000
+            assert db.scalar(text("PRAGMA synchronous")) == 1
+            assert db.scalar(text("PRAGMA temp_store")) == 2
 
     def search(query):
         return [hit.knowledge_id for hit in search_brain_scoped(query, 5, scope).items]
