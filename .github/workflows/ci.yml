@@ -55,8 +55,13 @@ jobs:
   # rather than skip. Skipped parity tests once read as green while the
   # PostgreSQL search path was silently degraded.
   postgres-parity-suite:
+    name: PostgreSQL parity shard ${{ matrix.shard }}
     needs: postgres-parity-plan
     if: needs.postgres-parity-plan.outputs.release-only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -156,14 +161,11 @@ jobs:
           if not name.startswith("postgres"):
               sys.exit(f"expected postgresql, got {name!r} — the suite would run on SQLite")
           PY
-      - name: Dialect parity + migration + restart regressions (no skips permitted)
+      - name: Run PostgreSQL shard and verify partition coverage
         run: >-
-          pytest api/tests/test_dialect_parity.py api/tests/test_migration_fks.py
-          api/tests/test_fts_content_regression.py api/tests/test_retrieval.py
-          api/tests/test_restart_gate.py -q
-          -p no:cacheprovider --no-header -rs
-      - name: Full suite against PostgreSQL
-        run: pytest api/tests -q -p no:cacheprovider --no-header -rs
+          python -m pytest api/tests -p scripts.postgres_parity_shards
+          --parity-shards ${{ strategy.job-total }} --parity-shard ${{ matrix.shard }}
+          -q -p no:cacheprovider --no-header -rs --durations=10
 
   postgres-parity:
     needs: [postgres-parity-plan, postgres-parity-suite]
