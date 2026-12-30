@@ -24,6 +24,27 @@ jobs:
       - run: python benchmarks/run_provenance_benchmark.py
       - run: python benchmarks/run_orchestrator_benchmark.py
 
+  postgres-parity-plan:
+    runs-on: ubuntu-latest
+    outputs:
+      release-only: ${{ steps.classify.outputs.release-only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Test the release classifier
+        run: python3 -m unittest discover -s scripts -p test_postgres_parity_release.py
+      - name: Classify the pull request merge diff
+        id: classify
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          release_only=false
+          if [[ -n "$PR_BASE" ]]; then
+            release_only=$(python3 scripts/postgres_parity_release.py "$PR_BASE")
+          fi
+          echo "release-only=$release_only" >> "$GITHUB_OUTPUT"
+
   # Separate job, deliberately: SQLite and PostgreSQL exercise different index
   # backends (FTS5 vs a tsvector GIN index) and different SQL strictness
   # (PostgreSQL rejects non-standard GROUP BY and aborts a transaction after any
@@ -33,7 +54,9 @@ jobs:
   # BRAIN_REQUIRE_POSTGRES_TESTS=1 makes an absent or unreachable server FAIL
   # rather than skip. Skipped parity tests once read as green while the
   # PostgreSQL search path was silently degraded.
-  postgres-parity:
+  postgres-parity-suite:
+    needs: postgres-parity-plan
+    if: needs.postgres-parity-plan.outputs.release-only != 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -141,6 +164,24 @@ jobs:
           -p no:cacheprovider --no-header -rs
       - name: Full suite against PostgreSQL
         run: pytest api/tests -q -p no:cacheprovider --no-header -rs
+
+  postgres-parity:
+    needs: [postgres-parity-plan, postgres-parity-suite]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PostgreSQL parity result
+        env:
+          PLAN_RESULT: ${{ needs.postgres-parity-plan.result }}
+          RELEASE_ONLY: ${{ needs.postgres-parity-plan.outputs.release-only }}
+          SUITE_RESULT: ${{ needs.postgres-parity-suite.result }}
+        run: |
+          if [[ "$PLAN_RESULT" == success && "$RELEASE_ONLY" == true && "$SUITE_RESULT" == skipped ]]; then
+            echo 'Release metadata only; PostgreSQL suite not needed.'
+          else
+            echo "Parity plan: $PLAN_RESULT; PostgreSQL suite: $SUITE_RESULT"
+            [[ "$PLAN_RESULT" == success && "$RELEASE_ONLY" == false && "$SUITE_RESULT" == success ]]
+          fi
 
   frontend:
     runs-on: ubuntu-latest
