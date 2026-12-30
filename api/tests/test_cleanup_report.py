@@ -21,6 +21,7 @@ from brain.models import (
     new_id,
     now_utc,
 )
+from brain.services import backfill_provenance
 from brain.usage import UsageEvent
 
 CLEAN = "The operations team publishes the shipping schedule every Monday."
@@ -87,14 +88,16 @@ def test_cleanup_reason_categories(statement, kind, before, after, reasons):
     assert cleanup_reasons(statement, kind, before, after) == reasons
 
 
-def _seed(db, statement, *, workspace=DEFAULT_WORKSPACE_ID, sensitivity="public", **kwargs):
+def _seed(
+    db, statement, *, content=None, workspace=DEFAULT_WORKSPACE_ID, sensitivity="public", **kwargs
+):
     source = Source(
         id=new_id("src"),
         workspace_id=workspace,
         title="Legacy source",
         kind="note",
         sensitivity=sensitivity,
-        content=statement,
+        content=statement if content is None else content,
     )
     db.add(source)
     db.flush()
@@ -221,6 +224,34 @@ def test_empty_report(client, headers):
     response = client.get(REPORT, headers=headers)
     assert response.status_code == 200, response.text
     assert response.json() == {"scanned": 0, "flagged": 0, "by_reason": {}, "items": []}
+
+
+@pytest.mark.parametrize(
+    "opening, closing, separator, expected_action",
+    [
+        ('"', '"', " ", "supersede"),
+        ("“", "”", "\n", "supersede"),
+        ("“", "”", "", "retire"),
+    ],
+)
+def test_cleanup_report_does_not_match_a_stray_quote_to_the_previous_sentence(
+    client, headers, opening, closing, separator, expected_action
+):
+    actual = "Google's Article schema guidance prefers accurate author identities and author URLs."
+    statement = closing + (separator + actual if separator else "")
+    content = f"All posts use {opening}Flowmarc Editorial Team.{statement}"
+    with SessionLocal() as db:
+        item_id = _seed(db, statement, content=content)
+        db.commit()
+        backfill_provenance(db, DEFAULT_WORKSPACE_ID)
+
+    response = client.get(REPORT, headers=headers)
+    assert response.status_code == 200, response.text
+    (item,) = response.json()["items"]
+    assert item["knowledge_id"] == item_id
+    assert "cut_off" in item["reasons"]
+    assert item["recommended_action"] == expected_action
+    assert item["suggestion"] == (actual if separator else None)
 
 
 def test_cli_reads_existing_database_without_credentials(tmp_path, capsys):
