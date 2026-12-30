@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.18.0 — Evaluation fixes for search, answers, intake and owner profiles (2026-12-30)
+
+- Report active canonical knowledge and proposal counts by status, return clean misses for scoped entity lookups, and validate temporal filters. Keep extraction rationale out of canonical rationale and search indexing (#117).
+- Index approved knowledge with its summary, tags and linked entities, and expose relevance scores for ranked results (#118).
+- Ground answers in multiple approved items when needed, and abstain if the evidence does not support the full answer (#119).
+- Filter low-value fragments during extraction before they become proposals (#120).
+- Build owner profiles from owner-relevant approved facts rather than unrelated workspace knowledge (#121).
+
 ## 2.17.1 — Boot fix for upgraded installs (2026-12-28)
 
 - Require `mcp>=2.4`. Upgrading an existing install kept an older MCP SDK that 2.17.0 cannot import, so the API did not start.
