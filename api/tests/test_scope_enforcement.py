@@ -615,7 +615,7 @@ def test_hosted_mcp_read_tools_require_operation_scopes(client, headers, hosted_
     hosted_caller(_scoped_key(client, headers, ["sources:write"]))
 
     with pytest.raises(
-        ToolError if tool_name == "get_knowledge" else PermissionError,
+        ToolError if tool_name in {"get_knowledge", "related_knowledge"} else PermissionError,
         match=re.escape(f"This credential lacks scope {_READ_TOOL_SCOPES[tool_name]}"),
     ):
         _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])
@@ -624,6 +624,11 @@ def test_hosted_mcp_read_tools_require_operation_scopes(client, headers, hosted_
 @pytest.mark.parametrize("tool_name", sorted(_READ_TOOL_SCOPES))
 def test_hosted_mcp_read_tools_pass_with_their_scope(client, headers, hosted_caller, tool_name):
     hosted_caller(_scoped_key(client, headers, [_READ_TOOL_SCOPES[tool_name]]))
+
+    if tool_name == "related_knowledge":
+        with pytest.raises(ToolError, match="Knowledge not found"):
+            _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])
+        return
 
     try:
         _hosted_tool(tool_name)(**_READ_TOOL_ARGS[tool_name])

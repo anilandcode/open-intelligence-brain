@@ -25,6 +25,33 @@ async def test_agent_list_mcp_returns_one_json_object(client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments", "error"),
+    [
+        ("related_knowledge", {"knowledge_id": "know_missing"}, "Knowledge not found"),
+        (
+            "propose_update",
+            {
+                "knowledge_id": "know_missing",
+                "statement": "The launch is scheduled for the next quarter.",
+                "reason": "The schedule changed.",
+                "evidence": "The revised schedule shows a launch in the next quarter.",
+            },
+            "Knowledge not found",
+        ),
+        ("scratch_promote", {"note_id": "note_missing"}, "Note not found"),
+    ],
+)
+async def test_local_mcp_not_found_error_is_informative(client, name, arguments, error):
+    async with Client(mcp) as mcp_client:
+        result = await mcp_client.call_tool(name, arguments)
+    assert result.is_error
+    [block] = result.content
+    assert block.type == "text"
+    assert error in block.text
+
+
+@pytest.mark.asyncio
 async def test_mcp_query_tools_read_only_and_capture_non_approving(client, headers):
     client.post(
         "/api/v1/sources",
@@ -123,10 +150,20 @@ async def test_mcp_query_tools_read_only_and_capture_non_approving(client, heade
         assert not any("approve" in n or "reject" in n or "canonical" in n for n in names)
 
         result = await mcp_client.call_tool("search_brain", {"query": "coding agents"})
+        filtered = await mcp_client.call_tool(
+            "search_brain", {"query": "coding agents", "type": "decision", "limit": None}
+        )
+        invalid = await mcp_client.call_tool(
+            "search_brain", {"query": "coding agents", "type": "unknown"}
+        )
 
     assert result.is_error is False
     assert result.structured_content["count"] == 1
     assert "only a person" in result.structured_content["items"][0]["statement"]
+    assert not filtered.is_error
+    assert filtered.structured_content == result.structured_content
+    assert invalid.is_error
+    assert "Input should be" in invalid.content[0].text
 
 
 @pytest.mark.asyncio

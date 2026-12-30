@@ -39,6 +39,10 @@ from .jobs import (
 from .timeline import EventType, TimelineClock, TimelineEvent, TimelineQuery, query_timeline
 
 
+class JobList(BaseModel):
+    jobs: list[JobRead]
+
+
 class TimelineResult(BaseModel):
     events: list[TimelineEvent]
 
@@ -81,9 +85,9 @@ def register_job_tools(server: MCPServer, resolve_caller: Callable[[Session], Wo
         )
 
     @server.tool(title="List shared-context jobs", annotations=read_only)
-    def job_list(limit: Annotated[int, Field(ge=1, le=100)] = 30) -> list[JobRead]:
+    def job_list(limit: Annotated[int, Field(ge=1, le=100)] = 30) -> JobList:
         """List the most recently updated jobs you can read in your workspace."""
-        return run(list_jobs, limit)
+        return JobList(jobs=run(list_jobs, limit))
 
     @server.tool(title="Inspect a shared-context job", annotations=read_only)
     def job_inspect(job_id: str) -> JobDetail:

@@ -276,9 +276,9 @@ def checkpoint_job(
     db: Session, access: WorkspaceAccess, job_id: str, payload: CheckpointCreate
 ) -> JobDetail:
     scope = _scope(db, access)
-    job = _read_job(db, scope, job_id)
     require_scope(access, "memory:read")
     require_scope(access, "memory:write")
+    job = _read_job(db, scope, job_id)
     if job.version != payload.expected_version:
         raise JobConflict(job.version, _latest_checkpoint(db, job))
     if any(not scope.may_read(artifact.sensitivity) for artifact in payload.artifacts):

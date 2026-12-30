@@ -4,9 +4,11 @@ from datetime import datetime
 from time import monotonic
 from typing import Annotated
 
+from fastapi import HTTPException
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -22,7 +24,7 @@ from .access import (
 )
 from .agents_mcp import register_agent_tools
 from .checkup import build_cleanup_report, cleanup_report_view
-from .claims import term_overlap
+from .claims import ClaimType, term_overlap
 from .config import Settings, get_settings
 from .database import SessionLocal
 from .entities import (
@@ -410,6 +412,7 @@ def _capture_result(db, source: Source, scope: ReadScope) -> CaptureResult:
 # on the ReadScope, so no transport can skip it. Limits are capped at the REST
 # maximum where the route has one, else at the hosted MCP maximum.
 SEARCH_LIMIT_MAX = 500
+SEARCH_TOOL_DEFAULT_LIMIT = 8
 REVIEW_LIMIT_MAX = 500
 PROFILE_LIMIT_MAX = 100
 SOURCE_SEARCH_LIMIT_MAX = 30
@@ -751,6 +754,19 @@ def cleanup_report_scoped(
 
 class KnowledgeNotFound(ValueError):
     pass
+
+
+@contextmanager
+def _intake_tool_errors():
+    try:
+        yield
+    except ValidationError as exc:
+        fields = ", ".join(str(error["loc"][0]) for error in exc.errors())
+        raise ToolError(f"Invalid fields: {fields}") from exc
+    except HTTPException as exc:
+        raise ToolError(str(exc.detail)) from exc
+    except (PermissionError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def _readable_knowledge(db, scope: ReadScope, knowledge_id: str) -> Knowledge:
@@ -1265,7 +1281,7 @@ def brain_status() -> BrainStatus:
 @mcp.tool(title="Search approved Brain knowledge", annotations=read_only)
 def search_brain(
     query: Annotated[str, Field(min_length=2, max_length=500)],
-    limit: Annotated[int, Field(ge=1, le=20)] = 8,
+    limit: Annotated[int | None, Field(ge=1, le=20)] = SEARCH_TOOL_DEFAULT_LIMIT,
     as_of: Annotated[
         str | None,
         Field(
@@ -1276,7 +1292,7 @@ def search_brain(
         bool,
         Field(description="Whether to include superseded knowledge items in search results."),
     ] = False,
-    type: Annotated[str | None, Field(max_length=40)] = None,
+    type: ClaimType | None = None,
     tag: Annotated[str | None, Field(max_length=40)] = None,
     about: Annotated[str | None, Field(max_length=80)] = None,
     known_at: Annotated[datetime | None, Field(description="System-time snapshot")] = None,
@@ -1288,7 +1304,7 @@ def search_brain(
     """
     return search_brain_scoped(
         query,
-        limit,
+        SEARCH_TOOL_DEFAULT_LIMIT if limit is None else limit,
         _scope(),
         as_of=as_of,
         known_at=known_at,
@@ -1357,7 +1373,10 @@ def related_knowledge(
     limit: Annotated[int, Field(ge=1, le=20)] = 8,
 ) -> RelatedResult:
     """List approved items from the same source, with similar wording, or possibly conflicting."""
-    return related_knowledge_scoped(knowledge_id, limit, _scope())
+    try:
+        return related_knowledge_scoped(knowledge_id, limit, _scope())
+    except (PermissionError, KnowledgeNotFound) as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool(title="Build a context pack for a task", annotations=read_only)
@@ -1409,9 +1428,14 @@ def propose_update(
     Never changes approved knowledge: a person must approve the suggestion in
     the console, which then revises the item with this evidence.
     """
-    return propose_update_scoped(
-        _scope(), knowledge_id=knowledge_id, statement=statement, reason=reason, evidence=evidence
-    )
+    with _intake_tool_errors():
+        return propose_update_scoped(
+            _scope(),
+            knowledge_id=knowledge_id,
+            statement=statement,
+            reason=reason,
+            evidence=evidence,
+        )
 
 
 @mcp.tool(title="Keep a working note", annotations=intake)
@@ -1443,7 +1467,8 @@ def scratch_promote(
     title: Annotated[str, Field(max_length=240)] = "",
 ) -> CaptureResult:
     """File one of your notes as a source; its claims go to the human review queue."""
-    return scratch_promote_scoped(_scope(), note_id=note_id, title=title)
+    with _intake_tool_errors():
+        return scratch_promote_scoped(_scope(), note_id=note_id, title=title)
 
 
 @mcp.tool(title="Search unreviewed source text", annotations=read_only)

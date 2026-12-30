@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import Literal, get_args
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,7 +37,7 @@ from .models import Knowledge
 
 log = logging.getLogger(__name__)
 
-CLAIM_TYPES = (
+ClaimType = Literal[
     "fact",
     "decision",
     "belief",
@@ -46,7 +47,8 @@ CLAIM_TYPES = (
     "evidence",
     "story",
     "question",
-)
+]
+CLAIM_TYPES = get_args(ClaimType)
 
 SYSTEM_PROMPT = """You extract durable knowledge from a person's notes for their \
 personal knowledge base. A human reviews every claim before it is kept.
