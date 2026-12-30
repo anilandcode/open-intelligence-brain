@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime
 from time import monotonic
 from typing import Annotated, Any
@@ -34,7 +34,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import AnyHttpUrl, Field, ValidationError
+from pydantic import AnyHttpUrl, Field
 from sqlalchemy import select
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -43,6 +43,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from . import __version__
 from .access import AccessDenied, ReadScope, WorkspaceAccess, actor_ref, require_scope
 from .agents_mcp import register_agent_tools
+from .claims import ClaimType
 from .code_mode.execute import DESCRIPTION, execute_scoped, provider_warning
 from .code_mode.truncate import json_text
 from .config import Settings, get_settings
@@ -59,7 +60,9 @@ from .mcp_oauth import (
 )
 from .mcp_server import (
     BRAIN_SHELL_DESCRIPTION,
+    SEARCH_TOOL_DEFAULT_LIMIT,
     KnowledgeNotFound,
+    _intake_tool_errors,
     ask_brain_scoped,
     brain_shell_scoped,
     brain_status_scoped,
@@ -246,19 +249,6 @@ def _caller_access(db) -> WorkspaceAccess:
         credential_id=credential_id,
         legacy_read_access=_legacy_read_access(claims),
     )
-
-
-@contextmanager
-def _intake_tool_errors():
-    try:
-        yield
-    except ValidationError as exc:
-        fields = ", ".join(str(error["loc"][0]) for error in exc.errors())
-        raise ToolError(f"Invalid fields: {fields}") from exc
-    except HTTPException as exc:
-        raise ToolError(str(exc.detail)) from exc
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
 
 
 def _consent_page(summary: dict[str, Any] | None, error: str | None = None) -> HTMLResponse:
@@ -477,8 +467,8 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
     @server.tool(title="Search approved Brain knowledge", annotations=read_only)
     def search_brain(
         query: Annotated[str, Field(min_length=2, max_length=500)],
-        limit: Annotated[int, Field(ge=1, le=20)] = 8,
-        type: Annotated[str | None, Field(max_length=40)] = None,
+        limit: Annotated[int | None, Field(ge=1, le=20)] = SEARCH_TOOL_DEFAULT_LIMIT,
+        type: ClaimType | None = None,
         tag: Annotated[str | None, Field(max_length=40)] = None,
         about: Annotated[str | None, Field(max_length=80)] = None,
         as_of: Annotated[datetime | None, Field(description="Valid-time snapshot")] = None,
@@ -498,7 +488,7 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
             raise ToolError("This credential lacks scope brain:read")
         return search_brain_scoped(
             query,
-            limit,
+            SEARCH_TOOL_DEFAULT_LIMIT if limit is None else limit,
             scope,
             as_of=as_of,
             known_at=known_at,
@@ -580,8 +570,11 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=20)] = 8,
     ) -> Any:
         """List approved items from the same source, with similar wording, or possibly conflicting."""
-        scope, _, actor = _caller_identity()
-        return related_knowledge_scoped(knowledge_id, limit, scope, actor=actor)
+        try:
+            scope, _, actor = _caller_identity()
+            return related_knowledge_scoped(knowledge_id, limit, scope, actor=actor)
+        except (PermissionError, KnowledgeNotFound) as exc:
+            raise ToolError(str(exc)) from exc
 
     @server.tool(title="Build a context pack for a task", annotations=read_only)
     def context_pack(
@@ -631,16 +624,17 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         Never changes approved knowledge: a person must approve the suggestion in
         the console, which then revises the item with this evidence.
         """
-        scope, scopes_ops, principal_preview = _caller_identity()
-        return propose_update_scoped(
-            scope,
-            knowledge_id=knowledge_id,
-            statement=statement,
-            reason=reason,
-            evidence=evidence,
-            scopes_ops=scopes_ops,
-            principal_preview=principal_preview,
-        )
+        with _intake_tool_errors():
+            scope, scopes_ops, principal_preview = _caller_identity()
+            return propose_update_scoped(
+                scope,
+                knowledge_id=knowledge_id,
+                statement=statement,
+                reason=reason,
+                evidence=evidence,
+                scopes_ops=scopes_ops,
+                principal_preview=principal_preview,
+            )
 
     @server.tool(title="Keep a working note", annotations=intake)
     def scratch_write(
@@ -685,17 +679,18 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
         title: Annotated[str, Field(max_length=240)] = "",
     ) -> Any:
         """File one of your notes as a source; its claims go to the human review queue."""
-        scope, scopes_ops, principal_preview, credential_id = _caller_identity(
-            with_credential_id=True
-        )
-        return scratch_promote_scoped(
-            scope,
-            note_id=note_id,
-            title=title,
-            scopes_ops=scopes_ops,
-            principal_preview=principal_preview,
-            credential_id=credential_id,
-        )
+        with _intake_tool_errors():
+            scope, scopes_ops, principal_preview, credential_id = _caller_identity(
+                with_credential_id=True
+            )
+            return scratch_promote_scoped(
+                scope,
+                note_id=note_id,
+                title=title,
+                scopes_ops=scopes_ops,
+                principal_preview=principal_preview,
+                credential_id=credential_id,
+            )
 
     @server.tool(title="Search unreviewed source text", annotations=read_only)
     def search_sources(
@@ -735,7 +730,9 @@ def build_hosted_mcp(settings: Settings | None = None) -> MCPServer:
                 require_scope(access, "tools:run")
                 return tool_runtime.available_tool_schema(db, access, tool_name)
             except HTTPException as exc:
-                raise ValueError(str(exc.detail)) from None
+                raise ToolError(str(exc.detail)) from exc
+            except PermissionError as exc:
+                raise ToolError(str(exc)) from exc
 
     @server.tool(title="Run or stage a provider tool", annotations=provider_action)
     def run_tool(

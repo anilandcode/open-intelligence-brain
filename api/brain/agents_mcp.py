@@ -46,6 +46,10 @@ class AgentList(BaseModel):
     agents: list[AgentRead]
 
 
+class AgentRunList(BaseModel):
+    runs: list[RunDetail]
+
+
 class PersonaList(BaseModel):
     personas: list[PersonaSummaryRead]
 
@@ -128,9 +132,9 @@ def register_agent_tools(server: MCPServer, resolve_caller: Callable[[Session], 
     @server.tool(title="List agent runs", annotations=read_only)
     def agent_run_list(
         limit: Annotated[int, Field(ge=1, le=100)] = 20, job_id: str | None = None
-    ) -> list[RunDetail]:
+    ) -> AgentRunList:
         """List recent agent runs you can read, newest first."""
-        return run(list_runs, limit, job_id)
+        return AgentRunList(runs=run(list_runs, limit, job_id))
 
     @server.tool(title="Inspect an agent run", annotations=read_only)
     def agent_run_inspect(run_id: str) -> RunDetail:

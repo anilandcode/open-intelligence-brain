@@ -282,6 +282,14 @@ def _tool_json(reply):
     return json.loads(block["text"])
 
 
+_UPDATE_ARGS = {
+    "knowledge_id": "know_missing",
+    "statement": "The launch is scheduled for the next quarter.",
+    "reason": "The schedule changed.",
+    "evidence": "The revised schedule shows a launch in the next quarter.",
+}
+
+
 @pytest.mark.parametrize(
     ("name", "arguments", "scope"),
     [
@@ -293,6 +301,17 @@ def _tool_json(reply):
             "sources:write",
         ),
         ("get_knowledge", {"knowledge_id": "missing"}, "brain:read"),
+        ("get_tool_schema", {"tool_name": "NONEXISTENT_TOOL"}, "tools:run"),
+        ("scratch_promote", {"note_id": "note_missing"}, "sources:write"),
+        ("propose_update", _UPDATE_ARGS, "sources:write"),
+        ("related_knowledge", {"knowledge_id": "know_missing"}, "brain:read"),
+        (
+            "job_checkpoint",
+            {"job_id": "job_missing", "expected_version": 1, "summary": "Update progress."},
+            "memory:write",
+        ),
+        ("agent_run_dispatch", {"job_id": "job_missing"}, "turns:execute"),
+        ("agent_run_cancel", {"run_id": "run_missing"}, "turns:execute"),
     ],
 )
 def test_hosted_tool_scope_error_is_informative(client, headers, name, arguments, scope):
@@ -302,6 +321,81 @@ def test_hosted_tool_scope_error_is_informative(client, headers, name, arguments
     [block] = reply["content"]
     assert block["type"] == "text"
     assert f"This credential lacks scope {scope}" in block["text"]
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "scopes", "error"),
+    [
+        ("get_tool_schema", {"tool_name": "NONEXISTENT_TOOL"}, ["tools:run"], "tool_not_found"),
+        ("scratch_promote", {"note_id": "note_missing"}, ["sources:write"], "Note not found"),
+        ("propose_update", _UPDATE_ARGS, ["sources:write"], "Knowledge not found"),
+        (
+            "related_knowledge",
+            {"knowledge_id": "know_missing"},
+            ["brain:read"],
+            "Knowledge not found",
+        ),
+        (
+            "job_checkpoint",
+            {"job_id": "job_missing", "expected_version": 1, "summary": "Update progress."},
+            ["memory:read", "memory:write"],
+            "Job not found",
+        ),
+        (
+            "agent_run_dispatch",
+            {"job_id": "job_missing"},
+            ["memory:read", "turns:execute"],
+            "Job not found",
+        ),
+        ("agent_run_cancel", {"run_id": "run_missing"}, ["turns:execute"], "Agent run not found"),
+    ],
+)
+def test_hosted_tool_not_found_error_is_informative(
+    client, headers, name, arguments, scopes, error
+):
+    key, _ = _mint(client, headers, scopes=scopes)
+    reply = _tool_reply(client, key["principal"], name, **arguments)
+    assert reply["isError"]
+    [block] = reply["content"]
+    assert block["type"] == "text"
+    assert error in block["text"]
+
+
+@pytest.mark.parametrize(("name", "key"), [("job_list", "jobs"), ("agent_run_list", "runs")])
+def test_hosted_lists_return_object_in_text_and_structured_content(client, headers, name, key):
+    token = headers["X-Brain-Token"]
+    empty = _tool_reply(client, token, name)
+    assert _tool_json(empty) == empty["structuredContent"] == {key: []}
+
+    job = _tool_json(
+        _tool_reply(client, token, "job_create", title="Launch", goal="Prepare the launch plan.")
+    )
+    expected = job
+    if name == "agent_run_list":
+        expected = _tool_json(_tool_reply(client, token, "agent_run_dispatch", job_id=job["id"]))
+
+    populated = _tool_reply(client, token, name)
+    body = _tool_json(populated)
+    assert body == populated["structuredContent"]
+    assert set(body) == {key}
+    [item] = body[key]
+    assert item["id"] == expected["id"]
+
+
+def test_hosted_search_validates_type_and_defaults_null_limit(client, headers):
+    _seed_approved(client, headers)
+    token = headers["X-Brain-Token"]
+    arguments = {"query": "hosted MCP", "type": "decision"}
+    default = _tool_json(_tool_reply(client, token, "search_brain", **arguments))
+    assert default["count"] == 1
+    assert (
+        _tool_json(_tool_reply(client, token, "search_brain", **arguments, limit=None)) == default
+    )
+
+    invalid = _tool_reply(client, token, "search_brain", query="hosted MCP", type="unknown")
+    assert invalid["isError"]
+    assert "Input should be" in invalid["content"][0]["text"]
+    assert "decision" in invalid["content"][0]["text"]
 
 
 def test_hosted_intake_success_and_ceiling_errors(client, headers):

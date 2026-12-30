@@ -326,9 +326,9 @@ def _caller_ceiling(scope: ReadScope) -> str:
 def dispatch_run(db: Session, access: WorkspaceAccess, payload: RunCreate) -> RunDetail:
     """Plan a run for a job and queue it. The same idempotency key returns the same run."""
     scope = _scope(db, access)
-    job = _read_job(db, scope, payload.job_id)
     require_scope(access, "memory:read")
     require_scope(access, "turns:execute")
+    job = _read_job(db, scope, payload.job_id)
     if not scope.permitted:
         raise _not_found()
     question = (payload.question or job.goal).strip()
@@ -539,8 +539,8 @@ def list_runs(
 def cancel_run(db: Session, access: WorkspaceAccess, run_id: str) -> RunDetail:
     """Stop a run and every child that has not finished. Safe to repeat."""
     scope = _scope(db, access)
-    root = _read_root(db, scope, run_id)
     require_scope(access, "turns:execute")
+    root = _read_root(db, scope, run_id)
     now = now_utc()
     stopped = db.execute(
         update(AgentRun)
