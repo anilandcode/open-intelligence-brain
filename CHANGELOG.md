@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.20.0] - 2026-12-31
+
+- Add local CPU semantic embeddings for paraphrase recall without model credentials (#136).
+- Answer compound `ask_brain` questions when approved evidence supports each clause (#137).
+- Keep concrete career preferences in owner profiles while filtering generic advice and prompts (#138).
+
 ## [2.19.2] - 2026-12-31
 
 - Fix MCP scope gates and tool error messages, and return consistent list wrappers (#132).
