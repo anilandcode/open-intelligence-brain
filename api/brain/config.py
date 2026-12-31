@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -116,12 +117,15 @@ class Settings(BaseSettings):
     mcp_oauth_trusted_redirect_hosts: str = "claude.ai,claude.com,chatgpt.com,cursor:,vscode:"
     mcp_oauth_trusted_redirects_only: bool = False
 
-    # Embeddings for hybrid (vector + keyword) retrieval. When `embedding_base_url`
-    # is set, neural embeddings give semantic search. Otherwise the vector
-    # channel is disabled and retrieval uses full-text and concept matching.
+    # Hybrid retrieval uses a configured endpoint, or a local model with no API key.
+    embedding_provider: Literal["auto", "openai", "local", "none"] = "auto"
     embedding_base_url: str = ""  # e.g. https://api.openai.com — any /v1/embeddings
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
+    local_embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    local_embedding_cache_dir: str = ""
+    local_embedding_min_similarity: float = Field(default=0.30, ge=0, le=1)
+    local_answer_min_similarity: float = Field(default=0.45, ge=0, le=1)
 
     # Token vault for plugin connections: 32 random bytes, URL-safe base64.
     # If unset, vault_key_file supplies a local key unless explicitly disabled.

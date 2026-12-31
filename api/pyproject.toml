@@ -20,6 +20,7 @@ dependencies = [
   # It sat in the dev extra until the first container build failed on it: a dev
   # venv always had it, which is exactly why nobody noticed.
   "httpx>=0.28,<1",
+  "fastembed>=0.7,<1",
   "cryptography>=42.0,<45",
   "jsonschema>=4.23,<5",
   "google-re2>=1.1,<2",

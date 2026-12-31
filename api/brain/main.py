@@ -4,6 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Thread
 
 from fastapi import (
     Depends,
@@ -69,6 +70,7 @@ from .deploy_guard import (
     should_seed_demo,
     trusted_hosts,
 )
+from .embeddings import EmbeddingProvider, get_embedder
 from .entities import (
     clean_refs,
     co_mentioned,
@@ -277,6 +279,7 @@ from .services import (
     answer_question,
     approve_proposal,
     audit,
+    backfill_knowledge_embeddings,
     backfill_provenance,
     conflict_map,
     content_hash,
@@ -548,6 +551,13 @@ async def lifespan(app: FastAPI):
         with SessionLocal() as db:
             workspace = ensure_default_workspace(db)
             seed_demo(db, workspace.id)
+    if settings.env.lower() != "test" and (embedder := get_embedder()) is not None:
+        Thread(
+            target=_backfill_embeddings,
+            args=(embedder,),
+            name="knowledge-embedding-backfill",
+            daemon=True,
+        ).start()
     mcp_manager = getattr(app.state, "mcp_session_manager", None)
     # Hosted Streamable HTTP MCP needs the session manager task group for the
     # life of the process. When hosting is disabled, skip it.
@@ -566,6 +576,16 @@ from .mem0_shim import router as mem0_router
 def _workspaces() -> list[str]:
     with SessionLocal() as db:
         return [row.id for row in db.scalars(select(Workspace)).all()]
+
+
+def _backfill_embeddings(embedder: EmbeddingProvider) -> None:
+    logger = logging.getLogger(__name__)
+    try:
+        with SessionLocal() as db:
+            count = backfill_knowledge_embeddings(db, embedder)
+        logger.info("Backfilled %d knowledge embeddings", count)
+    except Exception as exc:  # noqa: BLE001 — lexical reads do not depend on backfill
+        logger.warning("Knowledge embedding backfill failed: %s", type(exc).__name__)
 
 
 app = FastAPI(

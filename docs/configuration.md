@@ -49,9 +49,14 @@ The **74 settings** below are taken from `Settings.model_fields`. Defaults are d
 | `BRAIN_LLM_MAX_WINDOWS` | int | `8` | Limits direct model calls per source version after splitting the full source into windows. |
 | `BRAIN_LLM_MAX_CLAIMS_PER_VERSION` | int | `25` | Cap on proposals from direct LLM claim extraction per source version. Nonpositive values disable the cap. |
 | `BRAIN_LLM_WRITE_ANSWERS` | bool | `true` | Allow model-written, cited answers when the model is configured; otherwise keep extractive answers. |
-| `BRAIN_EMBEDDING_BASE_URL` | str | `""` | Optional embedding provider base URL; empty leaves retrieval keyword-only. Lexical hashing is a fallback if a configured neural provider fails. |
+| `BRAIN_EMBEDDING_PROVIDER` | str | `auto` | `auto` prefers a configured OpenAI-compatible endpoint, otherwise uses local CPU embeddings (`test` defaults to keyword-only). `local` forces CPU inference, `openai` requires an endpoint URL, and `none` disables vectors. Strict-local mode forbids remote embeddings and local model downloads. |
+| `BRAIN_EMBEDDING_BASE_URL` | str | `""` | OpenAI-compatible embedding endpoint base URL. |
 | `BRAIN_EMBEDDING_API_KEY` | str | `""` | Optional embedding provider credential. |
 | `BRAIN_EMBEDDING_MODEL` | str | `text-embedding-3-small` | Model name used for provider embeddings. |
+| `BRAIN_LOCAL_EMBEDDING_MODEL` | str | `sentence-transformers/all-MiniLM-L6-v2` | FastEmbed ONNX model. Local inference needs no credentials and only the first uncached load downloads model files. |
+| `BRAIN_LOCAL_EMBEDDING_CACHE_DIR` | str | `""` | Model cache directory. Defaults to `FASTEMBED_CACHE_PATH` or `~/.cache/fastembed`. |
+| `BRAIN_LOCAL_EMBEDDING_MIN_SIMILARITY` | float | `0.30` | Minimum local cosine score for vector retrieval. Recalibrate when changing the local model. |
+| `BRAIN_LOCAL_ANSWER_MIN_SIMILARITY` | float | `0.45` | Stricter cosine floor for an unambiguous local paraphrase without shared topic words. Similarity alone does not ground compound clauses or override a lexical near miss. |
 | `BRAIN_SUPERMEMORY_BASE_URL` | str | `https://api.supermemory.ai` | Optional Supermemory service origin. |
 | `BRAIN_SUPERMEMORY_API_KEY` | str | `""` | Supermemory engine credential; an unset key leaves local extraction available. |
 | `BRAIN_SUPERMEMORY_TIMEOUT` | float | `10.0` | Supermemory request timeout in seconds. |
@@ -74,7 +79,7 @@ These take API keys. A Claude, ChatGPT or Gemini chat subscription is not an API
 - With no enabled provider, the `BRAIN_LLM_*` endpoint above applies as before.
 - HTTP 401, 402, 403 and 429 rest the key that was used (401/403 for 5 minutes, 402 for an hour, 429 for a minute or `Retry-After`) and try the provider's next key. Timeouts, connection errors, 408 and 5xx move on and try that provider last for a minute. Other errors move on. These cooldowns are kept in memory per process.
 - A base URL must be `https`, or `http` on loopback. When `BRAIN_PUBLIC_BASE_URL` is public or `BRAIN_ENV=production`, it must be `https` on a public host.
-- `BRAIN_STRICT_LOCAL` disables providers too. Embeddings still use `BRAIN_EMBEDDING_*`. Providers and keys are not part of workspace export or transfer.
+- `BRAIN_STRICT_LOCAL` disables hosted model providers and allows embeddings only from an already-cached local model. Providers and keys are not part of workspace export or transfer.
 
 #### Local coding agents
 

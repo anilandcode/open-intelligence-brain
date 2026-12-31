@@ -162,18 +162,22 @@ def pgvector_search(
     scope_params: dict,
     limit: int,
     min_similarity: float,
+    *,
+    model: str | None = None,
 ) -> list[tuple[str, float]] | None:
     """Knowledge ids and cosine similarities, nearest first; None on failure."""
     dim = len(query_vec)
     if not dim:
         return []
     literal = "[" + ",".join(repr(float(x)) for x in query_vec) + "]"
+    model_sql = "AND knowledge.embedding_model = :model" if model is not None else ""
     statement = text(f"""
         SELECT knowledge.id, knowledge.{COLUMN}::vector({dim}) <=> CAST(:query AS vector({dim})) AS distance
         FROM knowledge
         WHERE knowledge.status = 'canonical'
           AND (knowledge.expires_at IS NULL OR knowledge.expires_at > :now)
           AND COALESCE(knowledge.embedding_version, 1) = knowledge.version
+          {model_sql}
           AND knowledge.{COLUMN} IS NOT NULL
           AND vector_dims(knowledge.{COLUMN}) = {dim}
           AND (knowledge.{COLUMN}::vector({dim}) <=> CAST(:query AS vector({dim}))) < :max_distance
@@ -193,6 +197,7 @@ def pgvector_search(
                     "limit": limit,
                     "max_distance": 1.0 - min_similarity,
                     "now": datetime.now(UTC),
+                    **({"model": model} if model is not None else {}),
                     **scope_params,
                 },
             ).fetchall()

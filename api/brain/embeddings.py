@@ -1,6 +1,6 @@
 """Pluggable text embeddings for hybrid (vector + keyword) retrieval.
 
-Two providers behind one interface:
+Three providers behind one interface:
 
 - ``HashingEmbedder`` — a deterministic **local lexical** embedding (word +
   character-trigram feature hashing, signed, L2-normalised). Always available,
@@ -10,8 +10,10 @@ Two providers behind one interface:
   ``/v1/embeddings`` endpoint. Configure ``embedding_base_url`` (+ key + model)
   to get true semantic search (synonymy, paraphrase).
 
-``get_embedder()`` returns the neural provider when configured and otherwise
-disables vector retrieval. ``set_embedder`` lets tests inject a provider.
+- ``LocalSemanticEmbedder`` — CPU inference with a cached ONNX model, without
+  sending queries or knowledge to an embedding service.
+
+``set_embedder`` lets tests inject a provider.
 """
 
 from __future__ import annotations
@@ -19,14 +21,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
 from collections import OrderedDict
+from pathlib import Path
 from threading import Lock
-from typing import Protocol
+from time import monotonic
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
 from .config import get_settings
+
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +129,74 @@ class OpenAICompatibleEmbedder:
         return list(vector)
 
 
+class LocalSemanticEmbedder:
+    _cache_size = 256
+
+    def __init__(self, model: str, cache_dir: str = "", *, offline: bool = False) -> None:
+        self.model = f"fastembed:{model}"
+        self._model_name = model
+        self._cache_dir = (
+            cache_dir
+            or os.environ.get("FASTEMBED_CACHE_PATH")
+            or str(Path.home() / ".cache" / "fastembed")
+        )
+        self._offline = offline
+        self._encoder: TextEmbedding | None = None
+        self._load_lock = Lock()
+        self._retry_at = 0.0
+        self._cache: OrderedDict[str, tuple[float, ...]] = OrderedDict()
+        self._lock = Lock()
+
+    def prepare(self, *, wait: bool = True) -> TextEmbedding | None:
+        if self._encoder is not None:
+            return self._encoder
+        # While the startup worker loads the model, reads can still use FTS.
+        if not self._load_lock.acquire(blocking=wait):
+            return None
+        try:
+            if self._encoder is None and monotonic() >= self._retry_at:
+                try:
+                    from fastembed import TextEmbedding
+
+                    self._encoder = TextEmbedding(
+                        self._model_name,
+                        cache_dir=self._cache_dir,
+                        threads=1,
+                        local_files_only=self._offline,
+                    )
+                except Exception as exc:  # noqa: BLE001 — FTS remains available
+                    self._retry_at = monotonic() + 60
+                    log.warning("local embedding model unavailable: %s", type(exc).__name__)
+            return self._encoder
+        finally:
+            self._load_lock.release()
+
+    def embed(self, text: str) -> list[float] | None:
+        if not text.strip():
+            return None
+        with self._lock:
+            if (cached := self._cache.get(text)) is not None:
+                self._cache.move_to_end(text)
+                return list(cached)
+        encoder = self.prepare(wait=False)
+        if encoder is None:
+            return None
+        try:
+            vector = [float(value) for value in next(encoder.embed([text]))]
+            if not vector or not all(math.isfinite(x) for x in vector) or not any(vector):
+                return None
+            normalized = tuple(_l2_normalize(vector))
+        except Exception as exc:  # noqa: BLE001 — FTS remains available
+            log.warning("local embedding inference unavailable: %s", type(exc).__name__)
+            return None
+        with self._lock:
+            self._cache[text] = normalized
+            self._cache.move_to_end(text)
+            if len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+        return list(normalized)
+
+
 _UNSET = object()
 _override: EmbeddingProvider | None | object = _UNSET
 _cached: EmbeddingProvider | None = None
@@ -148,16 +224,24 @@ def get_embedder() -> EmbeddingProvider | None:
     if _cached is not None:
         return _cached
     with _provider_lock:
+        if _cached is not None:
+            return _cached
         settings = get_settings()
-        if _cached is None and settings.embedding_base_url:
+        provider = settings.embedding_provider
+        if (
+            provider in {"auto", "openai"}
+            and settings.embedding_base_url
+            and not settings.strict_local
+        ):
             _cached = OpenAICompatibleEmbedder(
                 settings.embedding_base_url,
                 settings.embedding_api_key,
                 settings.embedding_model,
             )
-    # No neural provider → return None so retrieval stays keyword-only. The
-    # lexical HashingEmbedder is a TEST utility only: its hash collisions create
-    # false matches between unrelated text, and a false match here would break
-    # the abstention guarantee (a member could get a grounded answer to a
-    # question whose only real evidence is private). Never the retrieval default.
+        elif provider == "local" or (provider == "auto" and settings.env.lower() != "test"):
+            _cached = LocalSemanticEmbedder(
+                settings.local_embedding_model,
+                settings.local_embedding_cache_dir,
+                offline=settings.strict_local,
+            )
     return _cached

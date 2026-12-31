@@ -30,7 +30,7 @@ from .answers import write_answer
 from .claims import CanonIndex, extract_claims
 from .config import get_settings
 from .critic import assess_proposal
-from .embeddings import get_embedder
+from .embeddings import EmbeddingProvider, LocalSemanticEmbedder, get_embedder
 from .engine import (
     ContainerTagRejected,
     container_tag_for,
@@ -88,6 +88,8 @@ from .models import (
 from .redaction import scrub_redacted_source
 from .retrieval import (
     PARAPHRASE_GROUPS,
+    _cosine,
+    _parsed_embedding,
     hybrid_search_scored,
     search_fts_scored,
     search_terms,
@@ -2483,37 +2485,51 @@ def _semantic_support(question: str, items: list[Knowledge]) -> set[str]:
     embedding provider this is empty and the term check alone decides.
     """
     embedder = get_embedder()
-    if embedder is None:
+    if embedder is None or not items:
         return set()
     query_vec = embedder.embed(question)
     if not query_vec:
         return set()
-    floor = get_settings().answer_min_similarity
+    local = isinstance(embedder, LocalSemanticEmbedder)
+    settings = get_settings()
+    floor = settings.local_answer_min_similarity if local else settings.answer_min_similarity
+    # A nearby embedding cannot establish an unmentioned named subject.
+    names = set(
+        _answer_terms(
+            " ".join(word for word in re.findall(r"[^\W_]+", question)[1:] if word[0].isupper())
+        )
+    )
+    terms = set(_answer_terms(question))
     supported: set[str] = set()
     for item in items:
         embedding = item.current_embedding
-        if not embedding:
+        if not embedding or item.embedding_model != embedder.model:
             continue
-        try:
-            vec = json.loads(embedding)
-        except Exception:  # noqa: BLE001 — a corrupt embedding must not 500 a read
-            continue
-        if (
-            len(vec) == len(query_vec)
-            and sum(a * b for a, b in zip(vec, query_vec, strict=True)) >= floor
-        ):
+        vector = _parsed_embedding(item.id, item.version, embedding)
+        if local:
+            statement_terms, _ = _answer_evidence(item)
+            # Lexical near misses may ask for a different fact about the same subject.
+            # Keep the existing checks for those; this fallback is for paraphrases.
+            if terms & statement_terms or names:
+                continue
+            if item.statement != _searchable_text(item):
+                vector = tuple(embedder.embed(item.statement) or ())
+        if vector and len(vector) == len(query_vec) and _cosine(query_vec, vector) >= floor:
             supported.add(item.id)
     return supported
 
 
 def grounded_candidates(
-    db: Session, scope: ReadScope, question: str
+    db: Session, scope: ReadScope, question: str, *, allow_local_semantic: bool = False
 ) -> tuple[list[Knowledge], list[Knowledge]]:
     """Return the search pool and all ranked answers before any display limits."""
     candidates = search_knowledge(db, scope, question, limit=12)
     candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
-    semantic = _semantic_support(question, candidates)
+    local = isinstance(get_embedder(), LocalSemanticEmbedder)
+    semantic = (
+        _semantic_support(question, candidates) if not local or allow_local_semantic else set()
+    )
     numbers = set(_ANSWER_NUMBER.findall(question))
     eligible = [
         item for item in candidates if numbers <= set(_ANSWER_NUMBER.findall(item.statement))
@@ -2523,7 +2539,7 @@ def grounded_candidates(
     answering = [
         item
         for item in eligible
-        if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
+        if (not local and item.id in semantic) or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
     if not answering:
         scores = {
@@ -2535,6 +2551,10 @@ def grounded_candidates(
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
     if not answering:
         answering = _typed_answer(question, candidates, weights)
+    if not answering and local:
+        semantic_answers = [item for item in eligible if item.id in semantic]
+        if len(semantic_answers) == 1:
+            answering = semantic_answers
     answering = _stated_first(answering)
     return candidates, answering
 
@@ -2659,9 +2679,11 @@ def answer_question(
     (`answers.py`); otherwise it quotes the approved statements, one per line,
     so separate facts are never run together as if they were one answer.
     """
-    candidates, answering = grounded_candidates(db, scope, question)
-    combined = _combined_support(db, scope, question, candidates)
     parts = [part.strip() for part in _QUESTION_SPLIT.split(question) if part.strip()]
+    candidates, answering = grounded_candidates(
+        db, scope, question, allow_local_semantic=len(parts) == 1
+    )
+    combined = _combined_support(db, scope, question, candidates)
     if len(parts) > 1:
         matches = _stated_first(combined or _compound_support(db, scope, parts, candidates))
         required = {item.id for item in matches}
@@ -3909,6 +3931,72 @@ def transfer_workspace(
     return {**preview, "remapped_ids": len(id_map)}
 
 
+def _write_embeddings(
+    db: Session,
+    embedder: EmbeddingProvider,
+    pending: list[tuple[str, int, str]],
+    eligible,
+) -> int:
+    # Release the read transaction before model calls; only hold write locks for updates.
+    db.commit()
+    vectors = [(item_id, version, embedder.embed(text)) for item_id, version, text in pending]
+    count = 0
+    for item_id, version, vec in vectors:
+        if not vec:
+            continue
+        result = db.execute(
+            update(Knowledge)
+            .where(Knowledge.id == item_id, Knowledge.version == version, *eligible)
+            .values(
+                embedding=json.dumps(vec),
+                embedding_model=embedder.model,
+                embedding_version=version,
+            )
+        )
+        count += result.rowcount
+    db.commit()
+    return count
+
+
+def _needs_embedding(model: str):
+    return or_(
+        Knowledge.embedding.is_(None),
+        Knowledge.embedding_model.is_distinct_from(model),
+        Knowledge.embedding_version.is_distinct_from(Knowledge.version),
+    )
+
+
+def backfill_knowledge_embeddings(db: Session, embedder: EmbeddingProvider) -> int:
+    """Fill missing, stale and incompatible vectors without changing canonical wording."""
+    if isinstance(embedder, LocalSemanticEmbedder) and embedder.prepare() is None:
+        return 0
+    eligible_source = (
+        select(Source.id)
+        .where(
+            Source.id == Knowledge.source_id,
+            Source.workspace_id == Knowledge.workspace_id,
+            *source_available(),
+        )
+        .exists()
+    )
+    eligible = (
+        Knowledge.status == "canonical",
+        Knowledge.valid_to.is_(None),
+        or_(Knowledge.expires_at.is_(None), Knowledge.expires_at > datetime.now(UTC)),
+        eligible_source,
+        _needs_embedding(embedder.model),
+    )
+    last_id = ""
+    count = 0
+    while items := db.scalars(
+        select(Knowledge).where(*eligible, Knowledge.id > last_id).order_by(Knowledge.id).limit(32)
+    ).all():
+        last_id = items[-1].id
+        pending = [(item.id, item.version, _searchable_text(item)) for item in items]
+        count += _write_embeddings(db, embedder, pending, eligible)
+    return count
+
+
 def reindex_knowledge_embeddings(
     db: Session, workspace_id: str, force: bool = False
 ) -> dict[str, int]:
@@ -3932,33 +4020,18 @@ def reindex_knowledge_embeddings(
     if embedder is not None:
         pending = []
         for item in items:
-            if not force and item.current_embedding:
+            if (
+                not force
+                and item.embedding
+                and item.embedding_version == item.version
+                and item.embedding_model == embedder.model
+            ):
                 skipped_count += 1
                 continue
             pending.append((item.id, item.version, _searchable_text(item)))
-        # Provider calls are slow. End the read before making them and write
-        # afterwards so SQLite's single writer lock is held only briefly.
-        db.commit()
-        vectors = [(item_id, version, embedder.embed(text)) for item_id, version, text in pending]
-        for item_id, version, vec in vectors:
-            if not vec:
-                continue
-            # A reviewer may have edited the item while the provider ran.
-            result = db.execute(
-                update(Knowledge)
-                .where(
-                    Knowledge.id == item_id,
-                    Knowledge.version == version,
-                    Knowledge.source_id.in_(eligible),
-                )
-                .values(
-                    embedding=json.dumps(vec),
-                    embedding_model=embedder.model,
-                    embedding_version=version,
-                )
-            )
-            embedded_count += result.rowcount
-        db.commit()
+        embedded_count = _write_embeddings(
+            db, embedder, pending, (Knowledge.source_id.in_(eligible),)
+        )
 
     fts_rebuilt = 0
     try:
