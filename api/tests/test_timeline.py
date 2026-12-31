@@ -137,6 +137,20 @@ def test_null_valid_from_matches_in_both_temporal_searches(client, headers):
             db.commit()
 
 
+def test_known_at_matches_source_title_and_revision_excerpt(client, headers):
+    excerpt = "Infrared radiometers capture surface temperatures after dark."
+    source = capture(client, headers, excerpt)
+    item = approve(client, headers, source, statement="The weather station monitors heat at night.")
+
+    for query in ("Quartz rollout", "radiometers"):
+        live = search(client, headers, q=query)
+        historical = search(client, headers, q=query, known_at=item["approved_at"])
+        assert [hit["id"] for hit in live] == [item["id"]]
+        assert [hit["id"] for hit in historical] == [item["id"]]
+        assert historical[0]["source_excerpt"] == excerpt
+        assert search(client, headers, q=query, known_at="2000-01-01") == []
+
+
 def test_late_correction_exit_gate(client, headers):
     original_source = capture(client, headers, FIRST)
     original = approve(client, headers, original_source, valid_from="2024-01-01T00:00:00Z")

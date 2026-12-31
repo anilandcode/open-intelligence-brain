@@ -87,6 +87,7 @@ from .models import (
 )
 from .redaction import scrub_redacted_source
 from .retrieval import (
+    PARAPHRASE_GROUPS,
     hybrid_search_scored,
     search_fts_scored,
     search_terms,
@@ -1949,6 +1950,7 @@ def _search_known_knowledge(
     entity_id: str | None,
 ) -> list[Knowledge]:
     revision = KnowledgeRevision
+    source = Source.__table__.alias("revision_source")
     latest = (
         select(revision.knowledge_id, func.max(revision.revision).label("version"))
         .join(Knowledge, Knowledge.id == revision.knowledge_id)
@@ -1973,12 +1975,13 @@ def _search_known_knowledge(
         .scalar_subquery()
     )
     stmt = scope.apply(
-        select(Knowledge, revision, replaced.label("replaced"))
+        select(Knowledge, revision, replaced.label("replaced"), source.c.title)
         .join(latest, latest.c.knowledge_id == Knowledge.id)
         .join(
             revision,
             and_(revision.knowledge_id == Knowledge.id, revision.revision == latest.c.version),
         )
+        .join(source, source.c.id == revision.source_id)
         .outerjoin(replacement, replacement.c.id == Knowledge.superseded_by)
         .where(
             revision.source_id.in_(scope.source_ids()),
@@ -1995,7 +1998,9 @@ def _search_known_knowledge(
             or_(Knowledge.valid_from.is_(None), Knowledge.valid_from <= as_of),
             or_(replacement.c.id.is_(None), ~replaced, Knowledge.valid_to > as_of),
         )
-    terms = _query_terms(query)
+    terms = search_terms(query)
+    if not terms and query.strip():
+        return []
     if terms:
         rationale = func.nullif(revision.rationale, _EXTRACTED_RATIONALE)
         stmt = stmt.where(
@@ -2003,12 +2008,17 @@ def _search_known_knowledge(
                 *(
                     field.ilike(f"%{term}%")
                     for term in terms
-                    for field in (revision.statement, rationale)
+                    for field in (
+                        revision.statement,
+                        rationale,
+                        revision.source_excerpt,
+                        source.c.title,
+                    )
                 )
             )
         )
     scored = []
-    for item, wording, was_replaced in db.execute(stmt):
+    for item, wording, was_replaced, title in db.execute(stmt):
         snapshot = Knowledge(
             id=item.id,
             workspace_id=item.workspace_id,
@@ -2028,11 +2038,15 @@ def _search_known_knowledge(
             summary="",
             tags="[]",
         )
-        words = Counter(re.findall(r"[a-z0-9]+", _searchable_text(snapshot).lower()))
+        searchable = f"{_searchable_text(snapshot)} {wording.source_excerpt} {title}"
+        words = Counter(re.findall(r"[^\W_]+", searchable.lower()))
+        score = sum(words[t] for t in terms)
+        if terms and not score:
+            continue
         scored.append(
             (
                 not item.inferred,
-                sum(words[t] for t in terms),
+                score,
                 wording.approved_at,
                 item.id,
                 snapshot,
@@ -2289,7 +2303,7 @@ _QUESTION_WORDS = frozenset(
     "who why whom whose did was were can could should would will tell know "
     "explain describe give list show any some there their they them its for not "
     "you get gets has had his her all out per one use used many much long often "
-    "than then under been being let may must want need".split()
+    "than then under been being let may must want need itself instead versus".split()
 )
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ed", "es", "s", "ly", "e", "y")
 
@@ -2299,6 +2313,12 @@ _SUFFIXES = ("ations", "ation", "ings", "ing", "ed", "es", "s", "ly", "e", "y")
 ANSWER_COVERAGE = 0.5
 # Most items `_combined_support` may stitch into one answer.
 COMBINED_ITEMS = 3
+_QUESTION_SPLIT = re.compile(
+    r"(?:[?;]|\s\+)\s+|,?\s+and\s+(?=(?:what|who|when|where|which|how|why|is|are|"
+    r"does|do|did|can|could|should|would|will)\b)",
+    re.IGNORECASE,
+)
+_SUBJECT_PRONOUN = re.compile(r"\b(?:it|its|itself|they|their|them)\b", re.IGNORECASE)
 
 
 def _stem(word: str) -> str:
@@ -2321,20 +2341,16 @@ def _answer_terms(question: str) -> list[str]:
 
 _ANSWER_EQUIVALENTS = {
     _stem(word): stems
-    for group in (
-        ("annual", "yearly"),
-        ("begin", "start", "commence"),
-        ("buy", "purchase"),
-        ("delete", "remove"),
-        ("end", "finish"),
-        ("maximum", "max"),
-        ("minimum", "min"),
-        ("permit", "allow"),
-        ("require", "mandate"),
-    )
+    for group in map(str.split, PARAPHRASE_GROUPS)
     for stems in [frozenset(map(_stem, group))]
     for word in group
 }
+_ANSWER_EQUIVALENTS.update(
+    {
+        _stem("database"): frozenset(map(_stem, ("postgres", "postgresql", "sqlite"))),
+        _stem("customer"): frozenset({_stem("tenant")}),
+    }
+)
 _API_TERMS = frozenset(map(_stem, ("call", "request")))
 _NO_EQUIVALENTS: frozenset[str] = frozenset()
 _ANSWER_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -2401,8 +2417,6 @@ def _coverage(weights: dict[str, float], words: set[str]) -> float:
 
 def _paraphrase_coverage(weights: dict[str, float], statement: set[str]) -> float:
     exact = weights.keys() & statement
-    if not exact:
-        return 0.0
     matched: set[str] = set()
     used = set(exact)
     for term in weights:
@@ -2415,7 +2429,9 @@ def _paraphrase_coverage(weights: dict[str, float], statement: set[str]) -> floa
         if available:
             matched.add(term)
             used.update(available)
-    return _coverage(weights, exact | matched) if matched else 0.0
+    if not matched or (not exact and len(matched) < 3):
+        return 0.0
+    return _coverage(weights, exact | matched)
 
 
 def _typed_answer(
@@ -2498,23 +2514,23 @@ def grounded_candidates(
     candidates = [item for item in candidates if not is_expired(item)]
     weights = _term_weights(db, scope, _answer_terms(question))
     semantic = _semantic_support(question, candidates)
-    evidence = {item.id: _answer_evidence(item) for item in candidates}
-    scores = {item.id: _coverage(weights, evidence[item.id][1]) for item in candidates}
+    numbers = set(_ANSWER_NUMBER.findall(question))
+    eligible = [
+        item for item in candidates if numbers <= set(_ANSWER_NUMBER.findall(item.statement))
+    ]
+    evidence = {item.id: _answer_evidence(item) for item in eligible}
+    scores = {kid: _coverage(weights, wording) for kid, (_, wording) in evidence.items()}
     answering = [
         item
-        for item in candidates
+        for item in eligible
         if item.id in semantic or scores[item.id] >= ANSWER_COVERAGE - 1e-9
     ]
     if not answering:
-        numbers = set(_ANSWER_NUMBER.findall(question))
         scores = {
-            item.id: _paraphrase_coverage(weights, evidence[item.id][0])
-            for item in candidates
-            if numbers <= set(_ANSWER_NUMBER.findall(item.statement))
+            kid: _paraphrase_coverage(weights, statement)
+            for kid, (statement, _) in evidence.items()
         }
-        answering = [
-            item for item in candidates if scores.get(item.id, 0) >= ANSWER_COVERAGE - 1e-9
-        ]
+        answering = [item for item in eligible if scores[item.id] >= ANSWER_COVERAGE - 1e-9]
     # Lead with coverage of the question, using search order to break ties.
     answering.sort(key=lambda item: (-scores[item.id], item.id not in semantic))
     if not answering:
@@ -2590,6 +2606,36 @@ def _combined_support(
     return []
 
 
+def _compound_support(
+    db: Session, scope: ReadScope, parts: list[str], candidates: list[Knowledge]
+) -> list[Knowledge]:
+    if len(parts) > COMBINED_ITEMS:
+        return []
+    supported: dict[str, Knowledge] = {}
+    previous_names: set[str] = set()
+    seen = {item.id for item in candidates}
+    for part in parts:
+        pool, answers = grounded_candidates(db, scope, part)
+        candidates.extend(item for item in pool if item.id not in seen)
+        seen.update(item.id for item in pool)
+        words = re.findall(r"[^\W_]+", part)
+        names = set(_answer_terms(" ".join(word for word in words[1:] if word[0].isupper())))
+        if not names and _SUBJECT_PRONOUN.search(part):
+            names = previous_names
+            if not names:
+                return []
+        topics = set(_answer_terms(part)) - names
+        for item in answers:
+            _, wording = _answer_evidence(item)
+            if names <= wording and (not names or topics & wording):
+                supported[item.id] = item
+                previous_names = names
+                break
+        else:
+            return []
+    return list(supported.values())
+
+
 def answer_question(
     db: Session, scope: ReadScope, question: str, *, write: bool = True
 ) -> ChatResponse:
@@ -2605,6 +2651,7 @@ def answer_question(
     matches at the same coverage floor, or a unique fact may supply the
     requested kind of value with a matching topic. A few items that only
     together cover the whole question are cited too (`_combined_support`).
+    When the question has separate clauses, every clause needs support.
     Matches that fall short are returned as `near_matches`, never as citations.
 
     With a chat model configured (and `write`), the answer is written in the
@@ -2614,8 +2661,14 @@ def answer_question(
     """
     candidates, answering = grounded_candidates(db, scope, question)
     combined = _combined_support(db, scope, question, candidates)
-    extra = [item for item in combined if item not in answering]
-    matches = _stated_first(answering[: 5 - len(extra)] + extra)
+    parts = [part.strip() for part in _QUESTION_SPLIT.split(question) if part.strip()]
+    if len(parts) > 1:
+        matches = _stated_first(combined or _compound_support(db, scope, parts, candidates))
+        required = {item.id for item in matches}
+    else:
+        extra = [item for item in combined if item not in answering]
+        matches = _stated_first(answering[: 5 - len(extra)] + extra)
+        required = {item.id for item in combined} if len(combined) > 1 else set()
     near = [item for item in candidates if item not in matches][:3]
     source_ids = {item.source_id for item in [*matches, *near]}
     # Scoped by the same permission as the matches, so a citation can never
@@ -2671,7 +2724,7 @@ def answer_question(
             for sentence in written.sentences
             if all(i in readable for i in sentence.knowledge_ids)
         ]
-        if sentences:
+        if sentences and required <= readable:
             return ChatResponse(
                 answer=" ".join(sentence.text for sentence in sentences),
                 citations=citations,
@@ -2680,7 +2733,7 @@ def answer_question(
                 sentences=sentences,
                 dropped_sentences=written.dropped + len(written.sentences) - len(sentences),
             )
-    quoted = matches[:3]
+    quoted = sorted(matches, key=lambda item: item.id not in required)[:3]
     statements = "\n".join(item.statement.strip() for item in quoted)
     return ChatResponse(
         answer=statements,
