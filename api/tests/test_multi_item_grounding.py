@@ -132,3 +132,75 @@ def test_ask_brain_requires_evidence_for_every_question(client, headers, questio
     assert answer.grounded is bool(expected)
     assert sorted(citation.excerpt for citation in answer.citations) == sorted(expected)
     assert all(statement in answer.answer for statement in expected)
+
+
+SYSTEM_OF_RECORD = (
+    "The layer-0 evidence system of record sits upstream of the CRM so leads retain provenance."
+)
+POSTINGS = "The postings emphasize working alongside customers to deploy production software."
+CASE_STUDY = "A deployment-style case study should demonstrate how a customer problem became working software."
+HUNT_QUESTION = (
+    "Why should Hunt OS remain the layer-0 evidence system of record rather than a generic CRM, "
+    "and why should Hunt OS work in metro batches instead of a national spray?"
+)
+PALANTIR_QUESTION = (
+    "What do the Palantir FDSE/FDAIE postings emphasize, "
+    "and what should a deployment-style case study demonstrate?"
+)
+
+
+@pytest.fixture
+def compound_brain(client, headers):
+    for title, statement in (
+        ("Hunt OS architecture", SYSTEM_OF_RECORD),
+        ("Hunt OS outreach", BATCHING),
+        ("Palantir FDSE/FDAIE postings", POSTINGS),
+        ("Interview portfolio", CASE_STUDY),
+        ("MVP architecture", "The single-tenant MVP uses SQLite with file-based configuration."),
+        (
+            "Flowmarc editorial plan",
+            "Flowmarc publishes one strong blog post per week for 12 weeks.",
+        ),
+        ("Antigravity integration", "Antigravity supports two-way MCP for search and capture."),
+    ):
+        _capture(client, headers, statement, title=title)
+    _approve_all(client, headers)
+
+
+@pytest.mark.parametrize(
+    ("question", "excerpts"),
+    [(HUNT_QUESTION, [SYSTEM_OF_RECORD, BATCHING]), (PALANTIR_QUESTION, [POSTINGS, CASE_STUDY])],
+)
+def test_ask_brain_grounds_compound_questions_with_scoped_subjects(
+    compound_brain, question, excerpts
+):
+    answer = ask_brain_scoped(question, ReadScope(DEFAULT_WORKSPACE_ID, "owner"))
+
+    assert answer.grounded is True
+    assert sorted(citation.excerpt for citation in answer.citations) == sorted(excerpts)
+    assert all(excerpt in answer.answer for excerpt in excerpts)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Who was Flowmarc's SOC 2 Type II auditor?",
+        "What is BriefPilot's Redis/Upstash TTL?",
+        "What was Flowmarc's Series A valuation?",
+        "When did Hunt OS migrate to AWS EKS?",
+        "Which Palantir posting specified an equity vesting schedule?",
+        "Why does Hunt OS run email outreach on Kubernetes?",
+        "Where is the LiteFS primary and which region handles failover?",
+        "Which database does the single-tenant MVP use, and what is the LiteFS primary failover region?",
+        "What is Flowmarc's 12-week blog cadence, and what is the minimum Ahrefs DR backlink quota?",
+        "How does Antigravity support two-way MCP, and which HMAC algorithm signs outbound Slack webhooks?",
+        HUNT_QUESTION.replace("layer-0", "layer-9"),
+        PALANTIR_QUESTION.replace("FDSE/FDAIE", "FDSE/SRE"),
+        "What do the Palantir FDSE/FDAIE postings emphasize, and when is the Mars deployment?",
+    ],
+)
+def test_ask_brain_still_abstains_if_any_requested_fact_is_missing(compound_brain, question):
+    answer = ask_brain_scoped(question, ReadScope(DEFAULT_WORKSPACE_ID, "owner"))
+
+    assert answer.grounded is False
+    assert answer.citations == []

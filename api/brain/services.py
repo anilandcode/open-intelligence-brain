@@ -2321,6 +2321,10 @@ _QUESTION_SPLIT = re.compile(
     re.IGNORECASE,
 )
 _SUBJECT_PRONOUN = re.compile(r"\b(?:it|its|itself|they|their|them)\b", re.IGNORECASE)
+_REMAIN_QUESTION = re.compile(r"^(why\s+should\s+.+?)\s+remain\b", re.IGNORECASE)
+_COMPARISON = re.compile(
+    r"\b(?:rather than|instead of)\s+(?:(?:a|an|the)\s+)?(?:generic\s+)?", re.IGNORECASE
+)
 
 
 def _stem(word: str) -> str:
@@ -2560,7 +2564,13 @@ def grounded_candidates(
 
 
 def _combined_support(
-    db: Session, scope: ReadScope, question: str, candidates: list[Knowledge]
+    db: Session,
+    scope: ReadScope,
+    question: str,
+    candidates: list[Knowledge],
+    *,
+    max_items: int = COMBINED_ITEMS,
+    required_names: frozenset[str] = frozenset(),
 ) -> list[Knowledge]:
     """The fewest candidates that together cover every topic term of the question.
 
@@ -2598,20 +2608,21 @@ def _combined_support(
             known |= words
     # The first word is capitalised whether or not it is a name.
     capitalised = [word for word in re.findall(r"[^\W_]+", question)[1:] if word[0].isupper()]
-    names = terms & (known | set(_answer_terms(" ".join(capitalised))))
+    names = (terms & (known | set(_answer_terms(" ".join(capitalised))))) | required_names
+    needed = terms | required_names
 
     covers: list[tuple[Knowledge, set[str], set[str]]] = []
     for item in candidates:
-        wording = terms & _answer_evidence(item)[1]
+        wording = needed & _answer_evidence(item)[1]
         subject = subjects[item.id] | set(_answer_terms(titles.get(item.source_id, "")))
         named = names & (wording | subject)
-        if named and wording - names:
+        if named and required_names <= named and wording - names:
             covers.append((item, wording | named, named))
 
     numbers = set(_ANSWER_NUMBER.findall(question))
-    for size in range(1, COMBINED_ITEMS + 1):
+    for size in range(1, max_items + 1):
         for group in combinations(covers, size):
-            if set().union(*(words for _, words, _ in group)) != terms:
+            if set().union(*(words for _, words, _ in group)) != needed:
                 continue
             if not set.intersection(*(named for _, _, named in group)):
                 continue
@@ -2648,11 +2659,18 @@ def _compound_support(
         for item in answers:
             _, wording = _answer_evidence(item)
             if names <= wording and (not names or topics & wording):
-                supported[item.id] = item
-                previous_names = names
                 break
         else:
-            return []
+            focus = _REMAIN_QUESTION.sub(r"\1", part)
+            focus = _COMPARISON.sub(" ", focus)
+            fallback = _combined_support(
+                db, scope, focus, pool, max_items=1, required_names=frozenset(names)
+            )
+            if not fallback:
+                return []
+            item = fallback[0]
+        supported[item.id] = item
+        previous_names = names
     return list(supported.values())
 
 
@@ -2683,11 +2701,11 @@ def answer_question(
     candidates, answering = grounded_candidates(
         db, scope, question, allow_local_semantic=len(parts) == 1
     )
-    combined = _combined_support(db, scope, question, candidates)
     if len(parts) > 1:
-        matches = _stated_first(combined or _compound_support(db, scope, parts, candidates))
+        matches = _stated_first(_compound_support(db, scope, parts, candidates))
         required = {item.id for item in matches}
     else:
+        combined = _combined_support(db, scope, question, candidates)
         extra = [item for item in combined if item not in answering]
         matches = _stated_first(answering[: 5 - len(extra)] + extra)
         required = {item.id for item in combined} if len(combined) > 1 else set()
