@@ -17,8 +17,9 @@ from sqlalchemy import select
 from brain.access import ReadScope, ensure_default_workspace
 from brain.database import SessionLocal
 from brain.embeddings import HashingEmbedder, get_embedder, reset_embedder, set_embedder
+from brain.mcp_server import ask_brain_scoped, search_brain_scoped
 from brain.models import Knowledge
-from brain.retrieval import _rrf, hybrid_search, vector_search
+from brain.retrieval import _rrf, hybrid_search, search_fts, vector_search
 from brain.services import search_knowledge
 
 GOVERNANCE = (
@@ -96,6 +97,53 @@ class TestHybridSearch:
         with SessionLocal() as db:
             ids = hybrid_search(db, _scope(), "human approval truth")
         assert ids  # FTS keyword path answers with no vector channel
+
+
+@pytest.mark.parametrize("decoys", [0, 12])
+def test_offline_paraphrase_with_no_shared_keywords(client, headers, decoys):
+    statement = "Start with SQLite plus file-based config for the single-tenant MVP to ship faster."
+    question = (
+        "Which embedded local database and disk settings format was chosen "
+        "for an initial one-customer prototype so delivery moves quickly?"
+    )
+    _approve(client, headers, statement, "Technical decision")
+    distractions = [
+        "instruments recorded temperatures in the test chamber",
+        "controllers opened valves after the emergency shutdown",
+        "sensors detected moisture near the foundation",
+        "processors handled transactions without a network connection",
+        "cameras photographed trucks entering the warehouse",
+        "transmitters shared telemetry with the orbiting satellite",
+        "microphones monitored noise during the concert",
+        "actuators adjusted the height of the standing desks",
+        "displays showed departure times at the train station",
+        "circuitry converted sunlight into electricity on the rooftop",
+        "timers triggered the lights before sunrise",
+        "readers scanned employee badges at the front gate",
+    ]
+    for distraction in distractions[:decoys]:
+        _approve(
+            client,
+            headers,
+            f"Embedded {distraction}.",
+            "Sensor readings",
+        )
+    scope = _scope()
+    with SessionLocal() as db:
+        exact_ids = search_fts(db, question, limit=12, scope=scope)
+        result = search_brain_scoped(question, 12, scope, activity_context=None, db=db)
+    assert len(exact_ids) == decoys
+    matches = [item for item in result.items if item.statement == statement]
+    assert len(matches) == 1
+    assert matches[0].knowledge_id not in exact_ids
+    if decoys:
+        assert result.items[0].knowledge_id == exact_ids[0]
+    answer = ask_brain_scoped(question, scope)
+    assert answer.grounded is True
+    assert [citation.knowledge_id for citation in answer.citations] == [matches[0].knowledge_id]
+    unknown = ask_brain_scoped(question.replace("one-customer", "90-customer"), scope)
+    assert unknown.grounded is False
+    assert unknown.citations == []
 
 
 class TestRRFFusion:

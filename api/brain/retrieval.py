@@ -452,14 +452,33 @@ _QUERY_STOP_WORDS = frozenset(
     "is it me of on or our please should tell that the their this to was we were what when "
     "where which who why will with would you your about".split()
 )
+PARAPHRASE_GROUPS = (
+    "annual yearly",
+    "begin start commence",
+    "buy purchase",
+    "config configuration settings",
+    "delete remove",
+    "disk file files",
+    "end finish",
+    "fast faster quick quickly",
+    "maximum max",
+    "minimum min",
+    "mvp prototype",
+    "permit allow",
+    "photo photos photograph photographs photography",
+    "require mandate",
+    "ship shipping deliver delivery",
+)
 _CONCEPT_GROUPS = (
-    "deploy deployment release rollout ship shipping",
+    *PARAPHRASE_GROUPS,
+    "deploy deployment release rollout ship shipping deliver delivery",
     "reside resides residence hometown",
     "salary salaries compensation wage wages paycheck remuneration",
     "prefer prefers preferred preference favorite favourite",
     "deadline deadlines timeline",
     "auth authentication login signin credentials",
     "database databases postgres postgresql sqlite",
+    "customer customers tenant tenants",
     "budget budgeting expenditure spending affordability cost price pricing",
     "allergy allergies allergic allergen allergens",
     "architecture architectural framework frameworks",
@@ -810,7 +829,7 @@ def hybrid_search_scored(
             vectors = _vector_search_scored(db, qv, scope, limit)
     fts = search_fts_scored(db, query, limit=limit, scope=scope)
     expanded = []
-    if len(fts) < limit and (synonyms := expand_query_terms(terms)):
+    if synonyms := expand_query_terms(terms):
         exact_ids = {kid for kid, _ in fts}
         expanded = [
             kid
@@ -826,7 +845,7 @@ def hybrid_search_scored(
         for ranking, weight in (
             ([kid for kid, _ in fts], 1.0),
             ([kid for kid, _ in vectors], 1.0),
-            (expanded, 0.5),
+            (expanded, 0.75),
         )
         if ranking
     ]
@@ -835,6 +854,6 @@ def hybrid_search_scored(
     return _rrf_scored(
         [ranking for ranking, _ in rankings],
         limit,
-        k=max(60, limit) if expanded else 60,
+        k=min(60, max(1, limit // 2)) if expanded else 60,
         weights=[weight for _, weight in rankings],
     )
