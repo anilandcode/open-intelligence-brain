@@ -10,7 +10,7 @@ from .client import (
     ProposalStatusCounts,
 )
 
-__version__ = "2.19.1"
+__version__ = "2.19.2"
 __all__ = [
     "Brain",
     "BrainClient",

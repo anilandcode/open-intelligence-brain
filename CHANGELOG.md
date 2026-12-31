@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.19.2] - 2026-12-31
+
+- Fix MCP scope gates and tool error messages, and return consistent list wrappers (#132).
+- Keep unrelated and broken items out of owner profiles (#133).
+- Improve paraphrase retrieval, grounding for compound questions, and title matching for `known_at` queries (#134).
+
 ## [2.19.1] - 2026-12-30
 
 - Fix cleanup report sentence matching when a stored fragment starts with the previous sentence's closing quote (#130).
