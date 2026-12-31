@@ -662,6 +662,7 @@ def run(
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     from brain.config import get_settings
+    from brain.embeddings import get_embedder
     from brain.main import app
     from fastapi.testclient import TestClient
 
@@ -706,6 +707,7 @@ def run(
                     f"{stats.approved} approved in {stats.seconds}s, {len(unit.questions)} questions"
                 )
     settings = get_settings()
+    embedder = get_embedder()
     return {
         "benchmark": benchmark,
         "config": {
@@ -713,9 +715,7 @@ def run(
             "chat_model": None
             if settings.strict_local or not settings.llm_base_url
             else settings.llm_model,
-            "embedding_model": settings.embedding_model
-            if settings.embedding_base_url
-            else None,
+            "embedding_model": embedder.model if embedder is not None else None,
             "max_proposals_per_version": settings.max_proposals_per_version,
             "porter_stemming": STEMMING,
             "judge": bool(judge),

@@ -88,6 +88,8 @@ def _memory_relations(items: list[Knowledge]) -> dict[str, dict[str, str]]:
     if 1 < len(embedded) <= MAX_NODES:
         for i, a in enumerate(embedded):
             for b in embedded[i + 1 :]:
+                if a.embedding_model != b.embedding_model:
+                    continue
                 sim = calculate_semantic_similarity(embeddings[a.id], embeddings[b.id])
                 if sim >= SIMILARITY_THRESHOLD:
                     relations[a.id][b.id] = "similar"

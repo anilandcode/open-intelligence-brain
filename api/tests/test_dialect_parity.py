@@ -652,9 +652,12 @@ def test_mcp_search_scores_and_rejects_weak_matches(request, db_fixture, monkeyp
     if is_postgres(db):
         assert ensure_pgvector(db)
     db.get(Knowledge, kid).embedding = "[0.1, 0.9949874371]"
+    db.get(Knowledge, kid).embedding_model = "test"
     db.commit()
 
     class TestEmbedder:
+        model = "test"
+
         def embed(self, query):
             return [1.0, 0.0]
 

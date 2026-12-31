@@ -729,7 +729,13 @@ def vector_search(db: Session, query_vec: list[float], scope, limit: int = 20) -
 
 
 def _vector_search_scored(
-    db: Session, query_vec: list[float], scope, limit: int
+    db: Session,
+    query_vec: list[float],
+    scope,
+    limit: int,
+    *,
+    model: str | None = None,
+    min_similarity: float = MIN_VECTOR_SIMILARITY,
 ) -> list[tuple[str, float]]:
     """Rank knowledge by cosine similarity to query_vec, best first.
 
@@ -744,16 +750,18 @@ def _vector_search_scored(
     if pgvector_ready(db):
         scope_sql, scope_params = _scope_clause(scope, "knowledge")
         matches = pgvector_search(
-            db, query_vec, scope_sql, scope_params, limit, MIN_VECTOR_SIMILARITY
+            db, query_vec, scope_sql, scope_params, limit, min_similarity, model=model
         )
         if matches is not None:
             return matches
+    model_filter = (Knowledge.embedding_model == model,) if model is not None else ()
     try:
         rows = db.execute(
             scope.apply(
                 select(Knowledge.id, Knowledge.embedding, Knowledge.version).where(
                     Knowledge.status == "canonical",
                     Knowledge.embedding.is_not(None),
+                    *model_filter,
                     func.coalesce(Knowledge.embedding_version, 1) == Knowledge.version,
                     or_(
                         Knowledge.expires_at.is_(None),
@@ -771,7 +779,7 @@ def _vector_search_scored(
     for knowledge_id, embedding, version in rows:
         vec = _parsed_embedding(knowledge_id, version, embedding)
         sim = _cosine(query_vec, vec)
-        if sim > MIN_VECTOR_SIMILARITY:
+        if sim > min_similarity:
             scored.append((min(1.0, sim), knowledge_id))
     scored.sort(key=lambda row: row[0], reverse=True)
     return [(kid, score) for score, kid in scored[:limit]]
@@ -816,7 +824,8 @@ def hybrid_search_scored(
     Falls back to whichever single source answers, and to an empty list when
     neither does (sending the caller to the ILIKE fallback). Never raises.
     """
-    from .embeddings import get_embedder  # local import avoids a settings cycle
+    from .config import get_settings
+    from .embeddings import LocalSemanticEmbedder, get_embedder
 
     terms = search_terms(query)
     if limit <= 0 or not terms:
@@ -826,7 +835,14 @@ def hybrid_search_scored(
     if embedder is not None:
         qv = embedder.embed(query)
         if qv:
-            vectors = _vector_search_scored(db, qv, scope, limit)
+            floor = (
+                get_settings().local_embedding_min_similarity
+                if isinstance(embedder, LocalSemanticEmbedder)
+                else MIN_VECTOR_SIMILARITY
+            )
+            vectors = _vector_search_scored(
+                db, qv, scope, limit, model=embedder.model, min_similarity=floor
+            )
     fts = search_fts_scored(db, query, limit=limit, scope=scope)
     expanded = []
     if synonyms := expand_query_terms(terms):
