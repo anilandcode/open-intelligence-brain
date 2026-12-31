@@ -269,10 +269,10 @@ def test_lower_ceiling_filters_job_artifact_canon_and_profile(client, headers, l
     role_and_ceiling = {"role": "member"} if lower_role else {"max_sensitivity": "internal"}
     lower_key, lower = _mint(client, headers, **role_and_ceiling)
     visible_id = _approved(
-        client, headers, "internal", "The Quartz rollout checklist requires a test environment."
+        client, headers, "internal", "My Quartz rollout checklist requires a test environment."
     )
     private_id = _approved(
-        client, headers, "private", "A confidential budget funds Quartz through the finance team."
+        client, headers, "private", "I fund Quartz through a confidential finance team budget."
     )
     assert private_id != visible_id
     private_job = _create(client, headers, sensitivity="private")

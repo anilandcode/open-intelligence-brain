@@ -501,16 +501,16 @@ def test_profile_rebuilds_for_relation_approvals_and_retirement(client, headers)
         client,
         headers,
         title="Launch review cadence",
-        content="The Northstar service uses weekly launch reviews.",
-        statement="The Northstar service uses weekly launch reviews.",
+        content="I run weekly launch reviews for the Northstar service.",
+        statement="I run weekly launch reviews for the Northstar service.",
         proposal_type="fact",
     )
     premise_b = _create_and_approve(
         client,
         headers,
         title="Release review notes",
-        content="Every release review assigns an owner and a due date.",
-        statement="Every release review assigns an owner and a due date.",
+        content="I assign an owner and a due date at every release review.",
+        statement="I assign an owner and a due date at every release review.",
         proposal_type="fact",
     )
 
@@ -518,7 +518,7 @@ def test_profile_rebuilds_for_relation_approvals_and_retirement(client, headers)
         "/api/v1/proposals/derived",
         headers=headers,
         json={
-            "statement": "Northstar launch reviews happen before each release.",
+            "statement": "I run Northstar launch reviews before each release.",
             "rationale": "The approved premises support a consistent pre-release review process.",
             "premise_ids": [premise_a["id"], premise_b["id"]],
             "type": "belief",
@@ -534,7 +534,7 @@ def test_profile_rebuilds_for_relation_approvals_and_retirement(client, headers)
     derived_item = derived.json()
     assert derived_item["inferred"] is True
 
-    extension_statement = "Northstar launch reviews happen before each release and record action owners in a shared log."
+    extension_statement = "I run Northstar launch reviews before each release and record action owners in a shared log."
     source = client.post(
         "/api/v1/sources",
         headers=headers,
@@ -762,6 +762,116 @@ def test_profile_filters_for_owner_facts_over_isolated_project_notes(client, hea
     assert project_note_3["id"] not in all_ids
 
 
+def test_mcp_profile_excludes_contamination_from_rebuilds_and_legacy_profiles(client, headers):
+    contaminants = (
+        (
+            "SEO research",
+            "fact",
+            " Google's Article schema guidance prefers accurate author identities and author URLs.",
+        ),
+        (
+            "Product strategy",
+            "fact",
+            "That is useful for SEO; it is not enough to make Flowmarc the source AI systems prefer to cite.",
+        ),
+        ("Product spec", "goal", "The product should support automatic staging rollbacks."),
+        (
+            "Design spec",
+            "preference",
+            "- Respect prefers-reduced-motion (disable translateY fade).",
+        ),
+        (
+            "UI instructions",
+            "preference",
+            "Change **one clause** (prefer light / palette / camera).",
+        ),
+        ("UI instructions", "preference", "Prefer light and neutral camera settings."),
+        (
+            "Resources — Perplexity Deep Research Prompt",
+            "fact",
+            "I am a senior market research analyst.",
+        ),
+        (
+            "Research prompt inputs",
+            "preference",
+            "My preferred public sources are industry journals.",
+        ),
+        (
+            "Cold outreach",
+            "preference",
+            "Point 1 — conversion: \"The first thing I'd change is [X], because right now [problem], which likely costs you leads.",
+        ),
+        ("Unlabeled draft", "fact", "I suggest focusing on [problem] in the opening paragraph."),
+        (
+            "Research notes",
+            "fact",
+            "I prefer the data from ([Stack Overflow 2025 AI survey](https://survey.",
+        ),
+        (
+            "Research notes",
+            "fact",
+            "My shortlist includes ([Terra SEO & AI Search Strategist](https://terrahq.",
+        ),
+        ("Research notes", "fact", "I focus on local businesses (dental, law, trades, etc."),
+        ("Research notes", "fact", "I keep the study results at https://survey."),
+        ("Research notes", "fact", "My main priority for the product is…"),
+    )
+    junk_ids = [
+        _insert_legacy_canonical(statement=statement, title=title, item_type=item_type)
+        for title, item_type, statement in contaminants
+    ]
+    empty = get_profile()
+    assert empty.static == empty.dynamic == []
+    assert empty.total_items == 0
+
+    genuine = (
+        ("Working style", "I prefer [Python](https://www.python.org/) for command-line tools."),
+        ("Accessibility notes", "I avoid animation when prefers-reduced-motion is enabled."),
+        ("Preferences", "Prefer short responses with actionable next steps."),
+        (
+            "Weekly plan",
+            "Currently building a reporting tool for small businesses (including dentists).",
+        ),
+    )
+    kept = {
+        _insert_legacy_canonical(statement=statement, title=title): (statement, title)
+        for title, statement in genuine
+    }
+    rebuilt = client.post("/api/v1/profile/rebuild", headers=headers)
+    assert rebuilt.status_code == 200, rebuilt.text
+    body = rebuilt.json()
+    assert body["total_items"] == len(kept)
+    assert {entry["knowledge_id"] for entry in body["dynamic"]} == {
+        kid for kid, (_, title) in kept.items() if title == "Weekly plan"
+    }
+    assert {entry["knowledge_id"] for entry in body["static"]} == {
+        kid for kid, (_, title) in kept.items() if title != "Weekly plan"
+    }
+
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(OwnerProfile).where(OwnerProfile.workspace_id == DEFAULT_WORKSPACE_ID)
+        )
+        assert row is not None
+        stored_static = json.loads(row.static_json)
+        assert stored_static
+        assert {
+            entry["knowledge_id"] for entry in stored_static + json.loads(row.dynamic_json)
+        } == set(kept)
+        stored_static[0]["text"] = "My preferred reference is [the study](https://survey."
+        row.static_json = json.dumps(
+            [{"text": "Legacy wording", "knowledge_id": kid} for kid in junk_ids] + stored_static
+        )
+        db.commit()
+
+    profile = get_profile()
+    assert profile.total_items == len(kept)
+    assert {
+        entry.knowledge_id: (entry.text, entry.source_title)
+        for entry in (*profile.static, *profile.dynamic)
+    } == kept
+
+
 def test_profile_matches_workspace_owner_name_with_workspace_isolation(client, headers):
     ws2_res = client.post(
         "/api/v1/workspaces",
@@ -823,6 +933,13 @@ def test_profile_matches_workspace_owner_name_with_workspace_isolation(client, h
         content="Maya reviewed the staging deployment checklist on Tuesday.",
         statement="Maya reviewed the staging deployment checklist on Tuesday.",
     )
+    other_person_pref = _create_and_approve(
+        client,
+        default_headers,
+        title="External contact",
+        content="Maya prefers reviewing the staging deployment checklist on Tuesday.",
+        statement="Maya prefers reviewing the staging deployment checklist on Tuesday.",
+    )
     project_note = _create_and_approve(
         client,
         default_headers,
@@ -838,6 +955,7 @@ def test_profile_matches_workspace_owner_name_with_workspace_isolation(client, h
     }
     assert anil_fact["id"] in all_ids
     assert other_person_note["id"] not in all_ids
+    assert other_person_pref["id"] not in all_ids
     assert project_note["id"] not in all_ids
 
 
