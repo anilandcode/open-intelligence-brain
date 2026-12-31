@@ -135,6 +135,18 @@ _OWNER_SOURCE_TITLE_SIGNAL = re.compile(
     r"\b(?:bio|owner\s+profile|about\s+me|my\s+profile|preferences?|personal)\b",
     re.IGNORECASE,
 )
+_YEAR_CONTEXT_PREFIX = re.compile(r"^(?:[^:]{1,80}:\s+)?(?:in|for)\s+\d{4},\s+", re.I)
+_SHARED_SUBJECT = re.compile(r"^(?:,|(?:and/or|and|or)\b|&)", re.I)
+_CAREER_CONTEXT = re.compile(
+    r"\b(?:job (?:search|hunt|applications?)|career (?:goals?|plan|strategy|positioning)|"
+    r"applicant tracking system|ATS (?:link|URL))\b",
+    re.IGNORECASE,
+)
+_WORK_LOCATION_AND_ROLE = re.compile(
+    r"^prefer (?:remote|hybrid|on[- ]site)\b.*"
+    r"\b(?:roles?|positions?|engineer|designer|developer|consultant|architect|analyst|manager)\b",
+    re.IGNORECASE,
+)
 
 
 class OwnerProfile(Base):
@@ -266,12 +278,31 @@ def is_owner_relevant(
 ) -> bool:
     """True when a canonical item describes the owner's identity, preferences, or focus."""
     statement = readable_statement(item.statement or "")
+    statement = _YEAR_CONTEXT_PREFIX.sub("", statement, count=1)
+    owner_subject = max(
+        (
+            match
+            for name in owner_names
+            if (match := re.match(rf"{re.escape(name)}(?:['’]s)?(?:\s+|(?=,))", statement, re.I))
+        ),
+        key=lambda match: match.end(),
+        default=None,
+    )
+    if owner_subject:
+        return not _SHARED_SUBJECT.match(statement[owner_subject.end() :])
     if _EXPLICIT_OWNER_SUBJECT.match(statement) or _IMPLIED_OWNER_SIGNAL.match(statement):
-        return True
-    if any(re.match(rf"{re.escape(name)}(?:['’]s)?\s+", statement, re.I) for name in owner_names):
         return True
     if not owner_names and _NAMED_PERSON_SIGNAL.match(statement):
         return True
+    if (item.type or "").strip().lower() in {"belief", "preference"} and re.match(
+        r"^prefer\s+", statement, re.I
+    ):
+        if (
+            _CAREER_CONTEXT.search(source.title or "")
+            or _CAREER_CONTEXT.search(statement)
+            or _WORK_LOCATION_AND_ROLE.match(statement)
+        ):
+            return True
     return bool(_OWNER_SOURCE_TITLE_SIGNAL.search(source.title or ""))
 
 

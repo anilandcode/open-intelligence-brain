@@ -947,6 +947,36 @@ def test_profile_matches_workspace_owner_name_with_workspace_isolation(client, h
         content="The billing webhook retries three times with exponential backoff.",
         statement="The billing webhook retries three times with exponential backoff.",
     )
+    shared_workflow_ids = {
+        _insert_legacy_canonical(
+            title=title,
+            statement=statement,
+            item_type="belief",
+        )
+        for title, statement in (
+            (
+                "Editorial workflow",
+                "Anil or Zainab supplies the first-hand point: decision, test, screenshots, client-safe lesson, or dataset.",
+            ),
+            ("Personal editorial notes", "Anil Pervaiz and an editor review the final draft."),
+        )
+    }
+    career_ids = {
+        _insert_legacy_canonical(statement=statement, item_type="belief")
+        for statement in (
+            "**Single most important insight:** in 2026, Anil should not present himself as "
+            "someone who “built AI demos”; he should emphasize delivered systems.",
+            "Prefer Remote + UAE + FDE / solutions / AI product designer / applied AI / customer engineer.",
+            "- Prefer the official ATS URL over LinkedIn.",
+        )
+    }
+    unrelated_ids = {
+        _insert_legacy_canonical(statement=statement, item_type="belief")
+        for statement in (
+            "**Single most important insight:** in 2026, Maya should emphasize delivered systems.",
+            "Prefer names with fewer than three words for dashboard widgets.",
+        )
+    }
 
     rebuilt = client.post("/api/v1/profile/rebuild", headers=default_headers)
     assert rebuilt.status_code == 200, rebuilt.text
@@ -957,6 +987,25 @@ def test_profile_matches_workspace_owner_name_with_workspace_isolation(client, h
     assert other_person_note["id"] not in all_ids
     assert other_person_pref["id"] not in all_ids
     assert project_note["id"] not in all_ids
+    assert career_ids <= all_ids
+    assert all_ids.isdisjoint(shared_workflow_ids | unrelated_ids)
+
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(OwnerProfile).where(OwnerProfile.workspace_id == DEFAULT_WORKSPACE_ID)
+        )
+        assert row is not None
+        row.static_json = json.dumps(
+            [
+                {"text": "Legacy workflow wording", "knowledge_id": kid}
+                for kid in shared_workflow_ids
+            ]
+            + json.loads(row.static_json)
+        )
+        db.commit()
+
+    profile = get_profile()
+    assert {entry.knowledge_id for entry in (*profile.static, *profile.dynamic)} == all_ids
 
 
 def test_profile_llm_receives_filtered_owner_rows_and_drops_prompt_output(client, headers):
