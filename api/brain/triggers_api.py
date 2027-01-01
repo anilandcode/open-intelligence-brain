@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from datetime import UTC, datetime
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["Triggers"])
 MAX_PUBSUB_BODY = 64 * 1024
 MAX_WEBHOOK_BODY = 256 * 1024
+# Printable ASCII without ".", so the signed `timestamp.delivery.body` string splits one way.
+BRAIN_DELIVERY_ID = re.compile(r"[\x21-\x2d\x2f-\x7e]{1,100}")
 
 
 def _resolve_access(
@@ -259,16 +262,13 @@ def _signature_matches(header: str, secret: str, body: bytes) -> bool:
     return hmac.compare_digest(supplied, expected)
 
 
+def _brain_delivery_id_valid(delivery_id: str) -> bool:
+    return BRAIN_DELIVERY_ID.fullmatch(delivery_id) is not None
+
+
 def _webhook_text(trigger: WebhookTrigger, payload: dict, headers) -> tuple[str, str]:
     if trigger.format == "brain":
-        timestamp = headers.get("x-brain-timestamp", "")
         delivery_id = headers.get("x-brain-delivery", "")
-        try:
-            timestamp_value = int(timestamp)
-        except ValueError as exc:
-            raise HTTPException(401, "invalid_webhook") from exc
-        if abs(int(time.time()) - timestamp_value) > 300 or not (1 <= len(delivery_id) <= 100):
-            raise HTTPException(401, "invalid_webhook")
         text = payload.get("text")
         if not isinstance(text, str) or len(text) > 2000:
             raise HTTPException(400, "invalid_webhook_text")
@@ -329,13 +329,15 @@ async def receive_webhook(
     signed_body = body
     if trigger.format == "brain":
         timestamp = request.headers.get("x-brain-timestamp", "")
+        delivery_header = request.headers.get("x-brain-delivery", "")
         if (
             not timestamp.isascii()
             or not timestamp.isdigit()
             or abs(int(time.time()) - int(timestamp)) > 300
+            or not _brain_delivery_id_valid(delivery_header)
         ):
             raise HTTPException(401, "invalid_webhook")
-        signed_body = f"{timestamp}.".encode() + body
+        signed_body = f"{timestamp}.{delivery_header}.".encode() + body
     if not _signature_matches(signature, secret, signed_body):
         raise HTTPException(401, "invalid_webhook")
     try:
@@ -348,22 +350,30 @@ async def receive_webhook(
     if trigger.format == "github" and request.headers.get("x-github-event") == "ping":
         return Response(status_code=204)
 
+    # GitHub signs only the body, so a captured body must not replay under a new delivery id.
+    dedupe_keys = [delivery_id]
+    if trigger.format == "github":
+        dedupe_keys.append("body:sha256:" + hashlib.sha256(body).hexdigest())
     existing = db.scalar(
-        select(WebhookDelivery).where(
+        select(WebhookDelivery.id)
+        .where(
             WebhookDelivery.trigger_id == trigger.id,
-            WebhookDelivery.delivery_id == delivery_id,
+            WebhookDelivery.delivery_id.in_(dedupe_keys),
         )
+        .limit(1)
     )
     if existing is not None:
         return Response(status_code=204)
     now = datetime.now(UTC)
-    delivery = WebhookDelivery(
-        id=new_id("whd"),
-        trigger_id=trigger.id,
-        delivery_id=delivery_id,
-        received_at=now,
-    )
-    db.add(delivery)
+    for key in dedupe_keys:
+        db.add(
+            WebhookDelivery(
+                id=new_id("whd"),
+                trigger_id=trigger.id,
+                delivery_id=key,
+                received_at=now,
+            )
+        )
     trigger.last_event_at = now
     try:
         db.flush()

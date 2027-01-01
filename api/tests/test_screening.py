@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from brain.plugins.screening import screen, screen_value
@@ -67,3 +69,47 @@ def test_screen_does_not_flag_benign_email_and_document_samples(text):
     result = screen(text)
     assert result.clean_text == text
     assert result.flags == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://a?" * 11_112,
+        "data:;" * 16_667,
+        "https://a/?" + "k?" * 50_000,
+        "data:text/plain;" + ";" * 100_000,
+    ],
+)
+def test_screen_runs_in_linear_time_on_adversarial_runs(text):
+    started = time.perf_counter()
+    result = screen(text)
+    elapsed = time.perf_counter() - started
+    assert "data_url" not in result.flags
+    assert "long_base64_query" not in result.flags
+    assert elapsed < 0.1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see https://example.test/path?a=1&token=" + "A" * 80,
+        "https://example.test?x?y=" + "b" * 90 + "#frag",
+        "http://?https://a.test&k=" + "Z" * 80,
+    ],
+)
+def test_screen_flags_long_base64_query_variants(text):
+    assert "long_base64_query" in screen(text).flags
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.test/?token=" + "A" * 79,
+        "https://example.test/#?token=" + "A" * 100,
+        "https://example.test/ ?token=" + "A" * 100,
+        "http://?token=" + "A" * 100,
+        "https://example.test/?token=" + "A" * 50 + "!" + "A" * 50,
+    ],
+)
+def test_screen_ignores_short_or_detached_query_values(text):
+    assert "long_base64_query" not in screen(text).flags

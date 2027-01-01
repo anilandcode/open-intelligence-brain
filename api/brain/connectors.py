@@ -20,6 +20,8 @@ from dataclasses import dataclass
 import httpx
 
 FETCH_TIMEOUT = 30.0
+# ~1 MB: a little above the 100,000-character SourceCreate content limit.
+MAX_RESPONSE_BYTES = 1_000_000
 NOTION_VERSION = "2022-06-28"
 
 
@@ -38,15 +40,39 @@ class FetchedDocument:
 
 
 def _http_get(url: str, token: str, *, params=None, headers=None) -> httpx.Response:
-    """Single HTTP chokepoint (mocked in tests). Reads only; never stores a token."""
+    """Single HTTP chokepoint (mocked in tests). Reads only; never stores a token.
+
+    Streams the body and aborts past ``MAX_RESPONSE_BYTES`` so an oversized
+    provider file can never be buffered into memory.
+    """
     merged = {"Authorization": f"Bearer {token}", **(headers or {})}
     try:
-        response = httpx.get(url, headers=merged, params=params, timeout=FETCH_TIMEOUT)
+        with httpx.stream(
+            "GET", url, headers=merged, params=params, timeout=FETCH_TIMEOUT
+        ) as response:
+            if response.status_code >= 400:
+                raise ConnectorError(f"Provider returned {response.status_code}")
+            declared = response.headers.get("Content-Length", "")
+            if declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+                raise ConnectorError("Provider response exceeds the size limit")
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ConnectorError("Provider response exceeds the size limit")
+            out_headers = [
+                (k, v)
+                for k, v in response.headers.multi_items()
+                if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+            ]
+            return httpx.Response(
+                response.status_code,
+                headers=out_headers,
+                content=bytes(body),
+                request=response.request,
+            )
     except httpx.HTTPError as exc:
         raise ConnectorError(f"Provider request failed: {exc}") from exc
-    if response.status_code >= 400:
-        raise ConnectorError(f"Provider returned {response.status_code}")
-    return response
 
 
 class GoogleDriveConnector:
