@@ -102,7 +102,13 @@ _ABBREVIATIONS = frozenset(
     "e.g i.e mr mrs ms dr prof st vs approx est fig no nos inc ltd co corp dept jan feb mar apr "
     "jun jul aug sep sept oct nov dec".split()
 )
-_SENTENCE_STOP = re.compile(r"[.!?]+[\"'”’)\]*_]*(?=\s|$)")
+# Linear on long punctuation runs: a match only starts at the first mark of a
+# run, and neither run gives back characters once it fails the lookahead.
+_SENTENCE_STOP = re.compile(r"(?<![.!?])[.!?]++[\"'”’)\]*_]*+(?=\s|$)")
+_NON_SPACE = re.compile(r"\S")
+_WORD_BREAK = re.compile(r"[\s(\[\"'“‘]")
+# Longer than any abbreviation, so a word cut off at this length never matches one.
+_WORD_TAIL = 16
 
 
 def _ends_sentence(line: str, start: int, stop: re.Match[str]) -> bool:
@@ -114,16 +120,21 @@ def _ends_sentence(line: str, start: int, stop: re.Match[str]) -> bool:
     """
     if stop.group(0) != "." or stop.end() >= len(line):
         return True
-    before = line[start : stop.start()]
-    word = re.split(r"[\s(\[\"'“‘]", before)[-1].lower()
-    following = line[stop.end() :].lstrip()
+    # Only bounded slices near the stop are read, so a line of many
+    # abbreviations ("e.g. e.g. ...") stays linear.
+    end = stop.start()
+    word = _WORD_BREAK.split(line[max(start, end - _WORD_TAIL) : end])[-1].lower()
+    following = _NON_SPACE.search(line, stop.end())
+    next_char = following.group(0) if following else ""
     if word == "etc":
-        return not following[:1].islower()
+        return not next_char.islower()
     if word in ("no", "nos"):
-        return not following[:1].isdigit()
+        return not next_char.isdigit()
     if word in _ABBREVIATIONS or re.fullmatch(r"[a-z]", word):
         return False
-    return not re.fullmatch(r"\d{1,3}", before.strip())
+    while end > start and line[end - 1].isspace():
+        end -= 1
+    return not (end - start <= 3 and re.fullmatch(r"\d{1,3}", line[start:end]))
 
 
 def sentence_spans(content: str) -> list[tuple[int, int, str]]:
@@ -139,16 +150,21 @@ def sentence_spans(content: str) -> list[tuple[int, int, str]]:
 
     for match in re.finditer(r"[^\n]+", content):
         line, base, start = match.group(0), match.start(), 0
+        first = _NON_SPACE.search(line)
+        text_start = first.start() if first else len(line)
         for stop in _SENTENCE_STOP.finditer(line):
-            if _ends_sentence(line, start, stop):
+            if _ends_sentence(line, text_start, stop):
                 add(base + start, base + stop.end())
                 start = stop.end()
+                following = _NON_SPACE.search(line, start)
+                text_start = following.start() if following else len(line)
         add(base + start, base + len(line))
     return spans
 
 
 _LEADING_MARKS = re.compile(r"^(?:\s*(?:>|[-*+•](?=\s)|\d{1,3}[.)](?=\s)))+\s*")
-_MARKDOWN_LINK = re.compile(r"!?\[([^\]\n]+)\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
+# The label excludes "[" so a long run of "[" is not rescanned from every bracket.
+_MARKDOWN_LINK = re.compile(r"!?\[([^\[\]\n]+)\]\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
 
 
 def readable_statement(text: str) -> str:
@@ -214,7 +230,7 @@ _LINK_ONLY = re.compile(
     r"""!?\[[^\]\n]*\]\(\s*(?:<[^>\n]+>|[^()\s]+(?:\([^()\s]*\)[^()\s]*)*)"""
     r"""(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)[\s`*_~"'“”‘’\]})>.,;:!?]*"""
 )
-_LINK_OPEN = re.compile(r"!?\[[^\]\n]*\]\(")
+_LINK_OPEN = re.compile(r"!?\[[^\[\]\n]*\]\(")
 _URL_END = re.compile(r"(?:https?:/{0,2}|www\.)$|(?:https?://|www\.)\S*(?:…|\.{3})$", re.I)
 _DOMAIN_CONTINUATION = re.compile(r"^[a-z0-9-]+(?::\d+)?/", re.I)
 _PROMPT_DIRECTIVE = re.compile(
