@@ -519,6 +519,19 @@ describe("App", () => {
     expect(document.getElementById("main-content")).toHaveAttribute("data-layout", "canvas");
   });
 
+  it("shows the access gate instead of accepting a legacy #token= link", async () => {
+    clearToken();
+    window.history.replaceState(null, "", "/#token=abc");
+    vi.resetModules();
+    const fresh = await import("./api");
+    render(<App />);
+
+    expect(await screen.findByPlaceholderText("Paste the token you were given")).toBeInTheDocument();
+    expect(fresh.getToken()).toBe("");
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(window.location.hash).not.toContain("token");
+  });
+
   it("exchanges a one-time local claim fragment for the owner token", async () => {
     clearToken();
     window.history.replaceState(null, "", "#claim=single-use-local-code");

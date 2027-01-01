@@ -45,3 +45,36 @@ describe("dev API origin", () => {
     expect(mcpServerUrl()).toBe(`${override}/mcp`);
   });
 });
+
+describe("legacy #token= fragment", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("is discarded instead of becoming the tab's credential", async () => {
+    window.history.replaceState(null, "", "/#token=abc");
+    const { getToken, hasToken } = await import("./api");
+
+    expect(getToken()).toBe("");
+    expect(hasToken()).toBe(false);
+    expect(window.location.hash).toBe("#/login");
+  });
+
+  it("leaves an existing human session in place", async () => {
+    const { SESSION_KEY } = await import("./api");
+    window.sessionStorage.setItem(SESSION_KEY, "alice-session");
+    window.history.replaceState(null, "", "/#token=mallory-key");
+    vi.resetModules();
+    const { getSession, getToken } = await import("./api");
+
+    expect(getToken()).toBe("");
+    expect(getSession()).toBe("alice-session");
+    expect(window.location.hash).toBe("");
+  });
+});
