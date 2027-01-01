@@ -17,6 +17,7 @@ from .access import (
     require_deployment_operator,
     require_scope,
     resolve_request_access,
+    set_workspace_context,
 )
 from .database import get_db
 from .plugins import vault
@@ -46,6 +47,8 @@ def vault_status(
 ) -> dict:
     _require_admin(access)
     if is_deployment_operator(access):
+        # An empty context lifts row-level security so the counts span workspaces.
+        set_workspace_context(db, "")
         return vault.key_status(db)
     return vault.key_status(db, workspace_id=access.workspace_id)
 
@@ -57,6 +60,7 @@ def rotate_vault(
 ) -> dict:
     require_scope(access, "admin")
     require_deployment_operator(access, "Only the deployment operator can rotate vault keys")
+    set_workspace_context(db, "")
     try:
         counts = vault.rewrap_all(db)
     except vault.VaultUnavailable as exc:
