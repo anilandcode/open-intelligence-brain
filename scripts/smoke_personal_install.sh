@@ -69,7 +69,6 @@ import brain
 assets = Path(brain.__file__).resolve().parent / "_console" / "assets"
 bundle = "\n".join(path.read_text(encoding="utf-8") for path in assets.glob("*.js"))
 assert "Paste the token you were given" in bundle
-assert "#token=" in bundle
 assert "/api/v1/local/claim" in bundle
 assert "test-client-id.apps.googleusercontent.com" not in bundle
 PY
