@@ -198,13 +198,31 @@ def copy_bundle_for_app(bundle):
     owner = pwd.getpwnam(APP_USER)
     directory = tempfile.mkdtemp(prefix=".oib-deploy-", dir=APP)
     try:
-        os.chown(directory, owner.pw_uid, owner.pw_gid)
-        os.chmod(directory, 0o700)
-        app_bundle = Path(directory) / "release.bundle"
-        shutil.copyfile(bundle, app_bundle)
-        os.chown(app_bundle, owner.pw_uid, owner.pw_gid)
-        os.chmod(app_bundle, 0o600)
-        return directory, app_bundle
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory_fd)
+            if info.st_uid != os.geteuid() or os.listdir(directory_fd):
+                raise ValueError(
+                    f"Refusing to use tampered bundle directory {directory}"
+                )
+            bundle_fd = os.open(
+                "release.bundle",
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=directory_fd,
+            )
+            with (
+                os.fdopen(bundle_fd, "wb") as destination,
+                open(bundle, "rb") as source,
+            ):
+                shutil.copyfileobj(source, destination)
+                os.fchmod(destination.fileno(), 0o600)
+                os.fchown(destination.fileno(), owner.pw_uid, owner.pw_gid)
+            os.fchmod(directory_fd, 0o700)
+            os.fchown(directory_fd, owner.pw_uid, owner.pw_gid)
+        finally:
+            os.close(directory_fd)
+        return directory, Path(directory) / "release.bundle"
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         raise
