@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -86,3 +88,36 @@ class TestTranscriptCapture:
             }
         assert speakers[LAUNCH] == "Anil Pervaiz"
         assert speakers[BUDGET] == "Sara Lee"
+
+
+class TestTranscriptParsingStaysFast:
+    """Malformed or huge lines must not make the transcript regexes backtrack."""
+
+    def _assert_fast(self, text: str) -> str:
+        started = time.perf_counter()
+        result = normalize_transcript(text)
+        transcript_spans(result[:2_000])
+        speaker_at(result, len(result) - 1)
+        assert time.perf_counter() - started < 1.0
+        return result
+
+    def test_unclosed_voice_tag_of_tabs(self):
+        self._assert_fast("<v." + "\t" * 50_000 + "x")
+
+    def test_unclosed_voice_tag_of_spaces(self):
+        self._assert_fast("<v" + " " * 99_000 + "x")
+
+    def test_unclosed_tags_and_stamps(self):
+        self._assert_fast("<a" * 50_000)
+        self._assert_fast("Anil" + " " * 99_000 + "x")
+        self._assert_fast("[00:12]" + " " * 99_000 + "x")
+        self._assert_fast("A" + " A" * 49_000 + ":")
+
+    def test_long_lines_keep_their_speaker(self):
+        words = "word " * 2_000
+        text = self._assert_fast(f"<v Anil Pervaiz>{words}</v>\nSara Lee: {words}\n{words}")
+        assert text.splitlines() == [
+            f"Anil Pervaiz: {words.strip()}",
+            f"Sara Lee: {words.strip()} {words.strip()}",
+        ]
+        assert normalize_transcript(text) == text
