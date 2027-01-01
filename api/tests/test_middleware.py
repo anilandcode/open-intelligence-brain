@@ -1,5 +1,7 @@
 """Tests for production middleware: RequestID, SecurityHeaders, and RateLimit."""
 
+from uuid import uuid4
+
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
@@ -142,7 +144,35 @@ def test_rate_limit_memory_is_bounded(monkeypatch):
     monkeypatch.setattr(limiter, "MAX_KEYS", 50)
     for n in range(500):
         assert limiter._retry_after({f"caller-{n}": 5}, now=float(n) / 100) is None
-    assert len(limiter._windows) <= 50
+    assert len(limiter._callers) <= 50
+
+
+def test_random_credentials_cannot_evict_the_address_ceiling(monkeypatch):
+    """Filling the key table with invented credentials must not reset the address."""
+    limiter = RateLimitMiddleware(Starlette(), read_limit=600)
+    monkeypatch.setattr(limiter, "MAX_KEYS", 1_000)
+    ceiling = 600 * limiter.ADDRESS_FACTOR
+    allowed = 0
+    for n in range(20_000):
+        limits = {"address:203.0.113.7:read": ceiling, f"token:{uuid4().hex[:16]}:read": 600}
+        if limiter._retry_after(limits, now=n / 1_000_000) is None:
+            allowed += 1
+    assert allowed == ceiling
+    assert len(limiter._callers) <= 1_000
+    assert list(limiter._addresses) == ["address:203.0.113.7:read"]
+
+
+def test_requests_over_the_address_ceiling_store_no_credential(monkeypatch):
+    monkeypatch.setattr(RateLimitMiddleware, "MAX_KEYS", 5)
+    client = _limited(read_limit=2)
+    codes = [
+        client.get("/api/v1/sources", headers={"X-Brain-Token": f"guess-{n}"}).status_code
+        for n in range(50)
+    ]
+    assert codes == [200] * 8 + [429] * 42
+    limiter = client.app.middleware_stack.app
+    assert isinstance(limiter, RateLimitMiddleware)
+    assert len(limiter._callers) <= 5
 
 
 def test_access_log_names_the_caller_without_its_secret(caplog):

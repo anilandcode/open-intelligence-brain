@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from hashlib import sha256
 from uuid import uuid4
@@ -92,6 +92,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     ceiling (`ADDRESS_FACTOR` times the caller limit) catches that, and still
     leaves room for several people or agents behind one address.
 
+    Address windows live in their own table so invented credentials can never
+    push them out, and a request over the address ceiling is turned away before
+    its credential is counted. Each table forgets its least recently used
+    window when full.
+
     State lives in this process: run one API process, or put a shared limiter
     in front. Never logs or stores raw credentials.
     """
@@ -113,32 +118,34 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.write_limit = write_limit
         self.read_limit = read_limit
         self.enabled = enabled
-        self._windows: dict[str, deque[float]] = {}
+        self._callers: OrderedDict[str, deque[float]] = OrderedDict()
+        self._addresses: OrderedDict[str, deque[float]] = OrderedDict()
 
-    def _window(self, key: str, now: float) -> deque[float]:
-        window = self._windows.get(key)
-        if window is None:
-            if len(self._windows) >= self.MAX_KEYS:
-                self._forget_idle(now)
-            window = self._windows[key] = deque()
-        while window and window[0] <= now - self.WINDOW:
-            window.popleft()
-        return window
-
-    def _forget_idle(self, now: float) -> None:
-        """Drop callers with nothing in the window, then the oldest if still full."""
-        cutoff = now - self.WINDOW
-        self._windows = {k: w for k, w in self._windows.items() if w and w[-1] > cutoff}
-        while len(self._windows) >= self.MAX_KEYS:
-            del self._windows[next(iter(self._windows))]
+    def _table(self, key: str) -> OrderedDict[str, deque[float]]:
+        return self._addresses if key.startswith(("address:", "ip:")) else self._callers
 
     def _retry_after(self, limits: dict[str, int], now: float) -> int | None:
-        """None when allowed (and counted); otherwise whole seconds to wait."""
-        windows = {key: self._window(key, now) for key in limits}
+        """None when allowed (and counted); otherwise whole seconds to wait.
+
+        Checks limits in order and stores nothing for a rejected request
+        beyond refreshing the windows it already has.
+        """
+        allowed = []
         for key, limit in limits.items():
-            if len(windows[key]) >= limit:
-                return max(1, math.ceil(windows[key][0] + self.WINDOW - now))
-        for window in windows.values():
+            table = self._table(key)
+            window = table.get(key)
+            if window is not None:
+                table.move_to_end(key)
+                while window and window[0] <= now - self.WINDOW:
+                    window.popleft()
+                if len(window) >= limit:
+                    return max(1, math.ceil(window[0] + self.WINDOW - now))
+            allowed.append((table, key, window))
+        for table, key, window in allowed:
+            if window is None:
+                if len(table) >= self.MAX_KEYS:
+                    table.popitem(last=False)
+                window = table[key] = deque()
             window.append(now)
         return None
 
@@ -158,9 +165,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         else:
             bucket, limit = "read", self.read_limit
 
-        limits = {f"{caller_label(request)}:{bucket}": limit}
+        limits = {}
         if _credential(request) is not None and request.client:
             limits[f"address:{request.client.host}:{bucket}"] = limit * self.ADDRESS_FACTOR
+        limits[f"{caller_label(request)}:{bucket}"] = limit
 
         retry_after = self._retry_after(limits, time.monotonic())
         if retry_after is not None:
