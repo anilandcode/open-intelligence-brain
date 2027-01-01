@@ -551,7 +551,11 @@ async def lifespan(app: FastAPI):
         with SessionLocal() as db:
             workspace = ensure_default_workspace(db)
             seed_demo(db, workspace.id)
-    if settings.env.lower() != "test" and (embedder := get_embedder()) is not None:
+    if (
+        settings.embedding_backfill_on_startup
+        and settings.env.lower() != "test"
+        and (embedder := get_embedder()) is not None
+    ):
         Thread(
             target=_backfill_embeddings,
             args=(embedder,),

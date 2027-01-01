@@ -3986,8 +3986,6 @@ def _needs_embedding(model: str):
 
 def backfill_knowledge_embeddings(db: Session, embedder: EmbeddingProvider) -> int:
     """Fill missing, stale and incompatible vectors without changing canonical wording."""
-    if isinstance(embedder, LocalSemanticEmbedder) and embedder.prepare() is None:
-        return 0
     eligible_source = (
         select(Source.id)
         .where(
@@ -4004,6 +4002,11 @@ def backfill_knowledge_embeddings(db: Session, embedder: EmbeddingProvider) -> i
         eligible_source,
         _needs_embedding(embedder.model),
     )
+    if isinstance(embedder, LocalSemanticEmbedder):
+        pending_id = db.scalar(select(Knowledge.id).where(*eligible).limit(1))
+        db.commit()
+        if pending_id is None or embedder.prepare() is None:
+            return 0
     last_id = ""
     count = 0
     while items := db.scalars(
