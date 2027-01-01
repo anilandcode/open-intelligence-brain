@@ -362,6 +362,23 @@ function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
   const [localError, setLocalError] = useState("");
   const wantsGoogle =
     signInAvailable && mode === "signin" && provider === "google" && googleSignInAvailable();
+  /* A pasted Google ID token cannot carry the single-use nonce the server
+     issues for each redirect, so the server refuses it: Google sign-in is the
+     redirect only. */
+  const pasteAllowed = !(mode === "signin" && provider === "google");
+
+  async function startGoogleSignIn() {
+    if (busy) return;
+    setLocalError("");
+    setBusy(true);
+    try {
+      const { nonce } = await api.authNonce();
+      window.location.assign(buildGoogleAuthUrl(nonce));
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Sign-in failed.");
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -382,7 +399,7 @@ function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!value.trim() || busy) return;
+    if (!pasteAllowed || !value.trim() || busy) return;
     setLocalError("");
     setBusy(true);
     try {
@@ -416,9 +433,7 @@ function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
     mode === "signin"
       ? provider === "firebase"
         ? "Paste Firebase ID token"
-        : provider === "google"
-          ? "Paste a Google ID token"
-          : "e.g. dev-alice"
+        : "e.g. dev-alice"
       : "Paste the token you were given";
 
   const panel = (
@@ -430,13 +445,15 @@ function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
         <>
           {/* Minted at click, not render (see google-signin.ts): the state/nonce
               pair must survive untouched from click until the redirect returns. */}
-          <Button className="ob-gate-primary" type="button" onClick={() => { window.location.assign(buildGoogleAuthUrl()); }}>
+          <Button className="ob-gate-primary" type="button" loading={busy} onClick={() => { void startGoogleSignIn(); }}>
             Sign in with Google
           </Button>
-          <div className="gate-divider"><span>or use a credential below</span></div>
         </>
       )}
-      <Input
+      {!pasteAllowed && !wantsGoogle && (
+        <Alert tone="danger" title="Google sign-in is not set up for this console. Use an access token instead."/>
+      )}
+      {pasteAllowed && <Input
         id="brain-token"
         className="ob-gate-input"
         label={label}
@@ -448,11 +465,13 @@ function AccessGate({ refused, onUnlock, theme, onThemeChange }: {
         autoComplete="off"
         spellCheck={false}
         autoFocus
-      />
+      />}
       <div className="gate-actions">
-        <Button className="ob-gate-primary" type="submit" loading={busy} disabled={!value.trim()}>
-          {mode === "signin" ? "Sign in" : "Open the Brain"}
-        </Button>
+        {pasteAllowed && (
+          <Button className="ob-gate-primary" type="submit" loading={busy} disabled={!value.trim()}>
+            {mode === "signin" ? "Sign in" : "Open the Brain"}
+          </Button>
+        )}
         <span className="gate-hint">
           {mode === "signin"
             ? "No membership yet? Ask an owner to invite you."
@@ -699,7 +718,7 @@ export default function App() {
       });
       return;
     }
-    api.login(result.idToken)
+    api.login(result.idToken, result.nonce)
       .then(() => unlock())
       .catch(() => {
         setTokenRequired(true);

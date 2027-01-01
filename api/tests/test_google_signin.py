@@ -37,7 +37,7 @@ class TestGoogleProvider:
     def test_rejects_unverifiable_token_with_one_message(self):
         provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
         with pytest.raises(IdentityError, match="Sign-in failed"):
-            provider.verify("not-a-real-google-token")
+            provider.verify("not-a-real-google-token", nonce="n1")
 
     def test_maps_real_google_claims(self, monkeypatch):
         # Happy path with Google's real claims shape. Guard against the failure
@@ -58,10 +58,11 @@ class TestGoogleProvider:
                 "email_verified": True,
                 "name": "Anil Pervaiz",
                 "picture": "https://lh3.googleusercontent.com/a/google-profile",
+                "nonce": "n1",
             },
         )
         provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
-        identity = provider.verify("header.payload.signature")
+        identity = provider.verify("header.payload.signature", nonce="n1")
         assert identity.provider == "google"
         assert identity.subject == "google-sub-122883344"
         assert identity.email == "anil.pervaiz01@gmail.com"
@@ -90,11 +91,15 @@ class TestGoogleProvider:
         monkeypatch.setattr(
             google_id_token,
             "verify_oauth2_token",
-            lambda credential, request, audience: {"sub": "s1", "email_verified": False},
+            lambda credential, request, audience: {
+                "sub": "s1",
+                "email_verified": False,
+                "nonce": "n1",
+            },
         )
         provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
         with pytest.raises(IdentityError, match="Sign-in failed"):
-            provider.verify("header.payload.signature")
+            provider.verify("header.payload.signature", nonce="n1")
 
     def test_rejects_claims_without_sub(self, monkeypatch):
         # The Google sub is the identity key; a token without one must never
@@ -104,11 +109,138 @@ class TestGoogleProvider:
         monkeypatch.setattr(
             google_id_token,
             "verify_oauth2_token",
-            lambda credential, request, audience: {"email": "a@example.com"},
+            lambda credential, request, audience: {"email": "a@example.com", "nonce": "n1"},
         )
         provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
         with pytest.raises(IdentityError, match="Sign-in failed"):
-            provider.verify("header.payload.signature")
+            provider.verify("header.payload.signature", nonce="n1")
+
+    @pytest.mark.parametrize(
+        ("token_nonce", "presented"),
+        [("n1", None), ("n1", ""), ("n1", "n2"), (None, "n1"), (123, "n1")],
+    )
+    def test_rejects_missing_or_mismatched_nonce(self, monkeypatch, token_nonce, presented):
+        # The implicit id_token flow relies on the nonce to bind a token to the
+        # sign-in that asked for it; without the check a captured token replays.
+        from google.oauth2 import id_token as google_id_token
+
+        claims = {"sub": "s1", "email_verified": True}
+        if token_nonce is not None:
+            claims["nonce"] = token_nonce
+        monkeypatch.setattr(
+            google_id_token, "verify_oauth2_token", lambda credential, request, audience: claims
+        )
+        provider = GoogleIdentityProvider("cid.apps.googleusercontent.com")
+        with pytest.raises(IdentityError, match="Sign-in failed"):
+            provider.verify("header.payload.signature", nonce=presented)
+
+
+@pytest.fixture
+def google_login(client, monkeypatch):
+    """The real Google provider behind the login route, with Google's signature
+    check stubbed to return claims carrying whatever nonce the token names."""
+    from google.oauth2 import id_token as google_id_token
+
+    def fake_verify(credential, request, audience):
+        nonce = credential.removeprefix("token-for:")
+        claims = {"sub": "google-sub-1", "email": "ann@example.com", "email_verified": True}
+        if nonce != "<none>":
+            claims["nonce"] = nonce
+        return claims
+
+    monkeypatch.setattr(google_id_token, "verify_oauth2_token", fake_verify)
+    monkeypatch.setattr(
+        "brain.sessions.get_identity_provider",
+        lambda settings=None: GoogleIdentityProvider("cid.apps.googleusercontent.com"),
+    )
+    monkeypatch.setattr(
+        "brain.identity.get_identity_provider",
+        lambda settings=None: GoogleIdentityProvider("cid.apps.googleusercontent.com"),
+    )
+
+    def issue():
+        response = client.post("/api/v1/auth/nonce")
+        assert response.status_code == 200, response.text
+        return response.json()["nonce"]
+
+    def login(token_nonce, nonce):
+        body = {"credential": f"token-for:{token_nonce}"}
+        if nonce is not None:
+            body["nonce"] = nonce
+        return client.post("/api/v1/auth/login", json=body)
+
+    return issue, login
+
+
+class TestGoogleLoginNonce:
+    def test_issued_nonce_signs_in(self, google_login):
+        issue, login = google_login
+        nonce = issue()
+        response = login(nonce, nonce)
+        assert response.status_code == 200, response.text
+        assert response.json()["session_token"]
+
+    def test_missing_nonce_is_401(self, google_login):
+        issue, login = google_login
+        nonce = issue()
+        assert login(nonce, None).status_code == 401
+
+    def test_token_without_nonce_claim_is_401(self, google_login):
+        issue, login = google_login
+        nonce = issue()
+        assert login("<none>", nonce).status_code == 401
+
+    def test_wrong_nonce_is_401(self, google_login):
+        issue, login = google_login
+        nonce = issue()
+        other = issue()
+        assert login(nonce, other).status_code == 401
+
+    def test_nonce_the_server_never_issued_is_401(self, google_login):
+        # A token whose claim matches what the caller sends is not enough: the
+        # nonce must be one this server minted, or a stolen token could be
+        # replayed by reading its own nonce claim.
+        _issue, login = google_login
+        assert login("attacker-chosen", "attacker-chosen").status_code == 401
+
+    def test_replayed_token_is_401(self, google_login):
+        issue, login = google_login
+        nonce = issue()
+        assert login(nonce, nonce).status_code == 200
+        assert login(nonce, nonce).status_code == 401
+
+    def test_expired_nonce_is_401(self, google_login):
+        from datetime import UTC, datetime, timedelta
+
+        from sqlalchemy import update
+
+        from brain.database import SessionLocal
+        from brain.models import LoginNonce
+
+        issue, login = google_login
+        nonce = issue()
+        with SessionLocal() as db:
+            db.execute(
+                update(LoginNonce).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+            )
+            db.commit()
+        assert login(nonce, nonce).status_code == 401
+
+    def test_nonce_is_stored_only_as_a_hash(self, google_login):
+        from sqlalchemy import select
+
+        from brain.database import SessionLocal
+        from brain.models import LoginNonce
+
+        issue, _login = google_login
+        nonce = issue()
+        with SessionLocal() as db:
+            hashes = list(db.scalars(select(LoginNonce.nonce_hash)).all())
+        assert nonce not in hashes
+        assert len(hashes) >= 1
+
+    def test_nonce_route_is_absent_without_a_nonce_provider(self, client):
+        assert client.post("/api/v1/auth/nonce").status_code == 404
 
 
 def _sign_in(client, monkeypatch, credential, subject, name):

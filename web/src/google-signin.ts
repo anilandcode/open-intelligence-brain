@@ -9,8 +9,12 @@
  * which is posted to `/api/v1/auth/login` and verified server-side against the
  * OAuth client id (identity.py). The response only ever lands on the registered
  * redirect URI (the console origin), and the `state` round-trip binds the
- * response to this tab's request (the nonce travels inside the ID token's
- * claims; Google does not echo it in the fragment).
+ * response to this tab's request. The nonce is issued by the server
+ * (`POST /api/v1/auth/nonce`) and is single use: Google embeds it in the ID
+ * token's claims (it is not echoed in the fragment), the console sends it back
+ * with the token, and the server refuses a token whose `nonce` claim is missing,
+ * different, already used, or was never issued — so a captured ID token cannot
+ * be replayed.
  */
 const CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? "";
 const REDIRECT_URI = typeof window === "undefined" ? "" : window.location.origin + "/";
@@ -26,20 +30,20 @@ function randomToken(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** The URL to navigate to (top-level) to start a Google sign-in.
+/** The URL to navigate to (top-level) to start a Google sign-in, carrying the
+ * server-issued `nonce`.
  *
  * Call this at ACTIVATION time (a click), never during render: it mints and
  * stores the state that `consumeGoogleRedirect` checks on return. A render-time
  * call would overwrite the state of an in-flight sign-in the moment the return
  * page paints its gate — before the exchange effect runs — and every return
  * would fail its own round-trip check. */
-export function buildGoogleAuthUrl(): string {
+export function buildGoogleAuthUrl(nonce: string): string {
   const state = randomToken();
-  const nonce = randomToken();
   try {
     sessionStorage.setItem(STATE_KEY, JSON.stringify({ state, nonce }));
   } catch {
-    /* Private mode: sign-in still works, just without the round-trip binding. */
+    /* Private mode: nothing to check on return, so the sign-in fails closed. */
   }
   const params = new URLSearchParams({
     client_id: CLIENT_ID,
@@ -54,7 +58,7 @@ export function buildGoogleAuthUrl(): string {
 }
 
 export type GoogleRedirectResult =
-  | { kind: "token"; idToken: string }
+  | { kind: "token"; idToken: string; nonce: string }
   | { kind: "error"; message: string }
   | { kind: "none" };
 
@@ -75,16 +79,18 @@ export function consumeGoogleRedirect(): GoogleRedirectResult {
   const idToken = params.get("id_token");
   if (!idToken) return { kind: "none" };
   // `state` is the CSRF binding and Google echoes it in the fragment. The nonce
-  // is deliberately not compared here: it is not echoed in the fragment — it
-  // travels inside the ID token's own claims, which the backend verifies.
+  // is not echoed: it travels inside the ID token's claims, so it is returned
+  // here for the login request and the backend checks the claim against it.
+  let nonce: string;
   try {
     const saved = JSON.parse(sessionStorage.getItem(STATE_KEY) || "null");
     sessionStorage.removeItem(STATE_KEY);
-    if (!saved || saved.state !== params.get("state")) {
+    if (!saved || saved.state !== params.get("state") || typeof saved.nonce !== "string" || !saved.nonce) {
       return { kind: "error", message: "Sign-in could not be verified. Try again." };
     }
+    nonce = saved.nonce;
   } catch {
     return { kind: "error", message: "Sign-in could not be verified. Try again." };
   }
-  return { kind: "token", idToken };
+  return { kind: "token", idToken, nonce };
 }

@@ -807,6 +807,23 @@ class UserSession(Base):
     user_agent: Mapped[str] = mapped_column(String(240), default="")
 
 
+class LoginNonce(Base):
+    """A server-issued, single-use OpenID Connect nonce for one sign-in attempt.
+
+    The console asks for one before redirecting to the identity provider and
+    the provider embeds it in the ID token's `nonce` claim. Login consumes the
+    row, so a captured ID token cannot be replayed once its sign-in has run,
+    and a token minted for a nonce this server never issued is refused. Only
+    the SHA-256 hash is stored.
+    """
+
+    __tablename__ = "login_nonces"
+
+    nonce_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class ApiCredential(Base):
     """A machine API key for one workspace.
 

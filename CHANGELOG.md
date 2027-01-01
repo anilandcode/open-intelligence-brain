@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Breaking for Brain-format webhook senders**: `X-Brain-Signature` now signs `{timestamp}.{delivery_id}.{body}` so a captured request cannot be replayed under a new `X-Brain-Delivery`. GitHub-format deliveries are also deduplicated by body hash.
+- Fix Google sign-in replay: the server issues a single-use nonce for each redirect, and login refuses a Google ID token whose `nonce` claim is missing, different, reused, or was never issued. Pasting a Google ID token on the sign-in gate is no longer offered.
 
 ## [2.20.1] - 2027-01-01
 

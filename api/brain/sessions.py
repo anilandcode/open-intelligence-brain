@@ -29,12 +29,15 @@ from sqlalchemy.orm import Session
 
 from .access import AccessDenied, Workspace, WorkspaceAccess
 from .identity import IdentityError, get_identity_provider, membership_access, upsert_user
-from .models import User, UserSession, new_id
+from .models import LoginNonce, User, UserSession, new_id
 
 # Opaque and 256-bit. No structure, no user id, no signature: there is nothing
 # in the value to tamper with, and nothing to learn from it if it leaks.
 _SESSION_PREFIX = "bss"
 SESSION_HOURS = 12
+# Long enough to finish a provider's account picker, short enough that an
+# unused nonce is not a standing credential.
+LOGIN_NONCE_MINUTES = 10
 
 
 def hash_session_token(raw: str) -> str:
@@ -157,17 +160,64 @@ def resolve_session_access(
     return access
 
 
-def sign_in_with_credential(db: Session, credential: str, user_agent: str = "") -> tuple[str, User]:
+def issue_login_nonce(db: Session) -> tuple[str, datetime]:
+    """Mint a single-use sign-in nonce and return (raw_nonce, expires_at).
+
+    Only the hash is stored. Expired nonces are swept here so unused ones
+    never accumulate.
+    """
+    import secrets
+
+    now = datetime.now(UTC)
+    db.execute(delete(LoginNonce).where(LoginNonce.expires_at < now))
+    raw = secrets.token_urlsafe(32)
+    expires_at = now + timedelta(minutes=LOGIN_NONCE_MINUTES)
+    db.add(LoginNonce(nonce_hash=hash_session_token(raw), created_at=now, expires_at=expires_at))
+    db.flush()
+    return raw, expires_at
+
+
+def consume_login_nonce(db: Session, raw_nonce: str) -> bool:
+    """Burn a nonce this server issued. True only for its first, unexpired use.
+
+    The delete's row count decides, so two logins racing on one nonce cannot
+    both succeed.
+    """
+    if not raw_nonce:
+        return False
+    nonce_hash = hash_session_token(raw_nonce)
+    row = db.get(LoginNonce, nonce_hash)
+    if row is None:
+        return False
+    expired = _is_expired(row.expires_at)
+    result = db.execute(delete(LoginNonce).where(LoginNonce.nonce_hash == nonce_hash))
+    db.flush()
+    return int(result.rowcount or 0) == 1 and not expired
+
+
+def sign_in_with_credential(
+    db: Session, credential: str, user_agent: str = "", nonce: str = ""
+) -> tuple[str, User]:
     """Verify a provider credential and mint a session for the person behind it.
 
     The provider boundary runs FIRST: a credential that does not verify creates
-    no user row and no session. What comes back is the only raw secret the
+    no user row and no session. A provider whose tokens carry a nonce
+    (`requires_nonce`) must also present one this server issued and has not
+    yet consumed, and the token's `nonce` claim must match it, so a captured ID
+    token cannot be replayed. What comes back is the only raw secret the
     caller will ever see for this sign-in.
     """
     provider = get_identity_provider()
     if provider is None:
         raise IdentityError("Sign-in failed")
-    verified = provider.verify(credential)
+    if getattr(provider, "requires_nonce", False):
+        if not nonce:
+            raise IdentityError("Sign-in failed")
+        verified = provider.verify(credential, nonce=nonce)
+        if not consume_login_nonce(db, nonce):
+            raise IdentityError("Sign-in failed")
+    else:
+        verified = provider.verify(credential)
     user = upsert_user(db, verified)
     raw, _row = create_session(db, user, user_agent=user_agent)
     return raw, user

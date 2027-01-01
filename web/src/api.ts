@@ -1067,11 +1067,17 @@ export const api = {
       if (!response.ok) return { sign_in_available: false, provider: null } as AuthStatus;
       return response.json() as Promise<AuthStatus>;
     }),
-  login: async (credential: string) => {
+  /** A single-use nonce for a provider redirect; `login` must send it back. */
+  authNonce: async () => {
+    const result = await fetch(`${API_URL}/api/v1/auth/nonce`, { method: "POST" });
+    if (!result.ok) throw new Error("Sign-in is not available right now. Try again.");
+    return (await result.json()) as { nonce: string; expires_at: string };
+  },
+  login: async (credential: string, nonce?: string) => {
     const result = await fetch(`${API_URL}/api/v1/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify(nonce ? { credential, nonce } : { credential }),
     });
     if (result.status === 401) {
       throw new Unauthorized(await refusedDetail(result));
