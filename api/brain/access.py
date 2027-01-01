@@ -9,6 +9,7 @@ relations carry `workspace_id`; provenance child tables are reached through
 their parent so a row cannot disagree with its parent after a bad write.
 """
 
+import hmac
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -241,6 +242,35 @@ def require_scope(access: WorkspaceAccess, needed: str) -> None:
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"This credential lacks scope {needed}",
     )
+
+
+def operator_user_ids() -> frozenset[str]:
+    raw = get_settings().operator_user_ids
+    return frozenset(value.strip() for value in raw.split(",") if value.strip())
+
+
+def is_deployment_operator(access: WorkspaceAccess) -> bool:
+    """Whether the caller operates the whole deployment, not one workspace.
+
+    A workspace owner or admin runs one company's Brain. Server-wide actions
+    reach every workspace, so they need the bootstrap owner token (the legacy
+    grant whose secret is `BRAIN_OWNER_TOKEN`) or a person listed in
+    `BRAIN_OPERATOR_USER_IDS`. Hashed API keys never qualify: any workspace
+    owner can mint one.
+    """
+    if access.actor_kind == "user":
+        return bool(access.actor_id) and access.actor_id in operator_user_ids()
+    if access.actor_kind != "token" or access.credential_id is not None:
+        return False
+    if access.grant_id is None or access.role != "owner":
+        return False
+    token = get_settings().owner_token
+    return bool(token) and hmac.compare_digest(access.principal.encode(), token.encode())
+
+
+def require_deployment_operator(access: WorkspaceAccess, detail: str) -> None:
+    if not is_deployment_operator(access):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 def require_any_scope(access: WorkspaceAccess, *needed: str) -> None:

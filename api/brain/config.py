@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 20
     owner_token: str = "local-dev-token"
+    # Comma-separated `usr_…` ids of people who operate the whole deployment.
+    # Server-wide actions (vault key rotation, the broker's shared app
+    # credentials) need these or the bootstrap owner token, never a role in
+    # one workspace.
+    operator_user_ids: str = ""
     seed_demo: bool = True
     cors_origins: str = (
         "http://localhost:5173,http://localhost:5186,http://127.0.0.1:5173,http://127.0.0.1:5186"

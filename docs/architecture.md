@@ -213,6 +213,7 @@ and recovery procedures.
 31. Machine credential scopes are real. Hashed `api_credentials` may carry a scope set; write and admin routes call `require_scope`. Empty/unrestricted means owner-class ops for that principal. Legacy `workspace_grants` remain operation-unrestricted for the bootstrap owner token only.
 32. A hashed credential's optional `max_sensitivity` intersects, never raises, its role ceiling, and the same ceiling follows linked OAuth access and refresh tokens until revocation or expiry.
 33. Read activity records only a non-secret actor label and is returned to owners/admins within the same workspace and readable sensitivity scope.
+34. A workspace role never authorises a server-wide action. Vault key rotation, cross-workspace vault counts and the broker's shared app credentials require the deployment operator (`is_deployment_operator` in `access.py`): the bootstrap `BRAIN_OWNER_TOKEN` grant or a person listed in `BRAIN_OPERATOR_USER_IDS`. Hashed API keys never qualify.
 
 ## Data model
 

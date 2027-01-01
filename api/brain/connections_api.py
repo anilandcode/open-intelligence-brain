@@ -27,7 +27,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from .access import WorkspaceAccess, actor_ref, require_scope, resolve_request_access
+from .access import (
+    WorkspaceAccess,
+    actor_ref,
+    require_deployment_operator,
+    require_scope,
+    resolve_request_access,
+)
 from .bridge_client import BridgeClient, BridgeError
 from .config import get_settings
 from .connections import StagedAction
@@ -195,10 +201,15 @@ def set_app_credentials(
     access: WorkspaceAccess = Depends(_resolve_access),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Save a user-supplied developer app (Composio-style own credentials)."""
+    """Save a user-supplied developer app (Composio-style own credentials).
+
+    The broker keeps one app per toolkit for every workspace on the deployment,
+    so only the deployment operator may replace it.
+    """
     require_scope(access, "admin")
-    if not access.can_administer:
-        raise HTTPException(403, "Only an owner or admin can set shared app credentials")
+    require_deployment_operator(
+        access, "Only the deployment operator can set shared app credentials"
+    )
     try:
         bridge = get_bridge()
         result = bridge.set_app_credentials(

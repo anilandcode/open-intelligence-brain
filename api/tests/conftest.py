@@ -24,6 +24,7 @@ os.environ["BRAIN_VAULT_KEY_FILE"] = ""
 # TestClient sends `Host: testserver`.
 os.environ["BRAIN_ALLOWED_HOSTS"] = "testserver"
 
+from brain.config import get_settings
 from brain.database import Base, engine
 from brain.main import app
 
@@ -34,6 +35,18 @@ def clean_database():
     Base.metadata.create_all(engine)
     yield
     Base.metadata.drop_all(engine)
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings():
+    # A test that changes the environment (the personal CLI rewrites
+    # BRAIN_OWNER_TOKEN) must not leak it, or its cached settings, into the
+    # next one: the owner token decides who operates the deployment.
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    get_settings.cache_clear()
 
 
 @pytest.fixture

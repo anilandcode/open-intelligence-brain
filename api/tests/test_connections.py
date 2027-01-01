@@ -190,41 +190,32 @@ def test_unknown_action_is_404_never_403(client, headers, monkeypatch) -> None: 
     assert response.status_code == 404
 
 
-def test_shared_app_credentials_require_admin(client, headers, monkeypatch) -> None:
+def test_shared_app_credentials_require_the_deployment_operator(
+    client, headers, monkeypatch
+) -> None:
     fake = _use_fake(monkeypatch)
-    member = client.post(
-        "/api/v1/workspaces/default/tokens",
-        headers=headers,
-        json={"role": "member", "scopes": ["connectors:manage"]},
-    )
-    assert member.status_code == 201, member.text
-
     payload = {
         "toolkit_slug": "x",
         "client_id": "client",
         "client_secret": "secret",
         "environment": "production",
     }
-    denied = client.put(
-        "/api/v1/connections/app-credentials",
-        headers={"X-Brain-Token": member.json()["principal"]},
-        json=payload,
-    )
-    assert denied.status_code == 403
+    for role, scopes in (("member", ["connectors:manage"]), ("admin", None), ("owner", None)):
+        body: dict[str, Any] = {"role": role}
+        if scopes is not None:
+            body["scopes"] = scopes
+        minted = client.post("/api/v1/workspaces/default/tokens", headers=headers, json=body)
+        assert minted.status_code == 201, minted.text
+        denied = client.put(
+            "/api/v1/connections/app-credentials",
+            headers={"X-Brain-Token": minted.json()["principal"]},
+            json=payload,
+        )
+        assert denied.status_code == 403, role
     assert fake.calls == []
 
-    admin = client.post(
-        "/api/v1/workspaces/default/tokens",
-        headers=headers,
-        json={"role": "admin"},
-    )
-    assert admin.status_code == 201, admin.text
-    allowed = client.put(
-        "/api/v1/connections/app-credentials",
-        headers={"X-Brain-Token": admin.json()["principal"]},
-        json=payload,
-    )
-    assert allowed.status_code != 403
+    allowed = client.put("/api/v1/connections/app-credentials", headers=headers, json=payload)
+    assert allowed.status_code == 200, allowed.text
 
 
 def test_rename_connection_only_targets_callers_account(
