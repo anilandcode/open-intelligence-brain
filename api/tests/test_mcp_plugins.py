@@ -801,6 +801,24 @@ def test_flagged_mcp_description_forces_review_even_when_hash_is_unchanged(clien
     assert refreshed_tool["screening_flags"] == ["instruction_override"]
 
 
+def test_mcp_refresh_skips_tools_with_oversized_descriptions(client, monkeypatch):
+    _, owner_headers = _human_session()
+    imported = _import_server(client, owner_headers)
+    assert imported.status_code == 201, imported.text
+    server_id = imported.json()["id"]
+    definitions = [
+        _tool_definition("search"),
+        _tool_definition(
+            "huge", description="http://a?" * (mcp_plugins.MAX_DESCRIPTION_CHARS // 9 + 1)
+        ),
+    ]
+    monkeypatch.setattr(mcp_client, "list_tools", lambda *_args, **_kwargs: definitions)
+
+    refreshed = _refresh(client, owner_headers, server_id)
+    assert refreshed.status_code == 200, refreshed.text
+    assert [tool["remote_name"] for tool in refreshed.json()["tools"]] == ["search"]
+
+
 def test_changed_mcp_definition_cannot_pass_staged_approval(client, monkeypatch):
     _, owner_headers = _human_session()
     imported = _import_server(client, owner_headers)

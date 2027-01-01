@@ -21,6 +21,7 @@ from .registry import enabled_services, manifest_for, plugin_row
 from .runtime import connection_owner, oauth_refresher
 
 MAX_INPUT_SCHEMA_BYTES = 32 * 1024
+MAX_DESCRIPTION_CHARS = 32 * 1024
 _SAFE_HOST = re.compile(r"^[a-z0-9.-]+$")
 _RESOURCE_METADATA = re.compile(r'resource_metadata\s*=\s*"?([^",\s]+)')
 
@@ -375,6 +376,8 @@ def refresh_tools(
         annotations = item.get("annotations")
         description = item.get("description")
         if not isinstance(input_schema, dict) or not isinstance(description, str):
+            continue
+        if len(description) > MAX_DESCRIPTION_CHARS:
             continue
         screened_description = screening.screen(description)
         description = screened_description.clean_text

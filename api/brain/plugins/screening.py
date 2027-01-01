@@ -29,17 +29,34 @@ SCREENING_PATTERNS = (
     (
         "data_url",
         re.compile(
-            r"\bdata:\s*(?:[a-z0-9.+-]+/[a-z0-9.+-]+)?(?:;[^,\s]*)?,",
+            r"\bdata:\s*+(?:[a-z0-9.+-]{1,127}/[a-z0-9.+-]{1,127})?(?:;[^,\s]{0,128})?,",
             re.I,
         ),
     ),
-    (
-        "long_base64_query",
-        re.compile(
-            r"https?://[^\s?#]+(?:\?[^#\s]*)?[?&][^=\s&#]+=[a-z0-9_+/=-]{80,}",
-            re.I,
-        ),
-    ),
+)
+
+MAX_SCREEN_CHARS = 100_000
+
+_URL_RUN = re.compile(r"[^\s#]++")
+_URL_HOST = re.compile(r"https?://[^\s?#]", re.I)
+_QUERY_PARAM = re.compile(r"[?&][^=\s&#]++(=[a-z0-9_+/=-]{80})?", re.I)
+
+
+def _has_long_base64_query(text: str) -> bool:
+    """Find a URL query value of 80+ base64 characters in linear time."""
+    for run in _URL_RUN.finditer(text):
+        host = _URL_HOST.search(text, run.start(), run.end())
+        if host is None:
+            continue
+        for param in _QUERY_PARAM.finditer(text, host.end(), run.end()):
+            if param.group(1):
+                return True
+    return False
+
+
+SCREENING_CHECKS = (
+    *((code, pattern.search) for code, pattern in SCREENING_PATTERNS),
+    ("long_base64_query", _has_long_base64_query),
 )
 
 
@@ -55,8 +72,9 @@ def screen(text: str) -> ScreenResult:
     clean_text = "".join(character for character in text if character not in _HIDDEN_CHARACTERS)
     if clean_text != text:
         flags.append("hidden_characters")
-    for code, pattern in SCREENING_PATTERNS:
-        if pattern.search(clean_text):
+    scanned = clean_text[:MAX_SCREEN_CHARS]
+    for code, check in SCREENING_CHECKS:
+        if check(scanned):
             flags.append(code)
     return ScreenResult(clean_text=clean_text, flags=flags)
 
