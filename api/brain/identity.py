@@ -26,6 +26,7 @@ the auth layer, which calls into this module rather than re-implementing
 verification.
 """
 
+import hmac
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
@@ -87,11 +88,15 @@ class IdentityProvider(Protocol):
 
     One method, one rule: raise `IdentityError` rather than return a partially
     trusted identity. A caller that catches the exception gets nothing.
+
+    A provider whose tokens carry an OpenID Connect `nonce` also sets
+    `requires_nonce = True`; the auth layer then demands a single-use nonce this
+    server issued and passes it to `verify` (see `sessions.py`).
     """
 
     name: str
 
-    def verify(self, credential: str) -> VerifiedIdentity: ...
+    def verify(self, credential: str, nonce: str | None = None) -> VerifiedIdentity: ...
 
 
 class LocalIdentityProvider:
@@ -105,11 +110,12 @@ class LocalIdentityProvider:
     """
 
     name = "local"
+    requires_nonce = False
 
     def __init__(self, claims: dict[str, dict]) -> None:
         self._claims = claims
 
-    def verify(self, credential: str) -> VerifiedIdentity:
+    def verify(self, credential: str, nonce: str | None = None) -> VerifiedIdentity:
         claims = self._claims.get(credential) if credential else None
         if not isinstance(claims, dict):
             raise IdentityError("Sign-in failed")
@@ -135,13 +141,14 @@ class FirebaseIdentityProvider:
     """
 
     name = "firebase"
+    requires_nonce = False
 
     def __init__(self, project_id: str) -> None:
         if not project_id or not project_id.strip():
             raise ValueError("identity_provider=firebase requires identity_firebase_project_id")
         self.project_id = project_id.strip()
 
-    def verify(self, credential: str) -> VerifiedIdentity:
+    def verify(self, credential: str, nonce: str | None = None) -> VerifiedIdentity:
         if not credential or not credential.strip():
             raise IdentityError("Sign-in failed")
         try:
@@ -180,19 +187,25 @@ class GoogleIdentityProvider:
     The credential is the ID token the browser's Google button produces. Google
     ID tokens are OAuth2 ID tokens (audience = the OAuth **client id**, not a
     Firebase project), so this verifies against `identity_google_client_id` and
-    keys the person on the Google `sub` — never the email. Failed, expired, or
-    wrong-audience tokens all collapse to one uninformative `IdentityError`.
+    keys the person on the Google `sub` — never the email. The console uses the
+    implicit `id_token` flow, so the token's `nonce` claim must equal the
+    server-issued nonce the caller presents; a missing or different nonce is
+    refused. Failed, expired, wrong-audience, or wrong-nonce tokens all collapse
+    to one uninformative `IdentityError`.
     """
 
     name = "google"
+    requires_nonce = True
 
     def __init__(self, client_id: str) -> None:
         if not client_id or not client_id.strip():
             raise ValueError("identity_provider=google requires identity_google_client_id")
         self.client_id = client_id.strip()
 
-    def verify(self, credential: str) -> VerifiedIdentity:
+    def verify(self, credential: str, nonce: str | None = None) -> VerifiedIdentity:
         if not credential or not credential.strip():
+            raise IdentityError("Sign-in failed")
+        if not nonce:
             raise IdentityError("Sign-in failed")
         try:
             from google.auth.transport import requests as google_requests
@@ -208,6 +221,11 @@ class GoogleIdentityProvider:
         if not isinstance(claims, dict):
             raise IdentityError("Sign-in failed")
         if claims.get("email_verified") is False:
+            raise IdentityError("Sign-in failed")
+        token_nonce = claims.get("nonce")
+        if not isinstance(token_nonce, str) or not hmac.compare_digest(
+            token_nonce.encode("utf-8"), nonce.encode("utf-8")
+        ):
             raise IdentityError("Sign-in failed")
         subject = claims.get("sub")
         if not subject or not isinstance(subject, str):

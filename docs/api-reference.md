@@ -65,7 +65,8 @@ The tables list all **173 paths and 204 operations** published by `brain.main:ap
 | Method | Path | Success | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/auth/status` | 200 | Report human sign-in availability and the provider |
-| `POST` | `/api/v1/auth/login` | 200 | Exchange a verified provider credential for a human session |
+| `POST` | `/api/v1/auth/nonce` | 200 | Issue a single-use nonce for a Google sign-in redirect (404 for providers without one) |
+| `POST` | `/api/v1/auth/login` | 200 | Exchange a verified provider credential for a human session; Google requires the issued `nonce`, which must match the ID token's `nonce` claim |
 | `POST` | `/api/v1/auth/logout` | 204 | Revoke the supplied human session |
 | `POST` | `/api/v1/auth/bootstrap` | 200 | Bootstrap first owner after checking the session, email allowlist where applicable, and that the default workspace has no members |
 | `GET` | `/api/v1/auth/me` | 200 | Read the signed-in person and workspace memberships |

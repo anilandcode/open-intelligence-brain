@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix Google sign-in replay: the server issues a single-use nonce for each redirect, and login refuses a Google ID token whose `nonce` claim is missing, different, reused, or was never issued. Pasting a Google ID token on the sign-in gate is no longer offered.
+
 ## [2.20.0] - 2026-12-31
 
 - Add local CPU semantic embeddings for paraphrase recall without model credentials (#136).

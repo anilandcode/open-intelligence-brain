@@ -1,7 +1,8 @@
 """Sign-in routes. Identity in, a session out — and nothing else.
 
-Three routes, deliberately few:
+Four routes, deliberately few:
 
+- `POST /api/v1/auth/nonce`  issue a single-use nonce for a provider redirect
 - `POST /api/v1/auth/login`  exchange a provider credential for a session
 - `POST /api/v1/auth/logout` end the caller's own session
 - `GET  /api/v1/auth/me`     who the caller is, and what they are a member of
@@ -25,7 +26,7 @@ from .config import get_settings
 from .database import get_db
 from .identity import IdentityError
 from .models import User, UserSession, WorkspaceMember
-from .sessions import revoke_session, sign_in_with_credential
+from .sessions import issue_login_nonce, revoke_session, sign_in_with_credential
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -38,6 +39,15 @@ class LoginRequest(BaseModel):
     """
 
     credential: str = Field(min_length=1, max_length=2048)
+    # The single-use nonce from `POST /auth/nonce` that the provider embedded in
+    # the ID token. Required by providers that use one (Google); ignored by the
+    # rest.
+    nonce: str = Field(default="", max_length=256)
+
+
+class LoginNonceResponse(BaseModel):
+    nonce: str
+    expires_at: str
 
 
 class UserRead(BaseModel):
@@ -101,6 +111,26 @@ def auth_status():
     return AuthStatusRead(sign_in_available=True, provider=provider.name)
 
 
+@router.post("/nonce", response_model=LoginNonceResponse, status_code=status.HTTP_200_OK)
+def login_nonce(db: Session = Depends(get_db)):
+    """Issue a single-use nonce for the provider redirect that precedes login.
+
+    The console sends it to the provider, which embeds it in the ID token, and
+    `/login` consumes it. Only providers that use a nonce offer this route.
+    """
+    from .identity import get_identity_provider
+
+    try:
+        provider = get_identity_provider()
+    except ValueError:
+        provider = None
+    if provider is None or not getattr(provider, "requires_nonce", False):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not available")
+    raw, expires_at = issue_login_nonce(db)
+    db.commit()
+    return LoginNonceResponse(nonce=raw, expires_at=expires_at.isoformat())
+
+
 @router.post("/login", response_model=LoginResponse, status_code=status.HTTP_200_OK)
 def login(
     payload: LoginRequest,
@@ -119,6 +149,7 @@ def login(
             db,
             payload.credential,
             user_agent=request.headers.get("user-agent", ""),
+            nonce=payload.nonce,
         )
     except IdentityError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc

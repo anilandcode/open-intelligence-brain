@@ -652,6 +652,9 @@ export function createDemoClient(): BrainClient {
       created_at: date(),
       decided_at: date(),
     }),
+    authNonce: async () => {
+      throw new Error("Sign-in is not available in the sample workspace.");
+    },
     login: async () => {
       throw new Error("Sign-in is not available in the sample workspace.");
     },

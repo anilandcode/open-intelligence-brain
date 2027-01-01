@@ -202,7 +202,7 @@ and recovery procedures.
 20. The readiness probe writes only to a dedicated healthcheck container, never a company's, and its result is cached because it sits on the overview request path.
 21. The engine is an implementation, not a dependency. With nothing configured the product runs on deterministic local extraction and makes no network calls. A self-hosted engine needs no account or key from anyone, because it prints its own on first boot.
 22. Engine-derived facts enter only as proposals, and each carries evidence — a source version at minimum — so an inference is never approved against a citation that does not exist.
-23. Identity is an assertion from an identity provider, verified at the boundary before it becomes a row. Nothing in a request body, a query parameter, or model output can name a user or grant them access.
+23. Identity is an assertion from an identity provider, verified at the boundary before it becomes a row. Nothing in a request body, a query parameter, or model output can name a user or grant them access. A Google ID token (implicit `id_token` flow) is accepted only with the single-use nonce the server issued for that redirect (`POST /api/v1/auth/nonce`): its `nonce` claim must match, and login consumes the nonce, so a captured token cannot be replayed.
 24. A human credential and a machine credential are not interchangeable. `users`/`workspace_members` describe people; `api_credentials` (and legacy `workspace_grants`) describe opaque machine keys. Neither may be substituted for the other, and an audit event says which class acted (`actor_kind`/`actor_id`).
 25. Identity is optional. With no provider configured every read, review, and export works exactly as before on machine credentials alone (invariant 10).
 26. A session secret is never stored — only its hash. A database read, an export, or a backup must not yield a usable credential. The same rule applies to machine API keys: only SHA-256 digests live in `api_credentials`.
@@ -224,6 +224,8 @@ and recovery procedures.
 - `user_sessions`: one human sign-in. Stores only a SHA-256 hash of the session
   secret; the raw value exists solely in the login response. Proves WHO is
   asking and never grants reach on its own.
+- `login_nonces`: single-use sign-in nonces for provider redirects. Stores only
+  a SHA-256 hash and a short expiry; a login consumes its row.
 - `workspace_grants`: legacy MACHINE principal (bootstrap owner token). Still
   accepted; free-form `scope` is listed only. Prefer `api_credentials`.
 - `api_credentials`: preferred machine keys. Raw `brn_live_…` secret returned

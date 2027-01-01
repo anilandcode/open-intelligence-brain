@@ -2752,6 +2752,10 @@ describe("App", () => {
     // overwrites the in-flight pair before the exchange runs and every return
     // fails its own round-trip check. The pair is minted at click time only.
     expect(window.sessionStorage.getItem("brain.google.state")).toBeNull();
+    // A pasted Google ID token cannot carry the server-issued nonce, so the
+    // Google sign-in tab offers the redirect only.
+    expect(screen.queryByLabelText("Sign-in credential")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Sign in$/ })).not.toBeInTheDocument();
   });
 
   it("uses the saved console theme on the login gate and lets it be changed there", async () => {
@@ -2806,10 +2810,20 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: /Claim this Brain/i })).toBeInTheDocument();
     const loginCall = vi.mocked(fetch).mock.calls.find((c) => String(c[0]).includes("/auth/login"));
     expect(loginCall).toBeDefined();
-    expect(JSON.stringify(loginCall![1])).toContain("fake-google-id-token");
+    expect(JSON.parse(String(loginCall![1]!.body))).toEqual({ credential: "fake-google-id-token", nonce: "n1" });
     // the ID-token fragment must not linger (the app replaces it with its own
     // console route as it unlocks)
     expect(window.location.hash).not.toContain("id_token");
+  });
+
+  it("never exchanges a Google return when this tab holds no sign-in nonce", async () => {
+    clearToken();
+    window.sessionStorage.setItem("brain.google.state", JSON.stringify({ state: "s1" }));
+    window.history.replaceState(null, "", "#id_token=fake-google-id-token&state=s1");
+    vi.mocked(fetch).mockImplementation(() => mockJson({}));
+    render(<App />);
+    await waitFor(() => expect(window.sessionStorage.getItem("brain.google.state")).toBeNull());
+    expect(vi.mocked(fetch).mock.calls.some((c) => String(c[0]).includes("/auth/login"))).toBe(false);
   });
 
   it("never exchanges a Google return whose state does not match this tab's sign-in", async () => {
