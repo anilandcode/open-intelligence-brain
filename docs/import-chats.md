@@ -17,8 +17,10 @@ otherwise. Select no more than 500 conversations at a time. After import, use
 
 The importer accepts the provider's raw JSON export or a ZIP containing
 `conversations.json` (at any directory depth). Uploads are limited to 50 MB;
-the uncompressed `conversations.json` member is limited to 200 MB. A request
-can import at most 500 conversations.
+the uncompressed `conversations.json` member is limited to 50 MB and a 100:1
+compression ratio. The API parses at most two exports at a time and answers
+`429` when a slot does not free up within 30 seconds. A request can import at
+most 500 conversations.
 
 Start with a preview:
 
