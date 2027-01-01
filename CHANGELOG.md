@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.20.1] - 2027-01-01
+
+- Make local CPU embeddings and startup embedding backfill opt-in to prevent out-of-memory failures on small Oracle VMs (#153).
+
 ## [2.20.0] - 2026-12-31
 
 - Add local CPU semantic embeddings for paraphrase recall without model credentials (#136).
