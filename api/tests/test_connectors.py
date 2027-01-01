@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+
+import httpx
 import pytest
 
 import brain.connectors as connectors
@@ -140,6 +143,61 @@ class TestProviderFetch:
         except connectors.ConnectorError:
             return
         raise AssertionError("failed fetch must raise ConnectorError")
+
+
+def _fake_stream(response):
+    @contextlib.contextmanager
+    def fake_stream(method, url, **kwargs):
+        response.request = httpx.Request(method, url)
+        yield response
+
+    return fake_stream
+
+
+class TestFetchSizeCap:
+    def test_small_response_is_returned_intact(self, monkeypatch):
+        resp = httpx.Response(200, json={"name": "Spec"})
+        monkeypatch.setattr(connectors.httpx, "stream", _fake_stream(resp))
+        out = connectors._http_get("https://provider.test/file", "tok")
+        assert out.json() == {"name": "Spec"}
+
+    def test_oversized_stream_aborts_without_reading_whole_body(self, monkeypatch):
+        chunk = b"x" * 64_000
+        total_chunks = 1_000  # 64 MB if fully read
+        pulled = 0
+
+        def body():
+            nonlocal pulled
+            for _ in range(total_chunks):
+                pulled += 1
+                yield chunk
+
+        resp = httpx.Response(200, content=body())
+        monkeypatch.setattr(connectors.httpx, "stream", _fake_stream(resp))
+        with pytest.raises(connectors.ConnectorError, match="size limit"):
+            connectors._http_get("https://provider.test/file", "tok")
+        assert pulled * len(chunk) <= connectors.MAX_RESPONSE_BYTES + len(chunk)
+        assert pulled < total_chunks
+
+    def test_oversized_content_length_is_rejected_before_reading(self, monkeypatch):
+        def body():
+            raise AssertionError("body must not be read")
+            yield b""
+
+        resp = httpx.Response(
+            200,
+            headers={"Content-Length": str(connectors.MAX_RESPONSE_BYTES + 1)},
+            content=body(),
+        )
+        monkeypatch.setattr(connectors.httpx, "stream", _fake_stream(resp))
+        with pytest.raises(connectors.ConnectorError, match="size limit"):
+            connectors._http_get("https://provider.test/file", "tok")
+
+    def test_error_status_raises_connector_error(self, monkeypatch):
+        resp = httpx.Response(401, content=b"nope")
+        monkeypatch.setattr(connectors.httpx, "stream", _fake_stream(resp))
+        with pytest.raises(connectors.ConnectorError, match="401"):
+            connectors._http_get("https://provider.test/file", "tok")
 
 
 class TestIngestIsGoverned:
