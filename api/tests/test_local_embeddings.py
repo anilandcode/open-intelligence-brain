@@ -1,6 +1,8 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from brain import embeddings, main
@@ -56,7 +58,7 @@ def _scope(role="owner"):
 @pytest.mark.parametrize(
     ("mode", "env", "base_url", "strict", "expected"),
     [
-        ("auto", "production", "", False, embeddings.LocalSemanticEmbedder),
+        ("auto", "production", "", False, type(None)),
         ("auto", "test", "", False, type(None)),
         (
             "auto",
@@ -70,7 +72,7 @@ def _scope(role="owner"):
             "production",
             "https://embeddings.example",
             True,
-            embeddings.LocalSemanticEmbedder,
+            type(None),
         ),
         ("none", "production", "https://embeddings.example", False, type(None)),
         ("openai", "production", "", False, type(None)),
@@ -94,6 +96,44 @@ def test_provider_selection(monkeypatch, mode, env, base_url, strict, expected):
         ),
     )
     assert isinstance(embeddings.get_embedder(), expected)
+
+
+@pytest.mark.parametrize(
+    ("provider", "enable_backfill", "should_start"),
+    [
+        ("auto", None, False),
+        ("auto", True, False),
+        ("local", None, False),
+        ("local", True, True),
+    ],
+)
+def test_embedding_backfill_startup_opt_in(monkeypatch, provider, enable_backfill, should_start):
+    overrides = {
+        "env": "production",
+        "embedding_provider": provider,
+        "embedding_base_url": "",
+        "owner_token": "production-shaped-test-token",
+    }
+    if enable_backfill is not None:
+        overrides["embedding_backfill_on_startup"] = enable_backfill
+    settings = main.settings.model_copy(update=overrides)
+    monkeypatch.setattr(main, "settings", settings)
+    monkeypatch.setattr(embeddings, "get_settings", lambda: settings)
+    monkeypatch.setattr(embeddings, "_cached", None)
+    thread = Mock()
+    monkeypatch.setattr(main, "Thread", thread)
+
+    with TestClient(main.app, base_url="https://testserver") as client:
+        assert client.get("/health/live").status_code == 200
+
+    if should_start:
+        thread.assert_called_once()
+        assert thread.call_args.kwargs["target"] is main._backfill_embeddings
+        assert isinstance(thread.call_args.kwargs["args"][0], embeddings.LocalSemanticEmbedder)
+        thread.return_value.start.assert_called_once_with()
+    else:
+        assert embeddings._cached is None
+        thread.assert_not_called()
 
 
 def test_local_embedder_caches_normalized_vectors_and_handles_errors(monkeypatch, tmp_path):
@@ -200,6 +240,26 @@ def test_backfill_scopes_and_refreshes_only_missing_or_stale_vectors(client, hea
             ids
         )
         assert db.get(Knowledge, unrelated).embedding is None
+
+
+def test_backfill_without_eligible_rows_does_not_prepare(monkeypatch):
+    model = FixtureEmbedder("fixture")
+    prepare = Mock(side_effect=AssertionError("empty backfill must not load the model"))
+    monkeypatch.setattr(model, "prepare", prepare)
+    with SessionLocal() as db:
+        assert backfill_knowledge_embeddings(db, model) == 0
+    prepare.assert_not_called()
+
+
+def test_backfill_skips_eligible_rows_when_model_is_unavailable(client, headers, monkeypatch):
+    kid = _approve(client, headers, BLOG)
+    model = FixtureEmbedder("fixture")
+    prepare = Mock(return_value=None)
+    monkeypatch.setattr(model, "prepare", prepare)
+    with SessionLocal() as db:
+        assert backfill_knowledge_embeddings(db, model) == 0
+        assert db.get(Knowledge, kid).embedding is None
+    prepare.assert_called_once_with()
 
 
 def test_different_model_is_not_searched_or_used_to_ground_answer(client, headers, monkeypatch):
