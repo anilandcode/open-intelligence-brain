@@ -194,7 +194,7 @@ def test_encrypted_zip_member_is_refused(monkeypatch):
 
 def test_zip_rejects_declared_uncompressed_size_over_limit(monkeypatch):
     monkeypatch.setattr(chat_imports, "MAX_CONVERSATIONS_JSON_BYTES", 16)
-    with pytest.raises(ImportFormatError, match="200 MB uncompressed limit"):
+    with pytest.raises(ImportFormatError, match="50 MB uncompressed limit"):
         read_export(_zip_bytes("conversations.json", b" " * 17))
 
 
@@ -219,8 +219,105 @@ def test_zip_enforces_uncompressed_limit_while_reading(monkeypatch):
         return original_open(archive, name, *args, **kwargs)
 
     monkeypatch.setattr(zipfile.ZipFile, "open", expanding_open)
-    with pytest.raises(ImportFormatError, match="200 MB uncompressed limit"):
+    with pytest.raises(ImportFormatError, match="50 MB uncompressed limit"):
         read_export(archive_bytes)
+
+
+def test_zip_rejects_declared_compression_ratio_over_limit(monkeypatch):
+    def fail_open(*_args, **_kwargs):
+        raise AssertionError("member should not be decompressed")
+
+    archive_bytes = _zip_bytes("conversations.json", b" " * (2 * 1024 * 1024))
+    monkeypatch.setattr(zipfile.ZipFile, "open", fail_open)
+    with pytest.raises(ImportFormatError, match="compression ratio limit"):
+        read_export(archive_bytes)
+
+
+def test_zip_enforces_compression_ratio_while_reading(monkeypatch):
+    archive_bytes = _zip_bytes("conversations.json", b"[]")
+    original_open = zipfile.ZipFile.open
+
+    class ExpandingMember:
+        reads = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self, size):
+            ExpandingMember.reads += 1
+            return b" " * size
+
+    def expanding_open(archive, name, *args, **kwargs):
+        if getattr(name, "filename", name) == "conversations.json":
+            return ExpandingMember()
+        return original_open(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", expanding_open)
+    with pytest.raises(ImportFormatError, match="compression ratio limit"):
+        read_export(archive_bytes)
+    assert ExpandingMember.reads == chat_imports._RATIO_EXEMPT_BYTES // (64 * 1024) + 1
+
+
+def test_zip_within_ratio_limit_is_read(monkeypatch):
+    export = json.dumps([_chatgpt_item("ok", "Readable", "A readable conversation.")])
+    monkeypatch.setattr(chat_imports, "_RATIO_EXEMPT_BYTES", 0)
+    provider, conversations, _ = read_export(_zip_bytes("conversations.json", export.encode()))
+    assert provider == "chatgpt"
+    assert [conversation.external_id for conversation in conversations] == ["ok"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/import/chats/preview", "/api/v1/import/chats"])
+def test_zip_bomb_upload_returns_400_before_buffering(client: TestClient, headers, path):
+    archive_bytes = _zip_bytes("conversations.json", b" " * (60 * 1024 * 1024))
+    assert len(archive_bytes) < brain_main.MAX_UPLOAD_BYTES
+
+    with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("decompressed")):
+        response = client.post(
+            path,
+            headers=headers,
+            files={"file": ("conversations.zip", archive_bytes, "application/zip")},
+        )
+
+    assert response.status_code == 400
+    assert "50 MB uncompressed limit" in response.json()["detail"]
+
+
+def test_chat_import_concurrency_is_limited(monkeypatch):
+    class Upload:
+        async def read(self, _size):
+            raise AssertionError("upload should not be read without a slot")
+
+    monkeypatch.setattr(brain_main, "_chat_import_slots", brain_main.BoundedSemaphore(1))
+    monkeypatch.setattr(brain_main, "CHAT_IMPORT_WAIT_SECONDS", 0.01)
+    assert brain_main._chat_import_slots.acquire(blocking=False)
+    try:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(brain_main.read_chat_export_upload(Upload()))
+    finally:
+        brain_main._chat_import_slots.release()
+
+    assert error.value.status_code == 429
+    assert brain_main._chat_import_slots.acquire(blocking=False)
+    brain_main._chat_import_slots.release()
+
+
+def test_chat_import_slot_is_released_after_rejection(monkeypatch):
+    monkeypatch.setattr(brain_main, "_chat_import_slots", brain_main.BoundedSemaphore(1))
+
+    class Upload:
+        def __init__(self, body):
+            self.chunks = [body]
+
+        async def read(self, _size):
+            return self.chunks.pop(0) if self.chunks else b""
+
+    for _ in range(2):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(brain_main.read_chat_export_upload(Upload(b"not json")))
+        assert error.value.status_code == 400
 
 
 def test_unknown_format_error_does_not_echo_export_content():
