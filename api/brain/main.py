@@ -595,7 +595,7 @@ def _backfill_embeddings(embedder: EmbeddingProvider) -> None:
 app = FastAPI(
     title="Open Intelligence Brain API",
     description="A local-first governed knowledge workspace.",
-    version="2.20.0",
+    version="2.20.1",
     lifespan=lifespan,
 )
 app.include_router(mcp_http_router)
