@@ -662,8 +662,15 @@ def rewrap_all(db: Session, batch: int = 200, *, dry_run: bool = False) -> dict[
     return counts
 
 
-def key_status(db: Session) -> dict:
-    """Return key identifiers and counts, never key material."""
+def key_status(db: Session, workspace_id: str | None = None) -> dict:
+    """Return key identifiers and counts, never key material.
+
+    With `workspace_id`, counts cover only that workspace's secrets.
+    """
+
+    def scoped(stmt, model):
+        return stmt if workspace_id is None else stmt.where(model.workspace_id == workspace_id)
+
     settings = get_settings()
     if settings.vault_oci_key_ocid and settings.vault_oci_crypto_endpoint:
         key_source = "oci"
@@ -682,11 +689,14 @@ def key_status(db: Session) -> dict:
     entries_by_kid: dict[str, int] = {}
     legacy_entries = 0
     for entry_format, kek_id, key_id, count in db.execute(
-        select(
-            VaultEntry.format,
-            VaultEntry.kek_id,
-            VaultEntry.key_id,
-            func.count(),
+        scoped(
+            select(
+                VaultEntry.format,
+                VaultEntry.kek_id,
+                VaultEntry.key_id,
+                func.count(),
+            ),
+            VaultEntry,
         ).group_by(VaultEntry.format, VaultEntry.kek_id, VaultEntry.key_id)
     ):
         if entry_format != 2:
@@ -695,10 +705,13 @@ def key_status(db: Session) -> dict:
         label = kid or "legacy"
         entries_by_kid[label] = entries_by_kid.get(label, 0) + count
     for secret_format, kek_id, count in db.execute(
-        select(
-            WebhookTrigger.secret_format,
-            WebhookTrigger.secret_kek_id,
-            func.count(),
+        scoped(
+            select(
+                WebhookTrigger.secret_format,
+                WebhookTrigger.secret_kek_id,
+                func.count(),
+            ),
+            WebhookTrigger,
         ).group_by(WebhookTrigger.secret_format, WebhookTrigger.secret_kek_id)
     ):
         if secret_format != 2:
@@ -706,10 +719,13 @@ def key_status(db: Session) -> dict:
         label = kek_id if secret_format == 2 else (kek_id or "legacy")
         entries_by_kid[label] = entries_by_kid.get(label, 0) + count
     for secret_format, kek_id, count in db.execute(
-        select(
-            PluginOAuthApp.secret_format,
-            PluginOAuthApp.secret_kek_id,
-            func.count(),
+        scoped(
+            select(
+                PluginOAuthApp.secret_format,
+                PluginOAuthApp.secret_kek_id,
+                func.count(),
+            ),
+            PluginOAuthApp,
         )
         .where(PluginOAuthApp.secret_ciphertext.is_not(None))
         .group_by(PluginOAuthApp.secret_format, PluginOAuthApp.secret_kek_id)
@@ -719,10 +735,13 @@ def key_status(db: Session) -> dict:
         label = kek_id if secret_format == 2 else (kek_id or "legacy")
         entries_by_kid[label] = entries_by_kid.get(label, 0) + count
     for secret_format, kek_id, count in db.execute(
-        select(
-            ModelProviderKey.secret_format,
-            ModelProviderKey.secret_kek_id,
-            func.count(),
+        scoped(
+            select(
+                ModelProviderKey.secret_format,
+                ModelProviderKey.secret_kek_id,
+                func.count(),
+            ),
+            ModelProviderKey,
         ).group_by(ModelProviderKey.secret_format, ModelProviderKey.secret_kek_id)
     ):
         if secret_format != 2:

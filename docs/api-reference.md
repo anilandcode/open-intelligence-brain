@@ -260,7 +260,7 @@ These operations require both `work:execute` and `memory:read`. See [external wo
 | `GET` | `/api/v1/connections` | 200 | List connections |
 | `POST` | `/api/v1/connections/link` | 200 | Start a broker-managed provider link |
 | `GET` | `/api/v1/connections/app-config` | 200 | Read broker app configuration status |
-| `PUT` | `/api/v1/connections/app-credentials` | 200 | Configure broker OAuth app credentials |
+| `PUT` | `/api/v1/connections/app-credentials` | 200 | Configure broker OAuth app credentials shared by every workspace; deployment operator only |
 | `PATCH` | `/api/v1/connections/{account_id}` | 200 | Rename connection |
 | `POST` | `/api/v1/oauth/verify` | 200 | Redeem the broker link result |
 | `GET` | `/api/v1/staged-actions` | 200 | List staged external actions |
@@ -337,8 +337,8 @@ These operations require both `work:execute` and `memory:read`. See [external wo
 
 | Method | Path | Success | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/admin/vault/status` | 200 | Vault status |
-| `POST` | `/api/v1/admin/vault/rotate` | 200 | Rewrap stored secrets with the active vault key; requires owner access |
+| `GET` | `/api/v1/admin/vault/status` | 200 | Vault status; the deployment operator sees every workspace's counts, a workspace owner or admin only their own |
+| `POST` | `/api/v1/admin/vault/rotate` | 200 | Rewrap every workspace's stored secrets with the active vault key; deployment operator only |
 
 ### Model providers
 

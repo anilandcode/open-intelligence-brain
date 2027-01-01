@@ -49,9 +49,10 @@ or logs. The keyring entry is `<new-kid>:<new-base64url32>`.
    If migrating from `BRAIN_VAULT_KEY`, add that key to the keyring with its
    derived legacy id before deploying the keyring.
 3. Deploy the keyring to every API and worker process. Confirm the active key
-   id with the owner-only `GET /api/v1/admin/vault/status` endpoint.
+   id with `GET /api/v1/admin/vault/status`, called with `BRAIN_OWNER_TOKEN` or
+   as a person listed in `BRAIN_OPERATOR_USER_IDS` so counts cover every workspace.
 4. Optionally run `open-brain vault rotate --dry-run` to inspect the work, then
-   run `open-brain vault rotate` (or the owner-only audited
+   run `open-brain vault rotate` (or the operator-only audited
    `POST /api/v1/admin/vault/rotate`). Rotation batches vault rows, migrating
    legacy entries and rewrapping non-active DEKs with version compare-and-swap.
    Concurrent refreshes are not overwritten; conflicts are counted for a later

@@ -16,7 +16,8 @@ The **74 settings** below are taken from `Settings.model_fields`. Defaults are d
 
 | Environment variable | Type | Default | Behavior |
 | --- | --- | --- | --- |
-| `BRAIN_OWNER_TOKEN` | str | `local-dev-token` | Bootstrap owner credential. The published default is only for local development/testing. |
+| `BRAIN_OWNER_TOKEN` | str | `local-dev-token` | Bootstrap owner credential. The published default is only for local development/testing. It is also the deployment operator credential for server-wide actions (vault rotation, shared broker app credentials). |
+| `BRAIN_OPERATOR_USER_IDS` | str | `""` | Comma-separated `usr_…` ids of people who may run server-wide actions from a signed-in session. A workspace owner or admin is not a deployment operator. |
 | `BRAIN_IDENTITY_PROVIDER` | str | `""` | Optional verifier: `local`, `firebase` or `google`; empty disables human-provider sign-in. |
 | `BRAIN_IDENTITY_DEV_CLAIMS` | str | `""` | For local development: JSON map of development credentials to claims. |
 | `BRAIN_IDENTITY_FIREBASE_PROJECT_ID` | str | `""` | Project ID used to verify Firebase identity tokens. |
