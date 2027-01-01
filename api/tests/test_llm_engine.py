@@ -216,6 +216,65 @@ class TestLLMExtractionEngine:
         assert engine.ingest("Some text", "org_ws_test") == ""
         assert engine.derived("doc_nonexistent", "org_ws_test") == []
 
+    def test_document_store_stays_bounded_across_many_ingests(self, monkeypatch):
+        source_text = "The migration was scheduled for midnight."
+        content = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "statement": "Migration occurs at midnight.",
+                        "type": "decision",
+                        "exact_quote": source_text,
+                    }
+                ]
+            }
+        )
+
+        def fake_post(url, **kwargs):
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        monkeypatch.setattr(httpx, "post", fake_post)
+        engine = LLMExtractionEngine(base_url="https://api.openai.com/v1", api_key="sk-test")
+        engine.max_documents = 8
+
+        doc_ids = [engine.ingest(source_text, "org_ws_test") for _ in range(50)]
+
+        assert len(engine._documents) == 8
+        assert engine.derived(doc_ids[0], "org_ws_test") == []
+        assert len(engine.derived(doc_ids[-1], "org_ws_test")) == 1
+        # A re-sync of a retained document still sees its facts.
+        assert len(engine.derived(doc_ids[-1], "org_ws_test")) == 1
+
+    def test_document_store_expires_stale_entries(self, monkeypatch):
+        source_text = "The migration was scheduled for midnight."
+        content = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "statement": "Migration occurs at midnight.",
+                        "type": "decision",
+                        "exact_quote": source_text,
+                    }
+                ]
+            }
+        )
+
+        def fake_post(url, **kwargs):
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+        monkeypatch.setattr(httpx, "post", fake_post)
+        clock = [1_000.0]
+        monkeypatch.setattr("brain.engine.time.monotonic", lambda: clock[0])
+        engine = LLMExtractionEngine(base_url="https://api.openai.com/v1", api_key="sk-test")
+
+        old_id = engine.ingest(source_text, "org_ws_test")
+        clock[0] += engine.document_ttl_seconds + 1
+        new_id = engine.ingest(source_text, "org_ws_test")
+
+        assert list(engine._documents) == [new_id]
+        assert engine.derived(old_id, "org_ws_test") == []
+        assert len(engine.derived(new_id, "org_ws_test")) == 1
+
 
 class TestDerivedProposalsSpanLinking:
     """Verifies that derived facts with exact quotes create linked SourceSpans."""

@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
@@ -593,6 +594,11 @@ class LLMExtractionEngine:
 
     name = "llm"
 
+    # Derived facts wait here between ingest and sync; bounded so capture
+    # volume cannot grow process memory without limit.
+    max_documents = 512
+    document_ttl_seconds = 24 * 60 * 60
+
     def __init__(
         self,
         base_url: str,
@@ -608,7 +614,7 @@ class LLMExtractionEngine:
         self.temperature = temperature
         self.timeout = timeout
         self.chain = chain
-        self._documents: dict[str, list[DerivedFact]] = {}
+        self._documents: OrderedDict[str, tuple[float, list[DerivedFact]]] = OrderedDict()
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -757,11 +763,24 @@ class LLMExtractionEngine:
                 )
             )
 
-        self._documents[doc_id] = verified_facts
+        self._prune_documents()
+        self._documents[doc_id] = (time.monotonic(), verified_facts)
+        while len(self._documents) > self.max_documents:
+            self._documents.popitem(last=False)
         return doc_id
 
     def derived(self, document_id: str, container_tag: str, limit: int = 50) -> list[DerivedFact]:
-        return self._documents.get(document_id, [])[:limit]
+        self._prune_documents()
+        entry = self._documents.get(document_id)
+        return entry[1][:limit] if entry else []
+
+    def _prune_documents(self) -> None:
+        cutoff = time.monotonic() - self.document_ttl_seconds
+        while self._documents:
+            stored_at, _ = next(iter(self._documents.values()))
+            if stored_at >= cutoff:
+                break
+            self._documents.popitem(last=False)
 
     def review(self, container_tag: str, memory_id: str, action: str) -> bool:
         return True
