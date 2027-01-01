@@ -143,6 +143,75 @@ def target(tmp_path, monkeypatch):
     }
 
 
+def test_bundle_copy_is_private_to_app_user(target, tmp_path):
+    bundle = tmp_path / "upload.bundle"
+    bundle.write_bytes(b"git bundle fixture")
+
+    directory, app_bundle = DEPLOY.copy_bundle_for_app(bundle)
+
+    assert Path(directory).parent == target["app"]
+    assert app_bundle.read_bytes() == b"git bundle fixture"
+    assert app_bundle.stat().st_mode & 0o777 == 0o600
+    assert Path(directory).stat().st_mode & 0o777 == 0o700
+
+
+def test_bundle_copy_refuses_preplaced_symlink(target, tmp_path, monkeypatch):
+    bundle = tmp_path / "upload.bundle"
+    bundle.write_bytes(b"git bundle fixture")
+    victim = tmp_path / "victim"
+    victim.write_text("do not overwrite")
+    planted = target["app"] / ".oib-deploy-planted"
+
+    def planted_mkdtemp(prefix, dir):
+        planted.mkdir(mode=0o700)
+        (planted / "release.bundle").symlink_to(victim)
+        return str(planted)
+
+    monkeypatch.setattr(DEPLOY.tempfile, "mkdtemp", planted_mkdtemp)
+
+    with pytest.raises(ValueError, match="tampered"):
+        DEPLOY.copy_bundle_for_app(bundle)
+
+    assert victim.read_text() == "do not overwrite"
+    assert not planted.exists()
+
+
+def test_bundle_copy_does_not_follow_symlink_at_create(target, tmp_path, monkeypatch):
+    bundle = tmp_path / "upload.bundle"
+    bundle.write_bytes(b"git bundle fixture")
+    victim = tmp_path / "victim"
+    victim.write_text("do not overwrite")
+    real_listdir = DEPLOY.os.listdir
+
+    def racing_listdir(path):
+        entries = real_listdir(path)
+        os.symlink(victim, "release.bundle", dir_fd=path)
+        return entries
+
+    monkeypatch.setattr(DEPLOY.os, "listdir", racing_listdir)
+
+    with pytest.raises(FileExistsError):
+        DEPLOY.copy_bundle_for_app(bundle)
+
+    assert victim.read_text() == "do not overwrite"
+    assert not list(target["app"].glob(".oib-deploy-*"))
+
+
+def test_bundle_copy_refuses_symlinked_directory(target, tmp_path, monkeypatch):
+    bundle = tmp_path / "upload.bundle"
+    bundle.write_bytes(b"git bundle fixture")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    swapped = target["app"] / ".oib-deploy-swapped"
+    swapped.symlink_to(elsewhere)
+    monkeypatch.setattr(DEPLOY.tempfile, "mkdtemp", lambda prefix, dir: str(swapped))
+
+    with pytest.raises(OSError):
+        DEPLOY.copy_bundle_for_app(bundle)
+
+    assert not list(elsewhere.iterdir())
+
+
 def test_success_backs_up_first_and_keeps_previous_dist(target, monkeypatch, capsys):
     set_upload(monkeypatch)
 
