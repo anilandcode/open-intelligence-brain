@@ -4,7 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 
 from fastapi import (
     Depends,
@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import operations
@@ -1703,20 +1704,33 @@ def search_source_text(
     return [hit.__dict__ for hit in search_sources(db, ReadScope.of(access), q, limit=limit)]
 
 
+MAX_CONCURRENT_CHAT_IMPORTS = 2
+CHAT_IMPORT_WAIT_SECONDS = 30.0
+_chat_import_slots = BoundedSemaphore(MAX_CONCURRENT_CHAT_IMPORTS)
+
+
 async def read_chat_export_upload(
     file: UploadFile,
 ) -> tuple[str, list[ImportedConversation], list[UnreadableConversation]]:
-    raw = bytearray()
-    while chunk := await file.read(64 * 1024):
-        if len(raw) + len(chunk) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413, detail="Chat export exceeds the 50 MB upload limit."
-            )
-        raw.extend(chunk)
+    acquired = await run_in_threadpool(_chat_import_slots.acquire, timeout=CHAT_IMPORT_WAIT_SECONDS)
+    if not acquired:
+        raise HTTPException(
+            status_code=429, detail="Too many chat imports in progress; retry shortly."
+        )
     try:
-        return read_export(bytes(raw))
-    except ImportFormatError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raw = bytearray()
+        while chunk := await file.read(64 * 1024):
+            if len(raw) + len(chunk) > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413, detail="Chat export exceeds the 50 MB upload limit."
+                )
+            raw.extend(chunk)
+        try:
+            return await run_in_threadpool(read_export, bytes(raw))
+        except ImportFormatError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        _chat_import_slots.release()
 
 
 def chat_preview_row(

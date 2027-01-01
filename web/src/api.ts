@@ -9,8 +9,9 @@ export function mcpServerUrl(apiBase = API_URL): string {
    `VITE_*` variable into the bundle at build time, so a `VITE_API_TOKEN` would
    hand the owner token of this Brain to anyone who opens the page and reads the
    JavaScript. The token arrives at runtime instead: pasted into the access
-   screen, or exchanged from a short-lived `#claim=` fragment. The legacy
-   `#token=` fragment remains accepted for older links.
+   screen, or exchanged from a short-lived, single-use `#claim=` fragment. A
+   bare `#token=` fragment is never accepted: anyone could otherwise send a link
+   that silently swaps the tab's credential for their own (login CSRF).
 
    Human sessions (`X-Brain-Session`) are a separate class: minted by
    `/api/v1/auth/login` after a verified identity provider assertion. A request
@@ -101,11 +102,12 @@ export function clearToken(): void {
   storeKey(SESSION_KEY, "");
 }
 
-// A link may hand the token over in the fragment: read it once, then strip it
-// from the address bar so it does not linger in history or get passed on.
+// Old links may still carry `#token=`. Discard it without storing it, strip it
+// from the address bar so it does not linger in history, and leave whatever
+// credential the tab already holds untouched; without one, show the access gate.
 if (typeof window !== "undefined" && window.location.hash.startsWith("#token=")) {
-  setToken(decodeURIComponent(window.location.hash.slice("#token=".length)));
-  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  const next = hasToken() ? "" : "#/login";
+  window.history.replaceState(null, "", window.location.pathname + window.location.search + next);
 }
 
 /** Which extraction engine answered, and why not a better one. */

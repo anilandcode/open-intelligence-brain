@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from .schemas import SourceCreate
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-MAX_CONVERSATIONS_JSON_BYTES = 200 * 1024 * 1024
+MAX_CONVERSATIONS_JSON_BYTES = 50 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
+_RATIO_EXEMPT_BYTES = 1024 * 1024
 MAX_SOURCE_CHARS = 100_000
 _READ_CHUNK_BYTES = 64 * 1024
 
@@ -45,6 +47,12 @@ class _ConversationReadError(ValueError):
         self.reason = reason
 
 
+_SIZE_LIMIT_MESSAGE = "conversations.json exceeds the 50 MB uncompressed limit."
+_RATIO_LIMIT_MESSAGE = (
+    f"conversations.json exceeds the {MAX_COMPRESSION_RATIO}:1 compression ratio limit."
+)
+
+
 def _json_bytes(raw: bytes) -> bytes:
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ImportFormatError("Chat export exceeds the 50 MB upload limit.")
@@ -70,15 +78,19 @@ def _json_bytes(raw: bytes) -> bytes:
             if member.flag_bits & 0x1:
                 raise ImportFormatError("Encrypted ZIP members are not supported.")
             if member.file_size > MAX_CONVERSATIONS_JSON_BYTES:
-                raise ImportFormatError("conversations.json exceeds the 200 MB uncompressed limit.")
+                raise ImportFormatError(_SIZE_LIMIT_MESSAGE)
+            ratio_limit = max(member.compress_size * MAX_COMPRESSION_RATIO, _RATIO_EXEMPT_BYTES)
+            if member.file_size > ratio_limit:
+                raise ImportFormatError(_RATIO_LIMIT_MESSAGE)
 
             content = bytearray()
             with archive.open(member) as source:
                 while chunk := source.read(_READ_CHUNK_BYTES):
-                    if len(content) + len(chunk) > MAX_CONVERSATIONS_JSON_BYTES:
-                        raise ImportFormatError(
-                            "conversations.json exceeds the 200 MB uncompressed limit."
-                        )
+                    size = len(content) + len(chunk)
+                    if size > MAX_CONVERSATIONS_JSON_BYTES:
+                        raise ImportFormatError(_SIZE_LIMIT_MESSAGE)
+                    if size > ratio_limit:
+                        raise ImportFormatError(_RATIO_LIMIT_MESSAGE)
                     content.extend(chunk)
             return bytes(content)
     except ImportFormatError:

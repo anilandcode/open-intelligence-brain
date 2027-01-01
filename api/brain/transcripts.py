@@ -17,8 +17,13 @@ _TIMING = re.compile(
     r"^\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?.*$"
 )
 _CUE_NUMBER = re.compile(r"^\s*\d+\s*$")
-_VOICE_TAG = re.compile(r"^\s*<v(?:\.[^ >]*)?\s+([^>]+)>(.*?)(?:</v>)?\s*$")
-_TAGS = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
+# Regexes run on stripped lines; adjacent parts match disjoint characters so a
+# malformed line cannot make them backtrack.
+_VOICE_TAG = re.compile(r"<v(?:\.[^\s>]*)?\s+([^\s>][^>]*)>")
+_TAGS = re.compile(r"</?[a-z][^<>]*>", re.IGNORECASE)
+# Speakers, stamps and cue timings sit at the start of a line; only this much of
+# a line is parsed for them, and longer lines are never timing, cue or header lines.
+_MAX_PARSED_LINE = 1_000
 _STAMP = r"\[?\(?\d{1,2}:\d{2}(?::\d{2})?\)?\]?"
 _NAME = r"[A-Z][\w.'’-]*(?: [A-Z][\w.'’-]*){0,3}"
 # "Anil Pervaiz  0:03" or "Anil Pervaiz 00:01:12" alone on a line (Otter, Meet).
@@ -49,26 +54,29 @@ def normalize_transcript(text: str) -> str:
             or line.startswith(("NOTE ", "STYLE", "Kind:", "Language:"))
         ):
             continue
-        if _TIMING.match(line) or _CUE_NUMBER.match(line):
+        short = len(line) <= _MAX_PARSED_LINE
+        if short and (_TIMING.match(line) or _CUE_NUMBER.match(line)):
             continue
-        voice = _VOICE_TAG.match(line)
+        voice = _VOICE_TAG.match(line[:_MAX_PARSED_LINE])
         if voice:
             current = voice.group(1).strip()
-            body = _TAGS.sub("", voice.group(2)).strip()
+            body = line[voice.end() :].removesuffix("</v>")
+            body = _TAGS.sub("", body).strip()
             if body:
                 out.append(f"{current}: {body}")
             continue
         line = _TAGS.sub("", line).strip()
-        header = _SPEAKER_HEADER.match(line)
+        head = line[:_MAX_PARSED_LINE]
+        header = _SPEAKER_HEADER.match(line) if len(line) <= _MAX_PARSED_LINE else None
         if header and _speaker(header):
             current = header.group(1).strip()
             continue
-        turn = _TURN.match(line)
+        turn = _TURN.match(head)
         if turn and _speaker(turn):
             current = turn.group(1).strip()
             out.append(f"{current}: {line[turn.end() :].strip()}")
             continue
-        line = _LEADING_STAMP.sub("", line)
+        line = _LEADING_STAMP.sub("", line, count=1)
         if not line:
             continue
         # A line that continues the same caption or turn joins the speaker's line.
@@ -94,7 +102,7 @@ def transcript_spans(content: str) -> list[tuple[int, int, str, str | None]]:
     speaker: str | None = None
     for line in content.split("\n"):
         body_start = 0
-        turn = _TURN.match(line)
+        turn = _TURN.match(line[:_MAX_PARSED_LINE])
         if turn and _speaker(turn):
             speaker = turn.group(1).strip()
             body_start = turn.end()
@@ -109,7 +117,7 @@ def speaker_at(content: str, position: int) -> str | None:
     speaker: str | None = None
     offset = 0
     for line in content.split("\n"):
-        turn = _TURN.match(line)
+        turn = _TURN.match(line[:_MAX_PARSED_LINE])
         if turn and _speaker(turn):
             speaker = turn.group(1).strip()
         offset += len(line) + 1

@@ -57,6 +57,29 @@ def magenta(text: str) -> str:
     return color(text, "35")
 
 
+def _terminal_safe(value: Any) -> str:
+    """Strip ESC and other C0/C1 controls (keeping newline and tab) from display text."""
+    return "".join(
+        character
+        for character in str(value)
+        if character in "\n\t"
+        or not (ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F)
+    )
+
+
+def _terminal_safe_data(value: Any) -> Any:
+    if isinstance(value, str):
+        return _terminal_safe(value)
+    if isinstance(value, dict):
+        return {
+            _terminal_safe_data(key): _terminal_safe_data(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return type(value)(_terminal_safe_data(item) for item in value)
+    return value
+
+
 def get_client(args: argparse.Namespace) -> Brain:
     base_url = args.url or os.environ.get("OPENBRAIN_URL", "http://localhost:8000")
     session = os.environ.get("BRAIN_SESSION")
@@ -80,7 +103,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         else:
             print(f"{bold('Open Intelligence Brain')}: {red('OFFLINE')}")
             print(f"Target URL: {client.base_url}")
-            print(f"Error: {exc}")
+            print(f"Error: {_terminal_safe(exc)}")
         return 1
 
     policy = None
@@ -105,6 +128,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         return 0
 
+    policy = _terminal_safe_data(policy)
     print(
         f"{bold('Open Intelligence Brain')} v2.20.1: {green('● ONLINE')} {dim(f'({latency_ms:.1f}ms)')}"
     )
@@ -137,12 +161,13 @@ def cmd_search(args: argparse.Namespace) -> int:
             include_superseded=args.include_superseded,
         )
     except BrainError as exc:
-        print(f"{red('Search failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Search failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
     if args.json:
         print(json.dumps(results, indent=2))
         return 0
+    results = _terminal_safe_data(results)
 
     if not results:
         print(f"{yellow('No knowledge atoms matched query:')} {args.query!r}")
@@ -183,13 +208,14 @@ def cmd_ask(args: argparse.Namespace) -> int:
     try:
         res = client.ask(args.question)
     except BrainError as exc:
-        print(f"{red('Ask failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Ask failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
     if args.json:
         print(json.dumps(res, indent=2))
         return 0
 
+    res = _terminal_safe_data(res)
     answer = res.get("answer", "")
     grounded = res.get("grounded", False)
     citations = res.get("citations", [])
@@ -231,7 +257,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             sensitivity=args.sensitivity,
         )
     except BrainError as exc:
-        print(f"{red('Ingestion failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Ingestion failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
     if args.json:
@@ -239,17 +265,20 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         return 0
 
     source_id = res.get("id", "")
+    res = _terminal_safe_data(res)
     title = res.get("title", "")
     chash = res.get("content_hash", "")
     proposals_count = res.get("proposals_count", 0)
 
     try:
         all_proposals = client.proposals(status="proposed")
-        proposals = [p for p in all_proposals if p.get("source_id") == source_id]
+        proposals = _terminal_safe_data(
+            [p for p in all_proposals if p.get("source_id") == source_id]
+        )
     except BrainError:
         proposals = []
 
-    print(f"{green('✔ Ingested source:')} {bold(source_id)} — {title}")
+    print(f"{green('✔ Ingested source:')} {bold(res.get('id', ''))} — {title}")
     if chash:
         print(f"  {dim('Hash:')}        {chash[:16]}...")
     print(
@@ -308,6 +337,7 @@ def cmd_import_chats(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(result, indent=2))
                 return 0
+            result = _terminal_safe_data(result)
             print(
                 f"{green('✔ Chat import complete:')} "
                 f"{len(result.get('created', []))} source part(s) created, "
@@ -331,6 +361,7 @@ def cmd_import_chats(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(preview, indent=2))
             return 0
+        preview = _terminal_safe_data(preview)
         print(f"{bold('Chat export preview')} — {preview.get('provider', 'unknown')}")
         print("ID | TITLE | CREATED | USER TURNS | ASSISTANT TURNS | CHARS")
         for row in preview.get("conversations", []):
@@ -350,7 +381,7 @@ def cmd_import_chats(args: argparse.Namespace) -> int:
         )
         return 0
     except (BrainError, OSError) as exc:
-        print(f"{red('Chat import failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Chat import failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
 
@@ -367,13 +398,13 @@ def cmd_review(args: argparse.Namespace) -> int:
     # Single approve / reject commands
     if args.approve:
         try:
-            res = client.approve(args.approve)
+            res = _terminal_safe_data(client.approve(args.approve))
             print(
                 f"{green('✔ Approved proposal')} {bold(args.approve)} -> {cyan(res.get('id', ''))}"
             )
             return 0
         except BrainError as exc:
-            print(f"{red('Failed to approve')}: {exc}", file=sys.stderr)
+            print(f"{red('Failed to approve')}: {_terminal_safe(exc)}", file=sys.stderr)
             return 1
 
     if args.reject:
@@ -382,25 +413,29 @@ def cmd_review(args: argparse.Namespace) -> int:
             print(f"{yellow('✖ Rejected proposal')} {bold(args.reject)}")
             return 0
         except BrainError as exc:
-            print(f"{red('Failed to reject')}: {exc}", file=sys.stderr)
+            print(f"{red('Failed to reject')}: {_terminal_safe(exc)}", file=sys.stderr)
             return 1
 
     try:
         pending = client.proposals(status=args.status)
     except BrainError as exc:
-        print(f"{red('Failed to list proposals')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Failed to list proposals')}: {_terminal_safe(exc)}", file=sys.stderr
+        )
         return 1
 
     if args.json:
         print(json.dumps(pending, indent=2))
         return 0
+    pending_ids = [p["id"] for p in pending]
+    pending = _terminal_safe_data(pending)
 
     if not pending:
         print(f"{green('✔ Inbox zero!')} No proposals awaiting review.")
         return 0
 
     if args.batch_approve:
-        pids = [p["id"] for p in pending]
+        pids = pending_ids
         print(f"Batch approving {len(pids)} proposals...")
         client.batch_approve(pids)
         print(f"{green(f'✔ Approved {len(pids)} proposals.')}")
@@ -428,8 +463,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     print("=" * 70)
     print()
 
-    for idx, p in enumerate(pending, 1):
-        pid = p["id"]
+    for idx, (pid, p) in enumerate(zip(pending_ids, pending), 1):
         stmt = p.get("statement", "")
         ptype = p.get("type", "fact")
         rationale = p.get("rationale", "")
@@ -438,7 +472,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         critic_notes = p.get("critic_notes", "")
 
         print(
-            f"{dim(f'[{idx}/{len(pending)}]')} {bold(pid)} {cyan(f'[{ptype.upper()}]')}"
+            f"{dim(f'[{idx}/{len(pending)}]')} {bold(p['id'])} {cyan(f'[{ptype.upper()}]')}"
         )
         print(f"  {bold('Statement:')} {stmt}")
         if rationale:
@@ -458,17 +492,17 @@ def cmd_review(args: argparse.Namespace) -> int:
 
             if choice in ("a", "approve"):
                 try:
-                    res = client.approve(pid)
+                    res = _terminal_safe_data(client.approve(pid))
                     print(f"  {green('✔ Approved')} -> {cyan(res.get('id', ''))}\n")
                 except BrainError as exc:
-                    print(f"  {red('Error approving:')} {exc}\n")
+                    print(f"  {red('Error approving:')} {_terminal_safe(exc)}\n")
                 break
             elif choice in ("r", "reject"):
                 try:
                     client.reject(pid, reason="Rejected via CLI interactive review")
                     print(f"  {yellow('✖ Rejected')}\n")
                 except BrainError as exc:
-                    print(f"  {red('Error rejecting:')} {exc}\n")
+                    print(f"  {red('Error rejecting:')} {_terminal_safe(exc)}\n")
                 break
             elif choice in ("s", "skip"):
                 print(f"  {dim('Skipped')}\n")
@@ -493,6 +527,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(profile, indent=2))
         return 0
+    profile = _terminal_safe_data(profile)
 
     static_items = profile.get("static") or []
     dynamic_items = profile.get("dynamic") or []
@@ -532,7 +567,7 @@ def cmd_policy(args: argparse.Namespace) -> int:
             print(json.dumps(policy, indent=2))
         else:
             print(f"{bold('Workspace Policy')} ({client.workspace_id}):")
-            for k, v in policy.items():
+            for k, v in _terminal_safe_data(policy).items():
                 print(f"  {dim(f'{k}:'):<32} {v}")
         return 0
 
@@ -572,7 +607,7 @@ def cmd_policy(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(policy, indent=2))
             else:
-                print(f"Policy update failed: {policy['detail']}")
+                print(f"Policy update failed: {_terminal_safe(policy['detail'])}")
             return 1
         if args.json:
             print(json.dumps(policy, indent=2))
@@ -591,6 +626,7 @@ def cmd_reindex(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(res, indent=2))
         else:
+            res = _terminal_safe_data(res)
             print(
                 f"{green('✔ Reindexing triggered:')} {res.get('message', 'Complete')}"
             )
@@ -598,7 +634,7 @@ def cmd_reindex(args: argparse.Namespace) -> int:
             print(f"  {dim('FTS synced:')}    {res.get('fts_synced', True)}")
         return 0
     except BrainError as exc:
-        print(f"{red('Reindex failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Reindex failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
 
@@ -607,7 +643,10 @@ def cmd_agents_list(args: argparse.Namespace) -> int:
     try:
         tokens = client.list_tokens()
     except BrainError as exc:
-        print(f"{red('Agent token listing failed')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Agent token listing failed')}: {_terminal_safe(exc)}",
+            file=sys.stderr,
+        )
         return 1
     if args.json:
         print(json.dumps(tokens, indent=2))
@@ -615,7 +654,7 @@ def cmd_agents_list(args: argparse.Namespace) -> int:
     if not tokens:
         print("No agent tokens.")
         return 0
-    for token in tokens:
+    for token in _terminal_safe_data(tokens):
         label = token.get("name") or token.get("principal_preview", token.get("id", ""))
         ceiling = token.get("max_sensitivity") or "role default"
         state = "revoked" if token.get("revoked_at") else "active"
@@ -642,11 +681,15 @@ def cmd_agents_create(args: argparse.Namespace) -> int:
             expires_in_hours=args.expires_in_hours,
         )
     except BrainError as exc:
-        print(f"{red('Agent token creation failed')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Agent token creation failed')}: {_terminal_safe(exc)}",
+            file=sys.stderr,
+        )
         return 1
     if args.json:
         print(json.dumps(token, indent=2))
     else:
+        token = _terminal_safe_data(token)
         print("Save this token now; it cannot be shown again.")
         print(f"Name: {token.get('name', args.name)}")
         print(f"Token: {token.get('principal', '')}")
@@ -658,7 +701,10 @@ def cmd_agents_revoke(args: argparse.Namespace) -> int:
     try:
         client.revoke_token(args.credential_id)
     except BrainError as exc:
-        print(f"{red('Agent token revocation failed')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Agent token revocation failed')}: {_terminal_safe(exc)}",
+            file=sys.stderr,
+        )
         return 1
     if args.json:
         print(json.dumps({"revoked": args.credential_id}))
@@ -672,12 +718,15 @@ def cmd_agents_activity(args: argparse.Namespace) -> int:
     try:
         activity = client.agent_activity(actor=args.actor, limit=args.limit)
     except BrainError as exc:
-        print(f"{red('Agent activity fetch failed')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Agent activity fetch failed')}: {_terminal_safe(exc)}",
+            file=sys.stderr,
+        )
         return 1
     if args.json:
         print(json.dumps(activity, indent=2))
     else:
-        for event in activity:
+        for event in _terminal_safe_data(activity):
             print(
                 f"{event.get('created_at', '')} {event.get('actor') or 'unknown'} "
                 f"[{event.get('context', '')}] {event.get('query', '')}"
@@ -698,7 +747,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     try:
         res = client.export_backup(passphrase=args.passphrase)
     except BrainError as exc:
-        print(f"{red('Export failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Export failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
     out_path = args.output
@@ -719,13 +768,14 @@ def cmd_graph(args: argparse.Namespace) -> int:
     try:
         res = client.graph(include_superseded=args.include_superseded)
     except BrainError as exc:
-        print(f"{red('Graph fetch failed')}: {exc}", file=sys.stderr)
+        print(f"{red('Graph fetch failed')}: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
 
     if args.json:
         print(json.dumps(res, indent=2))
         return 0
 
+    res = _terminal_safe_data(res)
     nodes = res.get("nodes", res.get("documents", []))
     edges = res.get("edges", [])
 
@@ -759,6 +809,7 @@ def cmd_delete_source(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps(res, indent=2))
                 return 0
+            res = _terminal_safe_data(res)
             blocked = res.get("blocked", False)
             status_str = red("BLOCKED") if blocked else green("SAFE TO DELETE")
             print(
@@ -778,10 +829,12 @@ def cmd_delete_source(args: argparse.Namespace) -> int:
             print(json.dumps(res, indent=2))
         else:
             print(f"{green('✔ Deleted source:')} {bold(args.source_id)}")
-            print(f"  {dim('Detail:')} {res.get('detail', '')}")
+            print(f"  {dim('Detail:')} {_terminal_safe(res.get('detail', ''))}")
         return 0
     except BrainError as exc:
-        print(f"{red('Source deletion failed')}: {exc}", file=sys.stderr)
+        print(
+            f"{red('Source deletion failed')}: {_terminal_safe(exc)}", file=sys.stderr
+        )
         return 1
 
 
@@ -800,7 +853,7 @@ def _api_error_message(exc: BrainError) -> str:
         message = f"HTTP {exc.status_code}: {message}"
     if exc.status_code == 429 and exc.retry_after:
         message = f"{message} (Retry-After: {exc.retry_after})"
-    return message
+    return _terminal_safe(message)
 
 
 def _connected_request(
@@ -816,9 +869,9 @@ def _connected_request(
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     elif render is not None:
-        render(result)
+        render(_terminal_safe_data(result))
     else:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(json.dumps(_terminal_safe_data(result), indent=2, ensure_ascii=False))
     return 0
 
 
@@ -826,7 +879,7 @@ def _print_table(headers: list[str], rows: list[list[Any]]) -> None:
     if not rows:
         print("No entries.")
         return
-    values = [[str(value) for value in row] for row in rows]
+    values = [[_terminal_safe(value) for value in row] for row in rows]
     widths = [
         max(len(header), *(len(row[index]) for row in values))
         for index, header in enumerate(headers)
@@ -1592,7 +1645,7 @@ def cmd_tools_run(args: argparse.Namespace) -> int:
     try:
         arguments = _parse_tool_arguments(args)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"Invalid tool arguments: {exc}", file=sys.stderr)
+        print(f"Invalid tool arguments: {_terminal_safe(exc)}", file=sys.stderr)
         return 1
     return _connected_request(
         args,
@@ -1633,8 +1686,12 @@ def _print_action_summary(action: dict[str, Any], stream: Any) -> None:
     print(f"Connection: {action.get('connection_id', '')}", file=stream)
     print(f"Payload SHA-256: {action.get('payload_sha256', '')}", file=stream)
     print("Staged request summary:", file=stream)
+    payload = json.dumps(action.get("payload", {}), indent=2, ensure_ascii=False)
     print(
-        json.dumps(action.get("payload", {}), indent=2, ensure_ascii=False),
+        "".join(
+            f"\\u{ord(character):04x}" if 0x7F <= ord(character) <= 0x9F else character
+            for character in payload
+        ),
         file=stream,
     )
 
@@ -1647,7 +1704,13 @@ def cmd_actions_approve(args: argparse.Namespace) -> int:
         if action is None:
             print("staged_action_not_found", file=sys.stderr)
             return 1
-        _print_action_summary(action, sys.stderr if args.json else sys.stdout)
+        _print_action_summary(
+            {
+                **_terminal_safe_data(action),
+                "payload": action.get("payload", {}),
+            },
+            sys.stderr if args.json else sys.stdout,
+        )
         if not args.yes:
             if not sys.stdin.isatty():
                 print(
@@ -1670,7 +1733,7 @@ def cmd_actions_approve(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
-        print(f"Approved {args.action_id}: {result.get('status', '')}")
+        print(f"Approved {args.action_id}: {_terminal_safe(result.get('status', ''))}")
     return 0
 
 
