@@ -84,6 +84,29 @@ credentials and must not be compiled into the frontend.
 
 ## Boot guards, backups and rollback
 
+### Recovering from embedding startup pressure
+
+If SSH is unresponsive, use the OCI serial console or rescue access. Stop
+`brain-api` and `brain-worker` before retrying startup. In the existing
+`/home/ubuntu/.brain-env`, set `BRAIN_EMBEDDING_PROVIDER=none` and
+`BRAIN_EMBEDDING_BACKFILL_ON_STARTUP=false`, preserving ownership and mode.
+The release helper does not update this file.
+
+Start `brain-api` first and check `http://127.0.0.1:8000/health/live` and
+`/health/ready`. Then start `brain-worker` and check public HTTPS. This
+restores keyword retrieval without deleting stored embeddings.
+
+If the API is still down, the release helper cannot roll back a failed
+baseline probe. With both Brain services stopped, restore the last known-good
+commit and its matching frontend from `web/dist.rollback` (if verified to
+match) or a trusted release artifact. Reinstall its API with
+`/home/ubuntu/brain/api/.venv/bin/python -m pip install -e /home/ubuntu/brain/api`
+as `ubuntu`, then repeat the health checks. For v2.20.0, v2.19.2 is pinned in
+`releases.tsv`. Do not restore the database unless the prior release is
+incompatible and writes since the backup have been accounted for.
+
+### Configuration and backups
+
 Keep `/home/ubuntu/.brain-env` mode 600 and owned by `ubuntu`; it contains
 database, identity, bridge and owner credentials and must not be committed.
 If no `BRAIN_VAULT_KEY`, `BRAIN_VAULT_KEYS` or OCI KMS key is configured, the

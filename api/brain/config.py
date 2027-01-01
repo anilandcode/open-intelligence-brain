@@ -117,8 +117,9 @@ class Settings(BaseSettings):
     mcp_oauth_trusted_redirect_hosts: str = "claude.ai,claude.com,chatgpt.com,cursor:,vscode:"
     mcp_oauth_trusted_redirects_only: bool = False
 
-    # Hybrid retrieval uses a configured endpoint, or a local model with no API key.
+    # Hybrid retrieval uses a configured endpoint or an explicitly enabled local model.
     embedding_provider: Literal["auto", "openai", "local", "none"] = "auto"
+    embedding_backfill_on_startup: bool = False
     embedding_base_url: str = ""  # e.g. https://api.openai.com — any /v1/embeddings
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
