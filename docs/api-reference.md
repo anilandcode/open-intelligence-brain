@@ -324,6 +324,11 @@ These operations require both `work:execute` and `memory:read`. See [external wo
 | `GET` | `/api/v1/webhooks` | 200 | List webhooks |
 | `DELETE` | `/api/v1/webhooks/{trigger_id}` | 204 | Disable webhook |
 
+Inbound deliveries go to `POST /api/v1/triggers/webhooks/{trigger_id}`:
+
+- **Brain format**: send `X-Brain-Timestamp` (Unix seconds, within 300 seconds), `X-Brain-Delivery` (1–100 printable ASCII characters, no `.`) and `X-Brain-Signature: sha256=<hex>`, the HMAC-SHA256 of `{timestamp}.{delivery_id}.{raw body}` with the webhook secret.
+- **GitHub format**: GitHub's `X-Hub-Signature-256` covers only the body, so a delivery is deduplicated both by `X-GitHub-Delivery` and by the SHA-256 of the body for seven days.
+
 ### Tool policies
 
 | Method | Path | Success | Description |

@@ -161,8 +161,9 @@ def _create_webhook(client, monkeypatch, webhook_format: str = "brain") -> dict:
     ).json()
 
 
-def _brain_signature(secret: str, timestamp: str, body: bytes) -> str:
-    digest = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+def _brain_signature(secret: str, timestamp: str, delivery_id: str, body: bytes) -> str:
+    signed = f"{timestamp}.{delivery_id}.".encode() + body
+    digest = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 
 
@@ -938,7 +939,9 @@ def test_webhook_management_requires_admin_and_only_creator_can_delete(client, m
         headers={
             "X-Brain-Timestamp": timestamp,
             "X-Brain-Delivery": "after-disable",
-            "X-Brain-Signature": _brain_signature(created["secret"], timestamp, body),
+            "X-Brain-Signature": _brain_signature(
+                created["secret"], timestamp, "after-disable", body
+            ),
         },
     )
     assert disabled.status_code == 401
@@ -966,7 +969,7 @@ def test_brain_webhook_signature_timestamp_and_delivery_dedup(client, monkeypatc
     base_headers = {
         "X-Brain-Timestamp": timestamp,
         "X-Brain-Delivery": "delivery-1",
-        "X-Brain-Signature": _brain_signature(created["secret"], timestamp, body),
+        "X-Brain-Signature": _brain_signature(created["secret"], timestamp, "delivery-1", body),
     }
     bad_signature = client.post(
         f"/api/v1/triggers/webhooks/{created['id']}",
@@ -980,7 +983,9 @@ def test_brain_webhook_signature_timestamp_and_delivery_dedup(client, monkeypatc
         headers={
             **base_headers,
             "X-Brain-Timestamp": old_timestamp,
-            "X-Brain-Signature": _brain_signature(created["secret"], old_timestamp, body),
+            "X-Brain-Signature": _brain_signature(
+                created["secret"], old_timestamp, "delivery-1", body
+            ),
         },
     )
     missing_delivery = client.post(
@@ -988,7 +993,7 @@ def test_brain_webhook_signature_timestamp_and_delivery_dedup(client, monkeypatc
         content=body,
         headers={
             "X-Brain-Timestamp": timestamp,
-            "X-Brain-Signature": _brain_signature(created["secret"], timestamp, body),
+            "X-Brain-Signature": _brain_signature(created["secret"], timestamp, "", body),
         },
     )
     accepted = client.post(
@@ -1024,6 +1029,83 @@ def test_brain_webhook_signature_timestamp_and_delivery_dedup(client, monkeypatc
         assert events[0].external_id == "delivery-1"
 
 
+def test_brain_webhook_signature_covers_delivery_id(client, monkeypatch):
+    created = _create_webhook(client, monkeypatch)
+    url = f"/api/v1/triggers/webhooks/{created['id']}"
+    body = json.dumps({"text": "Signed once"}).encode()
+    timestamp = str(int(time.time()))
+    signature = _brain_signature(created["secret"], timestamp, "delivery-1", body)
+    headers = {"X-Brain-Timestamp": timestamp, "X-Brain-Signature": signature}
+
+    accepted = client.post(url, content=body, headers={**headers, "X-Brain-Delivery": "delivery-1"})
+    replayed = client.post(url, content=body, headers={**headers, "X-Brain-Delivery": "delivery-2"})
+    legacy = client.post(
+        url,
+        content=body,
+        headers={
+            "X-Brain-Timestamp": timestamp,
+            "X-Brain-Delivery": "delivery-3",
+            "X-Brain-Signature": _github_signature(
+                created["secret"], timestamp.encode() + b"." + body
+            ),
+        },
+    )
+    dotted = client.post(
+        url,
+        content=body,
+        headers={
+            "X-Brain-Timestamp": timestamp,
+            "X-Brain-Delivery": "delivery.4",
+            "X-Brain-Signature": _brain_signature(created["secret"], timestamp, "delivery.4", body),
+        },
+    )
+
+    assert accepted.status_code == 202
+    assert [replayed.status_code, legacy.status_code, dotted.status_code] == [401, 401, 401]
+    with SessionLocal() as db:
+        assert len(list(db.scalars(select(BrainEvent)))) == 1
+        assert list(db.scalars(select(WebhookDelivery.delivery_id))) == ["delivery-1"]
+
+
+def test_github_webhook_same_body_with_new_delivery_id_is_deduplicated(client, monkeypatch):
+    created = _create_webhook(client, monkeypatch, "github")
+    url = f"/api/v1/triggers/webhooks/{created['id']}"
+    body = json.dumps(
+        {
+            "action": "opened",
+            "repository": {"full_name": "acme/brain"},
+            "issue": {"title": "Replay me"},
+        }
+    ).encode()
+    headers = {
+        "X-GitHub-Event": "issues",
+        "X-Hub-Signature-256": _github_signature(created["secret"], body),
+    }
+
+    first = client.post(url, content=body, headers={**headers, "X-GitHub-Delivery": "gh-1"})
+    second = client.post(url, content=body, headers={**headers, "X-GitHub-Delivery": "gh-2"})
+    other_body = json.dumps(
+        {
+            "action": "closed",
+            "repository": {"full_name": "acme/brain"},
+            "issue": {"title": "Replay me"},
+        }
+    ).encode()
+    other = client.post(
+        url,
+        content=other_body,
+        headers={
+            "X-GitHub-Event": "issues",
+            "X-GitHub-Delivery": "gh-3",
+            "X-Hub-Signature-256": _github_signature(created["secret"], other_body),
+        },
+    )
+
+    assert [first.status_code, second.status_code, other.status_code] == [202, 204, 202]
+    with SessionLocal() as db:
+        assert sorted(db.scalars(select(BrainEvent.external_id))) == ["gh-1", "gh-3"]
+
+
 def test_webhook_body_size_is_capped(client, monkeypatch):
     created = _create_webhook(client, monkeypatch)
 
@@ -1045,7 +1127,9 @@ def test_webhook_rejects_malformed_text_after_valid_authentication(client, monke
         headers={
             "X-Brain-Timestamp": timestamp,
             "X-Brain-Delivery": "malformed-1",
-            "X-Brain-Signature": _brain_signature(created["secret"], timestamp, body),
+            "X-Brain-Signature": _brain_signature(
+                created["secret"], timestamp, "malformed-1", body
+            ),
         },
     )
 
@@ -1089,7 +1173,10 @@ def test_github_ping_is_ignored_and_pull_request_is_title_only(client, monkeypat
         assert event.text == "GitHub pull_request opened in acme/brain: Add provider triggers"
         assert "Do not ingest" not in event.text
         assert event.external_id == "pull-1"
-        assert db.scalar(select(WebhookDelivery.delivery_id)) == "pull-1"
+        assert sorted(db.scalars(select(WebhookDelivery.delivery_id))) == [
+            "body:sha256:" + hashlib.sha256(pull_body).hexdigest(),
+            "pull-1",
+        ]
 
 
 def test_worker_delivery_pruning_keeps_only_the_last_seven_days(client, monkeypatch):
