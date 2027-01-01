@@ -2,7 +2,19 @@
 
 from __future__ import annotations
 
-from brain.extraction import chunk_content, extract_tags, is_task_fragment, summarize
+import time
+
+import pytest
+
+from brain.extraction import (
+    chunk_content,
+    extract_tags,
+    has_url_cutoff,
+    is_task_fragment,
+    readable_statement,
+    sentence_spans,
+    summarize,
+)
 
 
 class TestChunkContent:
@@ -103,3 +115,43 @@ class TestTaskFragments:
         texts = [text for _, text in extract_candidates(content)]
         assert all("[ ]" not in text for text in texts)
         assert any("global domain" in text for text in texts)
+
+
+class TestLinearTimeOnCraftedLines:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "." * 100_000 + "a",
+            "!?" * 50_000 + "a",
+            ".)" * 50_000 + "a",
+            "[" * 100_000 + "a",
+            "[" * 100_000 + "](",
+            "e.g. " * 20_000,
+            "etc. and " * 11_000,
+            " " * 50_000 + "e.g. " * 10_000,
+        ],
+    )
+    def test_long_punctuation_runs_finish_quickly(self, content):
+        started = time.perf_counter()
+        sentence_spans(content)
+        readable_statement(content)
+        has_url_cutoff(content, "", "")
+        assert time.perf_counter() - started < 1
+
+    def test_sentence_boundaries_are_unchanged(self):
+        content = "It works... Really?! See e.g. this. J. Smith wrote No. 4 (ok.) Done"
+        assert [text for _, _, text in sentence_spans(content)] == [
+            "It works...",
+            "Really?!",
+            "See e.g. this.",
+            "J. Smith wrote No. 4 (ok.)",
+            "Done",
+        ]
+        assert [text for _, _, text in sentence_spans("1. A numbered item. Next")] == [
+            "1. A numbered item.",
+            "Next",
+        ]
+
+    def test_links_still_become_their_label(self):
+        assert readable_statement("See [the docs](https://x.io/a_(b)) now") == "See the docs now"
+        assert readable_statement("[[a](u)") == "[a"
