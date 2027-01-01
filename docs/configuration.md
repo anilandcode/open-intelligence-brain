@@ -49,7 +49,8 @@ The **74 settings** below are taken from `Settings.model_fields`. Defaults are d
 | `BRAIN_LLM_MAX_WINDOWS` | int | `8` | Limits direct model calls per source version after splitting the full source into windows. |
 | `BRAIN_LLM_MAX_CLAIMS_PER_VERSION` | int | `25` | Cap on proposals from direct LLM claim extraction per source version. Nonpositive values disable the cap. |
 | `BRAIN_LLM_WRITE_ANSWERS` | bool | `true` | Allow model-written, cited answers when the model is configured; otherwise keep extractive answers. |
-| `BRAIN_EMBEDDING_PROVIDER` | str | `auto` | `auto` prefers a configured OpenAI-compatible endpoint, otherwise uses local CPU embeddings (`test` defaults to keyword-only). `local` forces CPU inference, `openai` requires an endpoint URL, and `none` disables vectors. Strict-local mode forbids remote embeddings and local model downloads. |
+| `BRAIN_EMBEDDING_PROVIDER` | str | `auto` | `auto` uses an eligible OpenAI-compatible endpoint when configured and otherwise uses keyword-only retrieval. `local` opts into CPU inference, `openai` requires an endpoint URL, and `none` disables vectors. Strict-local mode forbids remote embeddings and local model downloads. |
+| `BRAIN_EMBEDDING_BACKFILL_ON_STARTUP` | bool | `false` | Start a background embedding backfill at API boot when a provider is enabled. |
 | `BRAIN_EMBEDDING_BASE_URL` | str | `""` | OpenAI-compatible embedding endpoint base URL. |
 | `BRAIN_EMBEDDING_API_KEY` | str | `""` | Optional embedding provider credential. |
 | `BRAIN_EMBEDDING_MODEL` | str | `text-embedding-3-small` | Model name used for provider embeddings. |

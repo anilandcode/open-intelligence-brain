@@ -238,7 +238,7 @@ def get_embedder() -> EmbeddingProvider | None:
                 settings.embedding_api_key,
                 settings.embedding_model,
             )
-        elif provider == "local" or (provider == "auto" and settings.env.lower() != "test"):
+        elif provider == "local":
             _cached = LocalSemanticEmbedder(
                 settings.local_embedding_model,
                 settings.local_embedding_cache_dir,
